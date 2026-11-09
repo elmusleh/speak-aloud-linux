@@ -884,6 +884,9 @@ class TTSSettingsWindow(QDialog):
         self.chk_voice_clarity = QCheckBox('Enable Voice Clarity EQ Profile (vocal presence boost & 100Hz rumble highpass filter)')
         layout.addWidget(self.chk_voice_clarity)
 
+        self.chk_speed_pitch = QCheckBox('Speed-Scaled Pitch Compensation (subtle pitch grounding at high speeds >1.5x)')
+        layout.addWidget(self.chk_speed_pitch)
+
         layout.addStretch(1)
         return w
 
@@ -1053,6 +1056,7 @@ class TTSSettingsWindow(QDialog):
         self.sp_first_chunk.setValue(max(60, min(400, read_int_cfg('first_chunk_max', 140, strip_chars=''))))
         self.sp_max_segment.setValue(max(100, min(800, read_int_cfg('max_segment_chars', 280, strip_chars=''))))
         self.chk_voice_clarity.setChecked(read_bool_cfg('voice_clarity_eq', False))
+        self.chk_speed_pitch.setChecked(read_bool_cfg('speed_pitch_compensation', True))
         # Popup Player Buttons
         self.chk_btn_speed.setChecked(read_bool_cfg('hud_btn_speed', True))
         self.chk_btn_mode_tag.setChecked(read_bool_cfg('hud_btn_mode_tag', True))
@@ -1159,6 +1163,7 @@ class TTSSettingsWindow(QDialog):
         first_chunk = str(self.sp_first_chunk.value())
         max_seg = str(self.sp_max_segment.value())
         clarity_eq = 'yes' if self.chk_voice_clarity.isChecked() else 'no'
+        speed_pitch = 'yes' if self.chk_speed_pitch.isChecked() else 'no'
 
         # Popup Button Visibility
         btn_speed = 'yes' if self.chk_btn_speed.isChecked() else 'no'
@@ -1249,6 +1254,7 @@ class TTSSettingsWindow(QDialog):
             'first_chunk_max': first_chunk,
             'max_segment_chars': max_seg,
             'voice_clarity_eq': clarity_eq,
+            'speed_pitch_compensation': speed_pitch,
             'hud_btn_speed': btn_speed,
             'hud_btn_mode_tag': btn_mode_tag,
             'hud_btn_back': btn_back,
@@ -1298,6 +1304,7 @@ class TTSSettingsWindow(QDialog):
         write_cfg('first_chunk_max', first_chunk)
         write_cfg('max_segment_chars', max_seg)
         write_cfg('voice_clarity_eq', clarity_eq)
+        write_cfg('speed_pitch_compensation', speed_pitch)
         write_cfg('crossfade_audio', crossfade)
         write_cfg('auto_pause_bluetooth', pause_bt)
         write_cfg('encrypt_audio_cache', encrypt_c)
@@ -1465,9 +1472,51 @@ class TTSSettingsWindow(QDialog):
         hist_box.addStretch(1)
         layout.addLayout(hist_box)
 
+        sec_diag = QLabel('System Diagnostics & Health Report')
+        sec_diag.setProperty('class', 'sectionHeader')
+        layout.addWidget(sec_diag)
+
+        diag_box = QHBoxLayout()
+        btn_run_diag = QPushButton('Run Diagnostics')
+        btn_run_diag.setObjectName('secondaryBtn')
+        btn_run_diag.clicked.connect(self._show_diagnostics_report)
+        diag_box.addWidget(btn_run_diag)
+
+        btn_export_diag = QPushButton('Export Diagnostics (.txt)')
+        btn_export_diag.setObjectName('secondaryBtn')
+        btn_export_diag.clicked.connect(self._export_diagnostics)
+        diag_box.addWidget(btn_export_diag)
+        diag_box.addStretch(1)
+        layout.addLayout(diag_box)
+
+        self.txt_diagnostics = QPlainTextEdit()
+        self.txt_diagnostics.setReadOnly(True)
+        self.txt_diagnostics.setPlaceholderText('Click "Run Diagnostics" to inspect daemon status, audio drivers, and synthesis connectivity...')
+        self.txt_diagnostics.setMaximumHeight(140)
+        layout.addWidget(self.txt_diagnostics)
+
         layout.addStretch(1)
         self._refresh_analytics()
         return w
+
+    def _show_diagnostics_report(self):
+        from tts_text_processor import generate_system_diagnostics
+        rep = generate_system_diagnostics()
+        self.txt_diagnostics.setPlainText(rep)
+        self._set_status("Generated system diagnostics report.")
+
+    def _export_diagnostics(self):
+        from tts_text_processor import generate_system_diagnostics
+        rep = self.txt_diagnostics.toPlainText().strip() or generate_system_diagnostics()
+        default_path = os.path.expanduser('~/Downloads/speak_aloud_diagnostics.txt')
+        dest, _ = QFileDialog.getSaveFileName(self, 'Export System Diagnostics', default_path, 'Text Files (*.txt)')
+        if dest:
+            try:
+                with open(dest, 'w', encoding='utf-8') as f:
+                    f.write(rep + '\n')
+                self._set_status(f"Exported diagnostics to {os.path.basename(dest)}")
+            except Exception as e:
+                self._set_status(f"Failed to export diagnostics: {e}", is_error=True)
 
     def _export_history_csv(self):
         default_path = os.path.expanduser('~/Downloads/spoken_history.csv')

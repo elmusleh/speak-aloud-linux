@@ -62,6 +62,15 @@ A desktop Text-to-Speech (TTS) studio for Linux with seamless trilingual (**Engl
 - **Battery Saver Awareness & Gapless Audio Transitions**:
   - Automatically reduces background parallel chunk concurrency when running on battery (`/sys/class/power_supply/BAT*/status`).
   - Configures mpv gapless audio buffer flags for continuous crossfading between sentences.
+- **Offline Pre-Warming, Heartbeat Ping & Browser Cross-Ducking**:
+  - **NetworkManager State Detection & Offline Pre-Warming**: Automatically listens to NetworkManager D-Bus status. When disconnecting, pre-warms local Piper neural models into page-cache and routes speech directly to Piper, bypassing Edge TTS timeouts entirely.
+  - **Dynamic Jittered Keep-Alive Heartbeat**: Sends an asynchronous zero-payload heartbeat every 180s–240s when idle to keep TLS sockets warm.
+  - **Browser Audio Route Deduplication**: Detects and cross-ducks active browser media streams (YouTube, podcasts) while speaking.
+- **Speed-Scaled Pitch Compensation & System Diagnostics Report**:
+  - **Pitch Compensation Profile**: Automatically applies subtle pitch grounding (-2Hz to -4Hz when speed >1.5x) to retain natural warmth at fast playback rates.
+  - **Diagnostics & Health Report Generator**: One-click system diagnostics report in Settings Studio checking daemon status, synthesis sockets, audio servers, voice engines, and cache size.
+- **Fuzzy Phonetic Lexicon Matching**:
+  - Enhanced pronunciation lexicon with Levenshtein edit distance 1 matching, pluralization/possessives, and hyphen normalization.
 
 ## 🛠️ Dependencies
 

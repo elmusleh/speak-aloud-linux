@@ -37,6 +37,7 @@ from tts_text_processor import (
     ensure_runtime_symlinks,
     format_pitch_str,
     get_audio_cache_path,
+    get_runtime_dir,
     get_sanitized_env,
     get_synth_socket_path,
     has_ssml_tags,
@@ -271,6 +272,44 @@ def synthesize_with_piper(
                 pass
 
 
+def get_network_connectivity_state() -> str:
+    """Return 'online' or 'offline' by reading state file or NetworkManager/proc."""
+    state_file = os.path.join(get_runtime_dir(), 'network_state')
+    if os.path.isfile(state_file):
+        try:
+            with open(state_file, 'r', encoding='utf-8') as f:
+                st = f.read().strip().lower()
+                if st in ('online', 'offline'):
+                    return st
+        except Exception:
+            pass
+    try:
+        with open('/proc/net/route', 'r') as f:
+            for line in f.readlines()[1:]:
+                fields = line.strip().split()
+                if len(fields) >= 2 and fields[1] == '00000000':
+                    return 'online'
+        return 'offline'
+    except Exception:
+        return 'online'
+
+
+def prewarm_piper_models(langs: Optional[list] = None) -> list:
+    """Pre-warm local Piper ONNX neural models into page-cache for zero offline startup delay."""
+    warmed = []
+    check_langs = langs or ['en', 'de', 'ar']
+    for l in check_langs:
+        mpath = resolve_piper_model(lang=l)
+        if mpath and os.path.isfile(mpath):
+            try:
+                with open(mpath, 'rb') as f:
+                    f.read(65536)
+                warmed.append(f"{l}:{os.path.basename(mpath)}")
+            except Exception:
+                pass
+    return warmed
+
+
 async def synthesize_segment_async(
     text: str,
     voice: str,
@@ -281,6 +320,7 @@ async def synthesize_segment_async(
     piper_model: str = '',
     retries: int = 3,
     use_cache: bool = True,
+    speed_multiplier: float = 1.0,
 ) -> Dict[str, Any]:
     """Synthesize a segment via edge_tts.Communicate with audio cache and automatic Piper fallback."""
     if not text or not text.strip():
@@ -289,6 +329,15 @@ async def synthesize_segment_async(
     # Normalize rate, pitch & voice so edge_tts.Communicate never raises ValueError
     norm_rate = _format_rate_str(rate) if rate else '+0%'
     norm_pitch = format_pitch_str(pitch) if pitch else '+0Hz'
+
+    # Speed-scaled pitch compensation to prevent thin/shrill voice at high playback speeds
+    if speed_multiplier > 1.0 and read_bool_config('speed_pitch_compensation', True):
+        try:
+            from tts_text_processor import compute_speed_compensated_pitch
+            norm_pitch = compute_speed_compensated_pitch(norm_pitch, speed_multiplier)
+        except Exception:
+            pass
+
     norm_voice = (voice or 'en-US-ChristopherNeural').splitlines()[0].strip()
     norm_lang = (lang or 'en').strip().lower()
     if norm_lang not in ('en', 'ar', 'de'):
@@ -332,7 +381,10 @@ async def synthesize_segment_async(
                 pass
 
     last_err = ''
-    if _ensure_edge_tts_importable():
+    net_state = get_network_connectivity_state()
+    is_offline = (net_state == 'offline')
+
+    if not is_offline and _ensure_edge_tts_importable():
         import edge_tts
 
         for attempt in range(max(1, retries)):
@@ -497,6 +549,28 @@ class AsyncSynthServer:
         self._server: Optional[asyncio.AbstractServer] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._request_timestamps: List[float] = []
+        self._last_synth_time: float = time.time()
+        self._keepalive_task: Optional[asyncio.Task] = None
+
+    async def _jittered_keepalive_loop(self) -> None:
+        """Asynchronously send zero-payload keep-alive checks every 3-4 mins to keep TLS warm."""
+        while True:
+            jitter_sec = random.uniform(180.0, 240.0)
+            try:
+                await asyncio.sleep(jitter_sec)
+                if (time.time() - self._last_synth_time) >= 150.0 and get_network_connectivity_state() == 'online':
+                    if _ensure_edge_tts_importable():
+                        import edge_tts
+                        comm = edge_tts.Communicate(".", "en-US-ChristopherNeural")
+                        try:
+                            stream_gen = comm.stream()
+                            await asyncio.wait_for(stream_gen.__anext__(), timeout=3.5)
+                        except (StopAsyncIteration, asyncio.TimeoutError, Exception):
+                            pass
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                pass
 
     async def _handle_client(
         self,
@@ -549,7 +623,9 @@ class AsyncSynthServer:
                     output_path=req.get('output', ''),
                     lang=req.get('lang', 'en'),
                     piper_model=req.get('piper_model', ''),
+                    speed_multiplier=float(req.get('speed', 1.0)),
                 )
+                self._last_synth_time = time.time()
             else:
                 resp = {'ok': False, 'error': f'unknown_action:{action}'}
             writer.write((json.dumps(resp) + '\n').encode('utf-8'))
@@ -584,8 +660,13 @@ class AsyncSynthServer:
             os.chmod(self.socket_path, 0o600)
         except OSError:
             pass
-        async with self._server:
-            await self._server.serve_forever()
+        self._keepalive_task = asyncio.create_task(self._jittered_keepalive_loop())
+        try:
+            async with self._server:
+                await self._server.serve_forever()
+        finally:
+            if self._keepalive_task:
+                self._keepalive_task.cancel()
 
 
 def start_synth_server_thread(socket_path: Optional[str] = None) -> threading.Thread:

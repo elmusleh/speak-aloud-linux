@@ -259,6 +259,36 @@ class ThemeWatcher(QObject):
             self.callback()
 
 
+class NetworkWatcher(QObject):
+    """Watches NetworkManager D-Bus StateChanged signals and pre-warms Piper models on offline transition."""
+
+    def __init__(self, log):
+        super().__init__()
+        self.log = log
+
+    @pyqtSlot(QDBusMessage)
+    def on_state_changed(self, msg: QDBusMessage):
+        try:
+            args = msg.arguments()
+            if not args:
+                return
+            state = int(args[0])
+            state_file = os.path.join(RUNTIME_DIR, 'network_state')
+            if state >= 70:
+                with open(state_file, 'w', encoding='utf-8') as f:
+                    f.write('online\n')
+                self.log.info('Network connectivity: online (NM state %d)', state)
+            elif state <= 40:
+                with open(state_file, 'w', encoding='utf-8') as f:
+                    f.write('offline\n')
+                self.log.warning('Network connectivity: offline (NM state %d). Pre-warming Piper neural models...', state)
+                from tts_synth_worker import prewarm_piper_models
+                warmed = prewarm_piper_models()
+                self.log.info('Pre-warmed Piper models: %s', warmed)
+        except Exception as e:
+            self.log.debug('Network state check error: %s', e)
+
+
 # ── PyQt6 Tray + Floating HUD Implementation ──────────────────────────────────
 
 def _make_tray_qicon(state: str):
@@ -372,6 +402,23 @@ class QtTTSDaemon:
                 self.log.debug('Connected to portal SettingChanged D-Bus signal')
         except Exception as e:
             self.log.debug('Portal D-Bus theme listener unavailable: %s', e)
+
+        # NetworkManager D-Bus StateChanged listener & offline pre-warming
+        try:
+            self._net_watcher = NetworkWatcher(self.log)
+            sb = QDBusConnection.systemBus()
+            if sb.isConnected():
+                ok_nm = sb.connect(
+                    'org.freedesktop.NetworkManager',
+                    '/org/freedesktop/NetworkManager',
+                    'org.freedesktop.NetworkManager',
+                    'StateChanged',
+                    self._net_watcher.on_state_changed,
+                )
+                if ok_nm:
+                    self.log.debug('Connected to NetworkManager StateChanged D-Bus signal')
+        except Exception as e:
+            self.log.debug('NetworkManager D-Bus listener unavailable: %s', e)
 
         # Initial garbage collection of old cache and runtime tmpfs artifacts
         self._last_prune_time = time.time()

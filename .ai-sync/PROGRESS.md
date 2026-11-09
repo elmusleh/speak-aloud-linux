@@ -81,3 +81,13 @@
 - [x] 12. Wayland Native Screen Selection Fallback (`slurp` + `grim` fallback in `tts_ocr.py`)
 - [x] 13. Full automated verification test suite expanded to 56 tests (56/56 passed)
 - [x] 14. Edge TTS Auth Token Refresh Failure Backoff & Automatic Mirror Switching (`tts_synth_worker.py`, `speak.sh`) with 57 unit/integration tests passing (57/57 passed)
+
+## Phase 11: Offline Pre-Warming, Heartbeat Ping, Deduplication, Speed-Pitch & System Diagnostics
+- [x] 1. Network Connectivity Transition Listener & Offline Pre-Warming (`NetworkWatcher` in `tts-daemon.py`, `get_network_connectivity_state`, `prewarm_piper_models`, direct Piper synthesis when offline in `tts_synth_worker.py`)
+- [x] 2. Dynamic Jittered Keep-Alive Ping for Persistent Synthesis Worker (`_jittered_keepalive_loop` in `AsyncSynthServer`, `tts_synth_worker.py`)
+- [x] 3. Multi-Tab Browser Audio Route Deduplication (`BROWSER_BINARIES`, `get_active_browser_playback_stream`, `cross_duck_browser_stream` in `tts_ducking.py`)
+- [x] 4. Speed-Scaled Pitch Compensation Profile (`compute_speed_compensated_pitch`, subtle pitch grounding for speed >1.5x in `tts_text_processor.py`, `tts_synth_worker.py`, Settings Studio toggle `chk_speed_pitch`)
+- [x] 5. Audio Synthesis Diagnostics & Health Report Generator (`generate_system_diagnostics` in `tts_text_processor.py`, Settings Studio UI with "Run Diagnostics" and "Export Diagnostics (.txt)")
+- [x] 6. Automated Lexicon Spelling Distance Correction (`levenshtein_distance`, plural/possessive handling, hyphen variations, and distance-1 matching in `apply_lexicon`, `tts_text_processor.py`)
+- [x] 7. Automated verification test suite expanded to 63 tests (63/63 passed)
+

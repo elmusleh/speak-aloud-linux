@@ -12,10 +12,12 @@ Combines:
 
 import argparse
 import datetime
+import glob
 import hashlib
 import json
 import os
 import re
+import socket
 import sys
 import shutil
 import subprocess
@@ -533,18 +535,96 @@ def save_lexicon(mapping: Dict[str, str], config_dir: Optional[str] = None) -> D
     return cleaned
 
 
-def apply_lexicon(text: str, lexicon: Optional[Dict[str, str]] = None, config_dir: Optional[str] = None) -> str:
-    """Apply case-insensitive word-boundary pronunciation replacements."""
+def levenshtein_distance(s1: str, s2: str) -> int:
+    """Compute the Levenshtein edit distance between two strings."""
+    if s1 == s2:
+        return 0
+    if len(s1) < len(s2):
+        return levenshtein_distance(s2, s1)
+    if len(s2) == 0:
+        return len(s1)
+    prev = list(range(len(s2) + 1))
+    for i, c1 in enumerate(s1):
+        curr = [i + 1] * (len(s2) + 1)
+        for j, c2 in enumerate(s2):
+            insertions = prev[j + 1] + 1
+            deletions = curr[j] + 1
+            substitutions = prev[j] + (0 if c1 == c2 else 1)
+            curr[j + 1] = min(insertions, deletions, substitutions)
+        prev = curr
+    return prev[-1]
+
+
+def compute_speed_compensated_pitch(base_pitch: str, speed_multiplier: float) -> str:
+    """
+    Apply subtle pitch grounding (-2Hz to -4Hz) when playback speed > 1.5x
+    to preserve conversational resonance and prevent shrillness.
+    """
+    pitch_str = format_pitch_str(base_pitch)
+    if speed_multiplier < 1.55:
+        return pitch_str
+    m = re.match(r'^([+-]?[0-9]+)', pitch_str)
+    curr_hz = int(m.group(1)) if m else 0
+    if speed_multiplier >= 2.0:
+        offset = -4
+    elif speed_multiplier >= 1.8:
+        offset = -3
+    else:
+        offset = -2
+    new_hz = max(-50, min(50, curr_hz + offset))
+    return f"{new_hz:+d}Hz"
+
+
+def apply_lexicon(
+    text: str,
+    lexicon: Optional[Dict[str, str]] = None,
+    config_dir: Optional[str] = None,
+    fuzzy: bool = True,
+) -> str:
+    """
+    Apply case-insensitive word-boundary pronunciation replacements with
+    support for plurals, hyphenation stripping, and distance-1 fuzzy matching.
+    """
     if not text:
         return text
     lex = lexicon if lexicon is not None else load_lexicon(config_dir=config_dir)
     if not lex:
         return text
-    # Sort longest terms first so specific terms match before substrings
+
+    # 1. Exact term replacements (longest terms first)
     for term in sorted(lex.keys(), key=len, reverse=True):
         spoken = lex[term]
         pattern = re.compile(r'(?<!\w)' + re.escape(term) + r'(?!\w)', re.IGNORECASE)
         text = pattern.sub(spoken, text)
+        p_plural = re.compile(r'(?<!\w)' + re.escape(term) + r"('s|s)(?!\w)", re.IGNORECASE)
+        text = p_plural.sub(spoken + r'\1', text)
+        if '-' in term or '_' in term:
+            stripped = re.sub(r'[-_]', '', term)
+            p_strip = re.compile(r'(?<!\w)' + re.escape(stripped) + r'(?!\w)', re.IGNORECASE)
+            text = p_strip.sub(spoken, text)
+        else:
+            m_num = re.search(r'([A-Za-z]+)(\d+)', term)
+            if m_num:
+                hyph = f"{m_num.group(1)}-{m_num.group(2)}"
+                p_hyph = re.compile(r'(?<!\w)' + re.escape(hyph) + r'(?!\w)', re.IGNORECASE)
+                text = p_hyph.sub(spoken, text)
+
+    # 2. Fuzzy Levenshtein Distance Matching (threshold 1 for tokens of len >= 5)
+    if fuzzy:
+        words = re.findall(r'\b[A-Za-z0-9_-]{5,}\b', text)
+        lex_lower_map = {k.lower(): (k, v) for k, v in lex.items() if len(k) >= 5}
+        seen = set()
+        for w in words:
+            wl = w.lower().strip('-_')
+            if wl in seen or wl in lex_lower_map:
+                continue
+            seen.add(wl)
+            for k_lower, (term, spoken) in lex_lower_map.items():
+                if abs(len(wl) - len(k_lower)) <= 1 and levenshtein_distance(wl, k_lower) == 1:
+                    p_fuzz = re.compile(r'(?<!\w)' + re.escape(w) + r'(?!\w)')
+                    text = p_fuzz.sub(spoken, text)
+                    break
+
     return text
 
 
@@ -918,6 +998,7 @@ class TTSSettingsStore:
         'active_hud_profile': 'default',
         'battery_saver': 'yes',
         'ocr_restore_punctuation': 'yes',
+        'speed_pitch_compensation': 'yes',
     }
 
     def __init__(self, config_dir: Optional[str] = None):
@@ -1019,6 +1100,7 @@ class TTSSettingsStore:
             'active_hud_profile': _sanitize_str(src.get('active_hud_profile'), 32, 'default'),
             'battery_saver': _norm_yes_no(src.get('battery_saver'), True),
             'ocr_restore_punctuation': _norm_yes_no(src.get('ocr_restore_punctuation'), True),
+            'speed_pitch_compensation': _norm_yes_no(src.get('speed_pitch_compensation'), True),
         }
         return validated
 
@@ -1326,6 +1408,101 @@ def export_history_as_csv(out_path: str, config_dir: Optional[str] = None) -> bo
         return True
     except Exception:
         return False
+
+
+def generate_system_diagnostics(config_dir: Optional[str] = None) -> str:
+    """Generate a comprehensive health and diagnostics report for Speak a Loud."""
+    lines = []
+    lines.append("=== Speak a Loud Universal — System Diagnostics ===")
+    lines.append(f"Generated at: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    lines.append(f"Platform: {sys.platform} | Python: {sys.version.split()[0]}")
+    lines.append(f"Runtime Dir: {get_runtime_dir()} (Exists: {os.path.isdir(get_runtime_dir())})")
+
+    # 1. Systemd Daemon Service Status
+    try:
+        proc = subprocess.run(
+            ['systemctl', '--user', 'is-active', 'speak-aloud-daemon.service'],
+            capture_output=True, text=True, timeout=2.0
+        )
+        daemon_active = proc.stdout.strip()
+    except Exception as e:
+        daemon_active = f"unknown ({e})"
+    lines.append(f"Daemon Service: {daemon_active}")
+
+    # 2. Synthesis Worker Socket Ping
+    sock_path = get_synth_socket_path()
+    sock_status = "unavailable"
+    if os.path.exists(sock_path):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(1.5)
+                s.connect(sock_path)
+                s.sendall(b'{"action":"ping"}\n')
+                resp = s.recv(1024).decode('utf-8')
+                sock_status = f"active ({resp.strip()})"
+        except Exception as e:
+            sock_status = f"socket error ({e})"
+    lines.append(f"Synth Worker Socket: {sock_status}")
+
+    # 3. Audio Drivers & Default Sink
+    audio_info = "unknown"
+    if shutil.which('wpctl'):
+        try:
+            res = subprocess.run(['wpctl', 'status'], capture_output=True, text=True, timeout=2.0)
+            audio_info = "PipeWire active"
+            for ln in res.stdout.splitlines():
+                if '*' in ln and ('Sink' in ln or 'Audio' in ln):
+                    audio_info += f" | Default: {ln.strip()}"
+                    break
+        except Exception:
+            pass
+    elif shutil.which('pactl'):
+        try:
+            res = subprocess.run(['pactl', 'info'], capture_output=True, text=True, timeout=2.0)
+            for ln in res.stdout.splitlines():
+                if 'Server Name:' in ln or 'Default Sink:' in ln:
+                    audio_info += f" | {ln.strip()}"
+        except Exception:
+            pass
+    lines.append(f"Audio Server: {audio_info}")
+
+    # 4. Neural Voices & Fallback Engines
+    edge_available = "unavailable"
+    try:
+        candidates = glob.glob(os.path.expanduser('~/.local/share/pipx/venvs/edge-tts/lib/python*/site-packages'))
+        for sp in sorted(candidates, reverse=True):
+            if sp not in sys.path:
+                sys.path.insert(0, sp)
+        import edge_tts
+        edge_available = f"installed ({getattr(edge_tts, '__version__', 'ready')})"
+    except Exception as e:
+        edge_available = f"import error: {e}"
+    lines.append(f"Edge TTS: {edge_available}")
+
+    piper_bin = shutil.which('piper') or shutil.which('piper-tts') or os.path.expanduser('~/.local/bin/piper')
+    lines.append(f"Piper Neural: {'found at ' + piper_bin if os.path.isfile(str(piper_bin)) else 'not installed (sudo apt install piper-tts)'}")
+    lines.append(f"eSpeak-NG: {'installed' if shutil.which('espeak-ng') else 'not installed'}")
+    lines.append(f"mpv Player: {'installed' if shutil.which('mpv') else 'not installed'}")
+    lines.append(f"Tesseract OCR: {'installed' if shutil.which('tesseract') else 'not installed'}")
+
+    # 5. Network Connectivity
+    net_file = os.path.join(get_runtime_dir(), 'network_state')
+    net_state = "online"
+    if os.path.isfile(net_file):
+        try:
+            with open(net_file, 'r', encoding='utf-8') as f:
+                net_state = f.read().strip() or "online"
+        except Exception:
+            pass
+    lines.append(f"Network State: {net_state}")
+
+    # 6. Audio Cache Size
+    cache_dir = os.path.expanduser('~/.cache/speak-aloud')
+    cache_cnt = len(glob.glob(os.path.join(cache_dir, '*.mp3'))) if os.path.isdir(cache_dir) else 0
+    cache_mb = round(sum(os.path.getsize(f) for f in glob.glob(os.path.join(cache_dir, '*'))) / (1024 * 1024), 2) if os.path.isdir(cache_dir) else 0.0
+    lines.append(f"Audio Cache: {cache_cnt} files (~{cache_mb} MB)")
+    lines.append("==================================================")
+    return "\n".join(lines)
 
 
 def clean_and_filter_text(

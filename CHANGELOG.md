@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-11-10
+
+- **Offline Pre-Warming, Heartbeat Ping, Audio Deduplication, Speed Pitch Compensation & Diagnostics (`tts-daemon.py`, `tts_synth_worker.py`, `tts_ducking.py`, `tts_text_processor.py`, `tts-settings.py`)**:
+  - **NetworkManager Transition Listener & Offline Pre-Warming**: Added `NetworkWatcher` subscribing to `org.freedesktop.NetworkManager` D-Bus `StateChanged` signals. Automatically writes network state (`online`/`offline`) to runtime tmpfs and proactively pre-warms local Piper neural ONNX models into Linux OS page-cache when disconnecting, bypassing Edge TTS network timeouts completely for instant local voice fallback.
+  - **Dynamic Jittered Keep-Alive Heartbeat**: Added background keep-alive loop (`_jittered_keepalive_loop`) in `AsyncSynthServer` running every 180s–240s when idle to keep TLS sockets warm and eliminate connection latency.
+  - **Multi-Tab Browser Audio Deduplication (Cross-Ducking)**: Added browser playback stream detection (`BROWSER_BINARIES`, `get_active_browser_playback_stream`) and dedicated cross-ducking (`cross_duck_browser_stream`) in `AudioDucker` to lower active browser media (e.g. YouTube, web podcasts) while TTS is speaking.
+  - **Speed-Scaled Pitch Compensation**: Added subtle voice pitch grounding (`compute_speed_compensated_pitch`, -2Hz to -4Hz when speed >1.5x) to retain natural warmth and avoid shrillness at high playback speeds. Configurable in Settings Studio via `speed_pitch_compensation`.
+  - **System Diagnostics & Health Report Generator**: Added `generate_system_diagnostics` auditing daemon service status, synthesis socket ping, PipeWire/PulseAudio sink info, Edge TTS / Piper / eSpeak-NG engine availability, network state, and audio cache size. Integrated into Settings Studio with "Run Diagnostics" and "Export Diagnostics (.txt)".
+  - **Automated Lexicon Spelling Distance Correction (Fuzzy Phonetic Matching)**: Added `levenshtein_distance`, pluralization/possessive handling (`'s`, `s`), hyphen variants, and Levenshtein edit distance 1 matching in `apply_lexicon` for tokens >= 5 characters.
+  - **Automated Test Suite Expansion**: Expanded `tests/test_tts_suite.py` to 63 unit and integration tests (all passing).
+
 ## 2026-11-09
 
 - **Edge TTS Auth Token Refresh Failure Backoff & Mirror Switching (`tts_synth_worker.py`, `speak.sh`)**: Added intelligent detection of HTTP 403 / 429 Microsoft token authentication failures, WSServerHandshakeError, and clock skew adjustments (`is_edge_tts_auth_or_ratelimit`). Implemented exponential backoff with randomized jitter (`compute_jittered_backoff`), automatic DRM clock skew correction reset, and dynamic rotation across multiple modern Edge User-Agents and regional mirror endpoints (`rotate_edge_tts_identity`) across 3 retry attempts before falling back to local Piper neural synthesis. Added matching 403 retry backoff protection to CLI fallback in `speak.sh`.

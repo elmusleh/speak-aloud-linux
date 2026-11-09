@@ -23,6 +23,8 @@ from tts_text_processor import get_sanitized_env
 
 logger = logging.getLogger('tts-ducking')
 
+BROWSER_BINARIES = ('firefox', 'chrome', 'chromium', 'brave', 'edge', 'opera', 'vivaldi', 'zen')
+
 
 class AudioDucker:
     """Manages audio sink input ducking and restoration via pactl."""
@@ -93,6 +95,33 @@ class AudioDucker:
             })
 
         return results
+
+    def get_active_browser_playback_stream(self) -> Optional[Dict[str, str]]:
+        """Identify if a web browser tab is actively playing audio (e.g. YouTube, Spotify Web)."""
+        streams = self.get_other_sink_inputs()
+        for s in streams:
+            name = s.get('name', '').lower()
+            if any(b in name for b in BROWSER_BINARIES):
+                return s
+        return None
+
+    def cross_duck_browser_stream(self, duck_volume: str = "20%") -> bool:
+        """Deduplicate/cross-duck active browser media so TTS is clean and un-muddled."""
+        browser_stream = self.get_active_browser_playback_stream()
+        if not browser_stream or not self._pactl:
+            return False
+        sid = browser_stream['id']
+        orig = browser_stream['volume']
+        self._ducked[sid] = orig
+        try:
+            subprocess.run(
+                [self._pactl, 'set-sink-input-volume', sid, duck_volume],
+                capture_output=True, timeout=0.3, env=get_sanitized_env(),
+            )
+            self._is_ducked = True
+            return True
+        except Exception:
+            return False
 
     def duck(self) -> bool:
         """Lower volume of all other active audio streams."""

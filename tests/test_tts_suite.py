@@ -1444,6 +1444,141 @@ def test_edge_tts_auth_backoff_and_mirror_rotation(tmp_path):
     asyncio.run(_test_retry())
 
 
+def test_levenshtein_and_fuzzy_lexicon():
+    """Test Levenshtein distance calculation and fuzzy phonetic matching in apply_lexicon."""
+    from tts_text_processor import levenshtein_distance, apply_lexicon
+
+    # 1. Levenshtein distance tests
+    assert levenshtein_distance("kitten", "sitting") == 3
+    assert levenshtein_distance("rosettacode", "raisethysword") == 8
+    assert levenshtein_distance("hello", "hello") == 0
+    assert levenshtein_distance("apple", "apples") == 1
+    assert levenshtein_distance("", "test") == 4
+
+    # 2. Exact match
+    lex = {"kubernetes": "koobernetees", "pyqt": "pie cute", "postgre": "post gray"}
+    assert apply_lexicon("Deploying on kubernetes today", lex) == "Deploying on koobernetees today"
+
+    # 3. Plurals and possessives
+    assert apply_lexicon("Kubernetes' pods and postgre's storage", lex) == "koobernetees' pods and post gray's storage"
+    assert apply_lexicon("Running postgre databases", lex) == "Running post gray databases"
+
+    # 4. Fuzzy distance-1 matching (words >= 5 characters)
+    # Misspelled 'kubernets' (missing 'e', dist=1) -> 'koobernetees'
+    assert apply_lexicon("Deploying on kubernets cluster", lex) == "Deploying on koobernetees cluster"
+
+
+def test_speed_scaled_pitch_compensation():
+    """Test subtle pitch grounding when playback speed exceeds 1.5x."""
+    from tts_text_processor import compute_speed_compensated_pitch, TTSSettingsStore
+
+    # Base pitch +0Hz
+    assert compute_speed_compensated_pitch("+0Hz", 1.0) == "+0Hz"
+    assert compute_speed_compensated_pitch("+0Hz", 1.5) == "+0Hz"
+    assert compute_speed_compensated_pitch("+0Hz", 1.7) == "-2Hz"
+    assert compute_speed_compensated_pitch("+0Hz", 2.0) == "-4Hz"
+
+    # Existing positive pitch
+    assert compute_speed_compensated_pitch("+5Hz", 1.8) == "+2Hz"
+    assert compute_speed_compensated_pitch("+5Hz", 2.2) == "+1Hz"
+
+    # Existing negative pitch
+    assert compute_speed_compensated_pitch("-3Hz", 1.8) == "-6Hz"
+
+    # Settings store default and validation
+    store = TTSSettingsStore()
+    assert store.get('speed_pitch_compensation') in ('yes', 'no')
+    val = store.validate({'speed_pitch_compensation': 'yes'})
+    assert val['speed_pitch_compensation'] == 'yes'
+
+
+def test_system_diagnostics_generation(tmp_path):
+    """Test generating comprehensive health and diagnostics report."""
+    from tts_text_processor import generate_system_diagnostics
+
+    diag = generate_system_diagnostics(config_dir=str(tmp_path))
+    assert "Speak a Loud Universal — System Diagnostics" in diag
+    assert "Platform:" in diag
+    assert "Daemon Service:" in diag
+    assert "Synth Worker Socket:" in diag
+    assert "Audio Server:" in diag
+    assert "Edge TTS:" in diag
+    assert "Network State:" in diag
+    assert "Audio Cache:" in diag
+
+
+def test_browser_audio_route_deduplication():
+    """Test browser playback stream detection and ducking."""
+    from tts_ducking import AudioDucker
+
+    ducker = AudioDucker()
+    # Mock get_other_sink_inputs to simulate browser audio
+    ducker.get_other_sink_inputs = lambda: [
+        {'id': '101', 'name': 'Firefox - YouTube', 'volume': '100%'},
+        {'id': '102', 'name': 'System Sounds', 'volume': '80%'}
+    ]
+    ducker._pactl = "/usr/bin/pactl"
+
+    stream = ducker.get_active_browser_playback_stream()
+    assert stream is not None
+    assert stream['id'] == '101'
+    assert 'Firefox' in stream['name']
+
+
+def test_network_state_and_offline_prewarm(tmp_path, monkeypatch):
+    """Test NetworkManager state tracking, pre-warming, and offline synthesis bypass."""
+    import os
+    from tts_synth_worker import get_network_connectivity_state, prewarm_piper_models
+
+    runtime_dir = str(tmp_path / "runtime")
+    os.makedirs(runtime_dir, exist_ok=True)
+    monkeypatch.setattr('tts_synth_worker.get_runtime_dir', lambda: runtime_dir)
+
+    # 1. State check when state file doesn't exist (fallback to default)
+    state = get_network_connectivity_state()
+    assert state in ('online', 'offline')
+
+    # 2. When state file has 'offline'
+    state_file = os.path.join(runtime_dir, 'network_state')
+    with open(state_file, 'w', encoding='utf-8') as f:
+        f.write('offline\n')
+    assert get_network_connectivity_state() == 'offline'
+
+    # 3. When state file has 'online'
+    with open(state_file, 'w', encoding='utf-8') as f:
+        f.write('online\n')
+    assert get_network_connectivity_state() == 'online'
+
+    # 4. Piper model pre-warming call
+    warmed = prewarm_piper_models(langs=['en'])
+    assert isinstance(warmed, list)
+
+
+def test_dynamic_jittered_keepalive_ping():
+    """Test AsyncSynthServer jittered keepalive loop initialization and cancellation."""
+    import asyncio
+    from tts_synth_worker import AsyncSynthServer
+
+    server = AsyncSynthServer()
+    assert hasattr(server, '_last_synth_time')
+    assert hasattr(server, '_jittered_keepalive_loop')
+
+    async def _run_loop_test():
+        task = asyncio.create_task(server._jittered_keepalive_loop())
+        await asyncio.sleep(0.01)
+        assert not task.done()
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        assert task.done()
+
+    asyncio.run(_run_loop_test())
+
+
+
+
 
 
 
