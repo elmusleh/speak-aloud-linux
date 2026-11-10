@@ -55,7 +55,21 @@ This document tracks all **Post-Implementation Suggestions** generated across de
    - **Why**: Validates that audio ducking, crossfading, and mpv playback execute without driver errors or buffer underruns in headless CI environments.
    - **How**: Add `pactl load-module module-null-sink sink_name=DummySink` in `.github/workflows/ci.yml` before running pytest.
    - **Status**: ⏳ Unimplemented
-   - **Reason Deferred**: Existing headless pytest suite (63 unit and integration tests) already runs cleanly with mock audio streams and socket assertions without requiring root PulseAudio daemon configuration in the runner.
+   - **Reason Deferred**: Existing headless pytest suite (64 unit and integration tests) already runs cleanly with mock audio streams and socket assertions without requiring root PulseAudio daemon configuration in the runner.
+
+8. **Predictive Lookahead Chunk Prefetching on Document Scroll** — Priority 75% (High value) [Best practices]
+   - **What**: Detect active window scroll down events via X11/Wayland input listeners while TTS is playing the current selection, and proactively prefetch/synthesize the next visible paragraphs into cache before the user even selects them.
+   - **Why**: For long-form reading, prefetching means that when you select the next section of an article or chapter, time-to-first-sound is exactly 0ms (instant cache hit).
+   - **How**: In `tts-daemon.py`, add an optional scroll-delta watcher that queries the active window's next text buffer via `xdotool` or accessibility APIs and warms `cache_path`.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Awaiting user request and testing; requires careful bounds checking so background CPU/network isn't wasted prefetching text the user might not read.
+
+9. **Dynamic Chunk Size Auto-Tuning Based on Network Latency RTT** — Priority 64% (Nice to have) [Professionalism]
+   - **What**: Dynamically shrink `first_chunk_max` from 140 to 80 characters when connection RTT to Edge TTS exceeds 120ms, and expand it when on high-speed gigabit fiber.
+   - **Why**: On cellular hotspots or high-latency Wi-Fi, synthesizing 140 chars takes 500ms+, but 80 chars starts in <200ms; adaptive chunk sizing ensures instantaneous audio start on any connection speed.
+   - **How**: Measure the socket ping/handshake latency in `tts_synth_worker.py` and set a dynamic `first_chunk_max` variable in `$RUNTIME_DIR/adaptive_chunk_size`.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: The current default of 140 characters already starts in <0.3s on normal broadband; adaptive sizing adds network ping probing overhead that can be added in a future tuning release.
 
 ---
 
