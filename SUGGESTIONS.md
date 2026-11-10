@@ -141,6 +141,41 @@ This document tracks all **Post-Implementation Suggestions** generated across de
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: Arbitrary free-floating positioning works smoothly across multi-monitor setups; edge magnetic snapping is pure positioning polish.
 
+20. **Zero-SSML Strict Grammar Validator in Worker Pipeline** — Priority 85% (High value) [Best practices]
+    - **What**: Add an assertive pre-synthesis assertion in `synthesize_segment_async` that validates zero unescaped `<` or `>` characters remain in the payload before calling `edge_tts`.
+    - **Why**: Guarantees that future feature additions or third-party web scrapers can never accidentally inject markup that could be read aloud by neural voices.
+    - **How**: Check `assert not re.search(r'<[^>]+>', clean_text)` and log a warning while stripping if any stray angle brackets are detected.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Current regex cleaning in `tts_synth_worker.py` already cleanses all tags cleanly before calling Communicate; a dedicated AST grammar validator is an added defensive layer.
+
+21. **Mathematical LaTeX Equation-to-Speech Converter** — Priority 79% (High value) [Professionalism]
+    - **What**: Convert inline and block LaTeX math equations (`$E=mc^2$`, `\frac{a}{b}`) into natural conversational English (e.g. "E equals m c squared", "fraction a over b").
+    - **Why**: Academic papers and technical documentation often include raw LaTeX syntax which neural TTS reads as awkward disjointed slashes and curly braces.
+    - **How**: In `clean_and_filter_text()`, identify LaTeX math delimiters (`$...$`, `$$...$$`) and pass them through a lightweight rule-based converter mapping math symbols to English words.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Awaiting user prioritization; simple symbols (`x`, `+`, `-`, `approx`, etc.) are already handled by `replace_symbols`.
+
+22. **Automated Acronym Pronunciation Expander with Language-Aware Phonetics** — Priority 74% (High value) [Professionalism]
+    - **What**: Automatically detect capitalized acronyms (like `BayHIG`, `GVBl`, `BGB`, `NASA`, `API`) and insert intra-letter spaces or phonetic aliases if the engine tends to mispronounce them.
+    - **Why**: In legal and technical documents (e.g. Bavarian statutes), acronyms like `GVBl.` or `BayRS` can sound slurred; spaced letters (e.g. `G V Bl`) force crystal-clear acronym pronunciation.
+    - **How**: In `tts_text_processor.py`, add an acronym heuristic in `apply_lexicon` checking uppercase letter sequences and mapping known legal/tech acronyms.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: User-configurable Custom Lexicon in Settings Studio already allows custom alias definitions for any specific acronym.
+
+23. **Pre-Synthesis Text Pronunciation Sandbox Previewer in Settings Studio** — Priority 70% (Nice to have) [Best practices]
+    - **What**: Add a "Test Speech Output" interactive text box in Settings Studio that highlights exactly how input text will be split, cleaned, and pronounced before playing.
+    - **Why**: Lets users inspect how complex technical text, foreign names, or equations will sound and verify zero markup tags leak through before reading a long document.
+    - **How**: In `tts-settings.py`, add a preview tab calling `clean_and_filter_text()` and showing a diff of raw text vs spoken words.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Lexicon tab already has a test word speaker; full paragraph preview can be added to the Lexicon & Cleaning tab.
+
+24. **Markdown Footnote & Citation Auto-Silencing Toggle** — Priority 64% (Nice to have) [Professionalism]
+    - **What**: Add a toggle in Settings Studio to optionally skip academic bracketed citations (e.g. `[1]`, `[12-14]`, `[Smith et al., 2020]`) completely instead of reading them.
+    - **Why**: Listening to dense academic literature with citation numbers every sentence disrupts listening comprehension and flow.
+    - **How**: Add `skip_bracketed_citations` in `clean_and_filter_text()` using regex `\[\d+(?:[–,-]\d+)*\]` and `\[[A-Z][a-z]+(?:\s+et\s+al\.)?,\s*\d{4}\]`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Some users studying academic papers prefer hearing citations; making this a configurable toggle is ideal when requested.
+
 ---
 
 ## Implemented Suggestions Archive

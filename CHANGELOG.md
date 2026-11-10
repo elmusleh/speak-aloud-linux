@@ -2,6 +2,13 @@
 
 ## 2026-11-10
 
+- **Eliminate Spoken SSML / W3C Markup Leak in Synthesis Pipeline (`tts_synth_worker.py`, `tts_text_processor.py`, `speak.sh`, `tests/test_tts_suite.py`)**:
+  - **Identified & Resolved Tool-Side Spoken Markup Defect**: Discovered that `apply_adaptive_prosody()` was embedding raw `<prosody pitch="-2Hz" rate="+5%">` and `<break time="150ms"/>` tags around parentheticals and citations, and `tts_synth_worker.py` was prepending `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US">`. Because `edge_tts.Communicate` automatically escapes all XML characters inside its own internal template, Microsoft's neural voices were literally reading aloud the raw XML text (*"speak version 1.0 xmlns http www w3 org 2001 10 synthesis xml lang en US prosody rate plus 5 percent..."*).
+  - **Complete Markup Stripping Before Synthesis**: Removed `<speak>` wrapper injection from `tts_synth_worker.py` and enforced strict pre-synthesis regex sanitization removing any residual XML/HTML/SSML tags, converting `<break>` tags to natural comma pauses, and ensuring Edge TTS receives pure plain text.
+  - **Prosody via Natural Punctuation**: Refactored `apply_adaptive_prosody` in `tts_text_processor.py` to use natural conversational punctuation (commas and breath spaces around parenthetical asides) instead of raw XML tags, achieving natural voice cadence without any markup speech leakage.
+  - **CLI Fallback Sanitization**: Added strict tag-stripping filter before passing text to `edge-tts` CLI in `speak.sh`.
+  - **Automated Verification**: Updated test suite asserting clean text generation with zero `<prosody`, `<speak`, or `w3.org` tags (66/66 tests passing).
+
 - **Strict Idle-Only Transparency Enforcement & Active Playback Opacity Lock (`tts_hud.py`, `tts-settings.py`, `tts_text_processor.py`, `tests/test_tts_suite.py`)**:
   - **Deterministic Active Session Opacity Lock**: Implemented centralized `_sync_window_opacity` in `FloatingPlayerWindow` strictly locking HUD opacity to solid 1.0 (or configured active opacity >= 0.80) whenever speech synthesis or playback is active (`GENERATING`, `RETRYING`, `PLAYING`, or `PAUSED`). Ensured playback and paused states can NEVER trigger idle transparency.
   - **Accurate Inactivity & Replay Countdown**: Tracked `_last_active_time` across all playback events and user interactions (clicks, drags, keyboard hotkeys). The 5-second countdown to transparency strictly starts only AFTER audio reaches the end of the passage or playback is completely stopped. During the initial 5 seconds following playback completion, the player remains 100% visible so users can read the "Finished" indicator and click Replay.

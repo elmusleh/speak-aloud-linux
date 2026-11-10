@@ -1,14 +1,22 @@
 ---
 last_agent: Antigravity
-timestamp: 2026-11-10T09:22:00+01:00
+timestamp: 2026-11-10T09:32:00+01:00
 status: completed
 current_phase: "Phase 12: Floating Player Status LED, Idle Transparency & Configurable Jump Intervals"
-current_task: "Resolved idle transparency defect: locked active playback opacity to solid 1.0 (never transparent while PLAYING, PAUSED, or GENERATING), separated Active Opacity (80-100%) and Idle Transparency (5-100%) in Settings Studio, enforced 5s post-completion countdown, and added test_idle_only_transparency_mode (66/66 passed)."
+current_task: "Resolved tool-side spoken markup bug: eliminated SSML tag leakage (w3.org / speak version / prosody rate) by strictly stripping all XML/SSML tags before Edge TTS synthesis and refactoring adaptive prosody to natural conversational punctuation (66/66 tests passing)."
 stop_reason: completed
 ---
 ## What Was Completed
 
-1. **Strict Active Playback Opacity Lock (Never While Playing)**:
+1. **Eliminated Spoken SSML / W3C Markup Leak in Synthesis Pipeline**:
+   - **Root Cause Identified**: The bug was 100% on the tool side. `apply_adaptive_prosody()` was embedding raw `<prosody pitch="-2Hz" rate="+5%">` and `<break time="150ms"/>` tags around parentheticals and semicolons, and `tts_synth_worker.py` was prepending `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US">`.
+   - Because `edge_tts.Communicate` automatically escapes all XML characters inside its own internal template, Microsoft's neural voices were literally reading aloud the raw XML text (*"speak version 1.0 xmlns http www w3 org 2001 10 synthesis xml lang en US prosody rate plus 5 percent..."*).
+   - Removed `<speak>` wrapper injection from `tts_synth_worker.py` and enforced strict pre-synthesis regex sanitization removing any residual XML/HTML/SSML tags, converting `<break>` tags to natural comma pauses, and ensuring Edge TTS receives pure plain text.
+   - Refactored `apply_adaptive_prosody` in `tts_text_processor.py` to use natural conversational punctuation (commas and breath spaces around parenthetical asides) instead of raw XML tags, achieving natural voice cadence without any markup speech leakage.
+   - Added strict tag-stripping filter before passing text to `edge-tts` CLI in `speak.sh`.
+   - Updated test suite asserting clean text generation with zero `<prosody`, `<speak`, or `w3.org` tags (66/66 tests passing).
+
+2. **Strict Active Playback Opacity Lock (Never While Playing)**:
    - Diagnosed root causes: user's `settings.json` had `"hud_opacity": "0.50"` because of an unconstrained slider in Settings Studio, making active playback 50% translucent. Additionally, paused sessions lacked active protection, triggering idle transparency after 5 seconds of pause.
    - Replaced fragmented opacity code with centralized `_sync_window_opacity` in `FloatingPlayerWindow`.
    - Strictly enforces active opacity (default `1.0` solid) whenever `daemon_state` is in `('GENERATING', 'RETRYING', 'PLAYING', 'PAUSED')` or controller reports active loading/playing, ensuring transparency mode NEVER triggers while audio is in progress or paused.

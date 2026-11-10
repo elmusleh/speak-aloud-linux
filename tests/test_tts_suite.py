@@ -628,13 +628,15 @@ def test_ssml_preservation_and_markup_detection():
     assert not has_ssml_tags('Plain text with no markup at all.')
     assert not has_ssml_tags('5 < 10 and 20 > 15')
 
-    # Verify HTML stripping preserves SSML tags
+    # Verify HTML and SSML tags are cleanly stripped so voices never speak markup aloud
     sample = '<div class="banner"><emphasis level="strong">Critical</emphasis> <break time="250ms"/> warning</div>'
     cleaned = clean_and_filter_text(sample)
-    assert '<emphasis level="strong">Critical</emphasis>' in cleaned
-    assert '<break time="250ms"/>' in cleaned
+    assert '<emphasis' not in cleaned
+    assert '<break' not in cleaned
     assert '<div' not in cleaned
     assert '</div>' not in cleaned
+    assert 'Critical' in cleaned
+    assert 'warning' in cleaned
 
 
 def test_community_lexicon_importer(tmp_path):
@@ -937,13 +939,19 @@ def test_adaptive_prosody_inflection():
     from tts_text_processor import apply_adaptive_prosody, clean_and_filter_text
     raw = "Here is an important point (for example, audio synthesis) and another note [citation needed]; check this."
     inflected = apply_adaptive_prosody(raw)
-    assert '<prosody pitch="-2Hz" rate="+5%">(for example, audio synthesis)</prosody>' in inflected
-    assert '<prosody pitch="-2Hz" rate="+5%">[citation needed]</prosody>' in inflected
-    assert '; <break time="150ms"/> check this.' in inflected
+    assert '(for example, audio synthesis)' in inflected
+    assert '[citation needed]' in inflected
+    # Strictly ensure NO XML/SSML tags are emitted (no prosody, break, speak, or w3.org tags)
+    assert '<prosody' not in inflected
+    assert '<break' not in inflected
+    assert '<speak' not in inflected
+    assert 'w3.org' not in inflected
 
     cleaned = clean_and_filter_text(raw, adaptive_prosody=True)
-    assert '<prosody' in cleaned
-    assert '<break time=' in cleaned
+    assert '<prosody' not in cleaned
+    assert '<break' not in cleaned
+    assert 'w3.org' not in cleaned
+    assert 'for example' in cleaned
 
 
 def test_systemd_sd_notify(monkeypatch, tmp_path):

@@ -391,14 +391,15 @@ async def synthesize_segment_async(
             fd, tmp_out = tempfile.mkstemp(prefix='.edge_', suffix='.mp3', dir=parent)
             os.close(fd)
             try:
-                speech_text = text
-                if has_ssml_tags(text):
-                    s_clean = text.strip()
-                    if not s_clean.startswith('<speak'):
-                        safe_body = re.sub(r'&(?!(?:amp|lt|gt|quot|apos|#\d+);)', '&amp;', text)
-                        speech_text = f'<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US">{safe_body}</speak>'
+                # Strictly sanitize input to clean plain text: strip all XML/HTML/SSML tags so Edge TTS never speaks markup
+                clean_text = re.sub(r'<break[^>]*>', ', ', text)
+                clean_text = re.sub(r'<[^>]+>', '', clean_text)
+                clean_text = re.sub(r'\s{2,}', ' ', clean_text).strip()
+                if not clean_text:
+                    clean_text = "."
+
                 comm = edge_tts.Communicate(
-                    text=speech_text,
+                    text=clean_text,
                     voice=norm_voice,
                     rate=norm_rate,
                     pitch=norm_pitch,

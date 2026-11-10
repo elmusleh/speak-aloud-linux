@@ -1252,31 +1252,38 @@ def speakable_count(s: str) -> int:
 
 def apply_adaptive_prosody(text: str) -> str:
     """
-    Wrap parenthetical clauses and bracketed citations in <prosody pitch="-2Hz" rate="+5%">
-    to give natural conversational inflection and pacing to aside remarks and citations.
+    Format parenthetical clauses and bracketed citations with natural punctuation boundaries
+    (commas and spacing) so neural speech models inflect and pace aside remarks naturally,
+    without injecting raw XML or SSML tags that would otherwise be spoken aloud by Edge TTS.
     """
     if not text:
         return ''
 
+    # Clean any residual XML/SSML tags first so speech synthesis never reads markup aloud
+    clean = re.sub(r'<[^>]+>', ' ', text)
+
     def _wrap_parenthesis(m):
         content = m.group(1).strip()
-        if not content or len(content) < 2 or '<prosody' in content or '<speak' in content:
+        if not content or len(content) < 2:
             return m.group(0)
-        return f'<prosody pitch="-2Hz" rate="+5%">({content})</prosody>'
+        # Add conversational aside pauses using natural commas around parenthetical clauses
+        return f", ({content}), "
 
     def _wrap_bracket(m):
         content = m.group(1).strip()
-        if not content or len(content) < 2 or '<prosody' in content or '<speak' in content:
+        if not content or len(content) < 2:
             return m.group(0)
-        return f'<prosody pitch="-2Hz" rate="+5%">[{content}]</prosody>'
+        return f", [{content}], "
 
     # Wrap (parentheticals) and [brackets] between 2 and 160 characters
-    res = re.sub(r'\(([^()\n]{2,160})\)', _wrap_parenthesis, text)
-    res = re.sub(r'\[([^\[\]\n]{2,160})\]', _wrap_bracket, res)
+    res = re.sub(r'(?<!,)\s*\(([^()\n]{2,160})\)', _wrap_parenthesis, clean)
+    res = re.sub(r'(?<!,)\s*\[([^\[\]\n]{2,160})\]', _wrap_bracket, res)
 
-    # Insert slight breath pauses at semicolons
-    res = re.sub(r';\s+', '; <break time="150ms"/> ', res)
-    return res
+    # Normalize double punctuation and spacing
+    res = re.sub(r',\s*,+', ',', res)
+    res = re.sub(r'\s*;\s*', '; ', res)
+    res = re.sub(r'[ \t]{2,}', ' ', res)
+    return res.strip()
 
 
 def restore_punctuation_for_ocr(text: str) -> str:
@@ -1556,15 +1563,9 @@ def clean_and_filter_text(
         # Obsidian wikilinks [[target|label]] -> label, [[target]] -> target
         text = re.sub(r'\[\[([^\]|]+)\|([^\]]+)\]\]', r'\2', text)
         text = re.sub(r'\[\[([^\]]+)\]\]', r'\1', text)
-        # Strip standalone HTML tags while preserving recognized SSML markup tags
-        def _strip_html_keep_ssml(m):
-            tag_str = m.group(0)
-            tag_match = re.match(r'</?([a-zA-Z0-9_:-]+)', tag_str)
-            if tag_match and tag_match.group(1).lower() in SSML_TAGS:
-                return tag_str
-            return ' '
-
-        text = re.sub(r'</?[a-zA-Z][a-zA-Z0-9_:-]*(?:\s+[^>]*)?>', _strip_html_keep_ssml, text)
+        # Strip all HTML and XML markup tags completely so TTS engines never speak markup aloud
+        text = re.sub(r'<break[^>]*>', ', ', text)
+        text = re.sub(r'</?[a-zA-Z][a-zA-Z0-9_:-]*(?:\s+[^>]*)?>', ' ', text)
         # Strip Markdown table separator lines
         text = re.sub(r'(?m)^\s*\|?[\s:-]+\|[\s|:-]*$', '', text)
         text = text.replace('|', ' , ')

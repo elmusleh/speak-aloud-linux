@@ -606,9 +606,11 @@ generate_audio() {
     fi
 
     # 2. Secondary path: edge-tts CLI with exponential backoff
+    local clean_cli_text
+    clean_cli_text=$(printf '%s' "$text" | sed -E 's/<[^>]*>/ /g; s/[[:space:]]+/ /g')
     for attempt in 1 2 3 4 5; do
         : > "$tmp_stderr"
-        if edge-tts --voice "$voice" "${rate_args[@]}" --text "$text" --write-media "$tmp_audio" 2>"$tmp_stderr"; then
+        if edge-tts --voice "$voice" "${rate_args[@]}" --text "$clean_cli_text" --write-media "$tmp_audio" 2>"$tmp_stderr"; then
             if [ -s "$tmp_audio" ] && file "$tmp_audio" 2>/dev/null | grep -qi "audio\|mpeg"; then
                 mv "$tmp_audio" "$audio"
                 rm -f "$tmp_stderr" "$tmp_audio"
