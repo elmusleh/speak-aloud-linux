@@ -71,6 +71,41 @@ This document tracks all **Post-Implementation Suggestions** generated across de
    - **Status**: ⏳ Unimplemented
    - **Reason Deferred**: The current default of 140 characters already starts in <0.3s on normal broadband; adaptive sizing adds network ping probing overhead that can be added in a future tuning release.
 
+10. **LED Pulse / Breathing Animation During Synthesis** — Priority 82% (High value) [Professionalism]
+    - **What**: Add a gentle pulsing / breathing CSS animation to the Amber status LED while neural speech chunks are synthesizing.
+    - **Why**: Visual heartbeat lets you know immediately that background synthesis is actively progressing and the network connection hasn't stalled.
+    - **How**: In `tts_hud.py`, use a `QVariantAnimation` or alternating opacity timer (`0.4` to `1.0`) on `self.status_led` when `data['is_loading']` is true.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Awaiting user prioritization; static Amber LED already clearly indicates synthesizing state without extra timer overhead.
+
+11. **Smooth Fade-In/Fade-Out Window Opacity Transitions (`QPropertyAnimation`)** — Priority 78% (High value) [Professionalism]
+    - **What**: Smoothly animate the window opacity transition between active (95%) and idle (15%) over 350ms with an ease-in-out easing curve instead of instantaneous steps.
+    - **Why**: Eliminates jarring sudden opacity jumps when your mouse enters or leaves the window bounds.
+    - **How**: Use `QPropertyAnimation(self, b"windowOpacity")` with `QEasingCurve.Type.InOutQuad` in `enterEvent` and `leaveEvent` inside `FloatingPlayerWindow`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Instant opacity change provides zero latency response on hover; smooth animation can be added if animated transitions are desired.
+
+12. **Click-to-Toggle Status LED Mute/State Menu** — Priority 74% (High value) [Best practices]
+    - **What**: Allow clicking the status LED to immediately open a compact status sheet showing active engine, latency, remaining queue, and cache hit status.
+    - **Why**: Gives instant hardware-style diagnostics without opening the full Settings Studio dialog.
+    - **How**: Subclass `QLabel` or install an event filter on `self.status_led` to catch `mousePressEvent` and present a mini status popup.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Tooltip currently provides immediate text status on hover; click interaction can be added if deeper telemetry is needed directly in HUD.
+
+13. **Scroll-Wheel Scrubbing on Jump Buttons for Fast Variable Seeking** — Priority 69% (Nice to have) [Professionalism]
+    - **What**: Allow scrolling the mouse wheel while hovering over the `-25` or `+5` buttons to jump in multi-second increments without multiple clicks.
+    - **Why**: Lets you quickly scrub through long chapters or audiobooks in rapid burst skips without moving the mouse to the slider.
+    - **How**: Implement `wheelEvent` on `self.btn_back` and `self.btn_fwd` to trigger `self.controller.jump_backward(delta * count)`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Timeline scrubber slider already provides continuous analog seeking across the entire speech duration.
+
+14. **Configurable LED Position (Left vs Right of Speed Pill)** — Priority 60% (Nice to have) [Professionalism]
+    - **What**: Add a toggle in the Popup Buttons tab to place the LED to the left of the speed pill, between speed and mode badge, or docked on the far right.
+    - **Why**: Accommodates user aesthetic preferences for left-to-right scanning habits.
+    - **How**: Store `hud_led_position` in `TTSSettingsStore` and adjust `header_row.insertWidget()` index accordingly.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: User explicitly designated the standard layout: directly after the Speed Pill and before the Header Text / Mode Badge.
+
 ---
 
 ## Implemented Suggestions Archive

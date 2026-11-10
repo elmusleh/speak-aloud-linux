@@ -2,6 +2,11 @@
 
 ## 2026-11-10
 
+- **Documentation & Agent Instruction Enforcement (`AGENTS.md`, `SUGGESTIONS.md`)**:
+  - Enforced strict agent rule requiring every Post-Implementation Suggestion presented in replies to be recorded in `SUGGESTIONS.md` under `### Post-Implementation Suggestions` on every turn without exception.
+  - Mandated that `CHANGELOG.md` must always be updated before every commit.
+  - Added Suggestions 10 through 14 into `SUGGESTIONS.md` with priorities, categories, and deferred justifications.
+
 - **Floating Player Status LED Indicator, Idle Transparency Pass-Through & Configurable Jump Intervals (`tts_hud.py`, `tts-settings.py`, `tts_text_processor.py`)**:
   - **Status LED Indicator Placement**: Positioned the glowing 9×9px circular status LED directly after the Audio Speed button and immediately before the Header Text / Mode Badge in the header bar. Dynamically displays Emerald Green for playing, Cyan Blue for paused, Amber for synthesizing/loading, and Violet for finished/replay.
   - **Strict Idle Transparency Pass-Through Mode**: Enforced that pass-through transparency only engages after the configured idle timeout (default 5s, customizable 1–30s) when idle or finished. Active audio playback strictly keeps the HUD at normal active opacity. Hovering with the mouse instantly restores 100% opacity.
