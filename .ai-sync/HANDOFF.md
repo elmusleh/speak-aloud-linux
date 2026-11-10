@@ -1,11 +1,39 @@
 ---
 last_agent: Antigravity
-timestamp: 2026-11-10T00:18:00+01:00
+timestamp: 2026-11-10T08:42:00+01:00
 status: completed
-current_phase: "Phase 11: Offline Pre-Warming, Heartbeat Ping, Deduplication, Speed-Pitch & System Diagnostics"
-current_task: "Implemented 6 post-implementation suggestions: Network Connectivity Transition Listener & Offline Pre-Warming, Dynamic Jittered Keep-Alive Ping, Browser Media Cross-Ducking, Speed-Scaled Pitch Compensation, System Diagnostics & Health Report Generator, and Automated Lexicon Fuzzy Phonetic Matching. Expanded test suite to 63 tests (all passing)."
+current_phase: "Phase 12: Floating Player Status LED, Idle Transparency & Configurable Jump Intervals"
+current_task: "Implemented status LED indicator in header, idle/completion transparency mode (fading to 15% opacity), and configurable jump intervals (-25s / +5s) with Settings Studio spinboxes and expanded test suite to 65 tests (all passing)."
 stop_reason: completed
 ---
+## What Was Completed
+
+1. **Status LED Indicator in Header Row**:
+   - Removed the clunky `lbl_state_hint` text label from the main transport controls row, allowing play, jump, and stop buttons to be centered and balanced.
+   - Added a compact circular 9×9px glowing status LED (`status_led`) in the header row next to the Speed Pill and Mode Tag.
+   - Color-coded dynamically with live tooltips:
+     - 🟢 **Green** (`#10B981`): Audio actively playing.
+     - 🔵 **Blue** (`#38BDF8`): Playback paused.
+     - 🟠 **Amber** (`#F59E0B`): Synthesizing / loading neural speech.
+     - 🟣 **Violet** (`#818CF8`): Playback finished / ready for replay.
+
+2. **Idle & Finished Transparency Mode**:
+   - Added `hud_idle_opacity` (default `0.15` / 15% opacity) and `hud_idle_timeout_sec` (default `3`s) to `TTSSettingsStore`.
+   - When playback finishes or the player remains idle for >= `hud_idle_timeout_sec`, the player smoothly transitions to pass-through transparency so underlying screen text can be read without obstruction.
+   - Instantly restores 100% opacity whenever the mouse cursor hovers over the player (`enterEvent`), and returns to active/idle opacity on leave (`leaveEvent`).
+   - Added slider (5% to 100%) and delay spinbox (1s to 30s) in Settings Studio under "Popup Opacity & Transparency".
+
+3. **Configurable Playback Jump Intervals (-25s / +5s)**:
+   - Added `jump_backward_sec` (default `25`s) and `jump_forward_sec` (default `5`s) to `TTSSettingsStore`.
+   - Updated jump buttons to display `-25` and `+5` text directly in bold 11px font styling (`#transportSecondaryBtn`, width 38–44px).
+   - Added "Playback Jump Intervals" configuration spinboxes (1s to 120s) in Settings Studio.
+   - Updated keyboard shortcuts (<kbd>Left</kbd>/<kbd>Right</kbd> arrow keys, <kbd>J</kbd>/<kbd>L</kbd>) to scale with the user-configured jump values.
+
+4. **Automated Verification & Service Status**:
+   - Added unit test `test_status_led_transparency_and_jump_settings` to `tests/test_tts_suite.py` (65/65 passed).
+   - ShellCheck passed cleanly on all shell scripts.
+   - Restarted and verified `speak-aloud-daemon.service` is active and running cleanly.
+   - Updated `SUGGESTIONS.md`, `CHANGELOG.md`, `.ai-sync/PROGRESS.md`, and `.ai-sync/HANDOFF.md`.
 ## What Was Completed
 
 1. **Network Connectivity Transition Listener & Offline Pre-Warming**:

@@ -1353,6 +1353,7 @@ def test_drawer_order_and_audio_device_menu(tmp_path, monkeypatch):
 
     monkeypatch.setattr('shutil.which', lambda x: '/usr/bin/' + x if x in ('wpctl', 'pactl') else None)
     monkeypatch.setattr('subprocess.run', lambda *args, **kwargs: type('Res', (), {'stdout': '100. Built-in Audio\n* 102. Headset Sink\n', 'returncode': 0})())
+    monkeypatch.setattr('PyQt6.QtWidgets.QMenu.exec', lambda self, *args, **kwargs: None)
     player._show_audio_devices_menu()
     player.hide()
 
@@ -1625,6 +1626,55 @@ def test_early_chunk_priority_and_in_order_streaming(tmp_path):
     assert "Second sentence" in reconstructed
     assert "Third sentence" in reconstructed
     assert "closing sentence" in reconstructed
+
+
+def test_status_led_transparency_and_jump_settings(tmp_path):
+    from tts_text_processor import TTSSettingsStore
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+
+    cfg_dir = str(tmp_path / "tts_cfg")
+    os.makedirs(cfg_dir, exist_ok=True)
+    store = TTSSettingsStore(cfg_dir)
+
+    # Test defaults validation
+    defaults = store.load()
+    assert defaults['hud_opacity'] == '0.95'
+    assert defaults['hud_idle_opacity'] == '0.15'
+    assert defaults['hud_idle_timeout_sec'] == '3'
+    assert defaults['jump_backward_sec'] == '25'
+    assert defaults['jump_forward_sec'] == '5'
+
+    # Test saving custom values
+    custom = {
+        'hud_opacity': '0.80',
+        'hud_idle_opacity': '0.10',
+        'hud_idle_timeout_sec': '5',
+        'jump_backward_sec': '30',
+        'jump_forward_sec': '10',
+    }
+    store.save(custom)
+    loaded = store.load()
+    assert loaded['hud_opacity'] == '0.80'
+    assert loaded['hud_idle_opacity'] == '0.10'
+    assert loaded['hud_idle_timeout_sec'] == '5'
+    assert loaded['jump_backward_sec'] == '30'
+    assert loaded['jump_forward_sec'] == '10'
+
+    # Test clamping limits
+    clamped = TTSSettingsStore.validate({
+        'hud_opacity': '0.20',        # Clamped to min 0.50
+        'hud_idle_opacity': '0.01',   # Clamped to min 0.05
+        'hud_idle_timeout_sec': '100', # Clamped to max 30
+        'jump_backward_sec': '500',   # Clamped to max 120
+        'jump_forward_sec': '0',      # Clamped to min 1
+    })
+    assert clamped['hud_opacity'] == '0.50'
+    assert clamped['hud_idle_opacity'] == '0.05'
+    assert clamped['hud_idle_timeout_sec'] == '30'
+    assert clamped['jump_backward_sec'] == '120'
+    assert clamped['jump_forward_sec'] == '1'
+
 
 
 

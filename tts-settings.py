@@ -530,10 +530,10 @@ class TTSSettingsWindow(QDialog):
         self.chk_btn_speed = QCheckBox("Speed Pill (e.g. 1.2x on the left, click/scroll to change rate)")
         grid1.addWidget(self.chk_btn_speed, 0, 1)
 
-        self.chk_btn_back = QCheckBox("Jump Backward -10s Button (rotate-ccw)")
+        self.chk_btn_back = QCheckBox("Jump Backward Button (e.g. -25s)")
         grid1.addWidget(self.chk_btn_back, 1, 0)
 
-        self.chk_btn_fwd = QCheckBox("Jump Forward +10s Button (rotate-cw)")
+        self.chk_btn_fwd = QCheckBox("Jump Forward Button (e.g. +5s)")
         grid1.addWidget(self.chk_btn_fwd, 1, 1)
 
         self.chk_btn_stop = QCheckBox("Stop Button (halt playback immediately)")
@@ -596,13 +596,40 @@ class TTSSettingsWindow(QDialog):
 
         layout.addLayout(grid2)
 
+        # Section 2.5: Playback Jump Intervals
+        sec_jump = QLabel("Playback Jump Intervals")
+        sec_jump.setProperty("class", "sectionHeader")
+        layout.addWidget(sec_jump)
+
+        jump_row = QHBoxLayout()
+        jump_row.addWidget(QLabel("Backward Jump:"))
+        self.sp_jump_back = QSpinBox()
+        self.sp_jump_back.setRange(1, 120)
+        self.sp_jump_back.setValue(25)
+        self.sp_jump_back.setSuffix(" s")
+        self.sp_jump_back.setToolTip("Seconds to jump backward (displayed as e.g. -25 on the button)")
+        jump_row.addWidget(self.sp_jump_back)
+
+        jump_row.addSpacing(20)
+
+        jump_row.addWidget(QLabel("Forward Jump:"))
+        self.sp_jump_fwd = QSpinBox()
+        self.sp_jump_fwd.setRange(1, 120)
+        self.sp_jump_fwd.setValue(5)
+        self.sp_jump_fwd.setSuffix(" s")
+        self.sp_jump_fwd.setToolTip("Seconds to jump forward (displayed as e.g. +5 on the button)")
+        jump_row.addWidget(self.sp_jump_fwd)
+
+        jump_row.addStretch(1)
+        layout.addLayout(jump_row)
+
         # Section 3: Popup Opacity & Transparency
         sec_op = QLabel("Popup Opacity & Transparency")
         sec_op.setProperty("class", "sectionHeader")
         layout.addWidget(sec_op)
 
         op_row = QHBoxLayout()
-        op_row.addWidget(QLabel("Window Opacity:"))
+        op_row.addWidget(QLabel("Active Opacity:"))
         self.sl_opacity = QSlider(Qt.Orientation.Horizontal)
         self.sl_opacity.setRange(50, 100)
         self.sl_opacity.setValue(95)
@@ -613,6 +640,30 @@ class TTSSettingsWindow(QDialog):
         op_row.addWidget(self.sl_opacity, 1)
         op_row.addWidget(self.lbl_opacity)
         layout.addLayout(op_row)
+
+        idle_op_row = QHBoxLayout()
+        idle_op_row.addWidget(QLabel("Idle / Finished Opacity:"))
+        self.sl_idle_opacity = QSlider(Qt.Orientation.Horizontal)
+        self.sl_idle_opacity.setRange(5, 100)
+        self.sl_idle_opacity.setValue(15)
+        self.sl_idle_opacity.setSingleStep(5)
+        self.lbl_idle_opacity = QLabel("15%")
+        self.lbl_idle_opacity.setMinimumWidth(40)
+        self.sl_idle_opacity.valueChanged.connect(lambda v: self.lbl_idle_opacity.setText(f"{v}%"))
+        idle_op_row.addWidget(self.sl_idle_opacity, 1)
+        idle_op_row.addWidget(self.lbl_idle_opacity)
+        layout.addLayout(idle_op_row)
+
+        idle_delay_row = QHBoxLayout()
+        idle_delay_row.addWidget(QLabel("Idle Delay Before Transparency:"))
+        self.sp_idle_timeout = QSpinBox()
+        self.sp_idle_timeout.setRange(1, 30)
+        self.sp_idle_timeout.setValue(3)
+        self.sp_idle_timeout.setSuffix(" s")
+        self.sp_idle_timeout.setToolTip("Seconds of idle/completion before fading into transparent pass-through mode")
+        idle_delay_row.addWidget(self.sp_idle_timeout)
+        idle_delay_row.addStretch(1)
+        layout.addLayout(idle_delay_row)
 
         op_hint = QLabel("When mouse hovers over the player, opacity automatically restores to 100%.")
         op_hint.setStyleSheet("color: #94A3B8; font-size: 10px; font-style: italic;")
@@ -1087,6 +1138,19 @@ class TTSSettingsWindow(QDialog):
             self.sl_opacity.setValue(95)
         self.lbl_opacity.setText(f"{self.sl_opacity.value()}%")
 
+        try:
+            idle_op_val = float(read_cfg('hud_idle_opacity', '0.15'))
+            self.sl_idle_opacity.setValue(max(5, min(100, int(round(idle_op_val * 100)))))
+        except Exception:
+            self.sl_idle_opacity.setValue(15)
+        self.lbl_idle_opacity.setText(f"{self.sl_idle_opacity.value()}%")
+
+        self.sp_idle_timeout.setValue(max(1, min(30, read_int_cfg('hud_idle_timeout_sec', 3, strip_chars=''))))
+
+        # Playback Jump Intervals
+        self.sp_jump_back.setValue(max(1, min(120, read_int_cfg('jump_backward_sec', 25, strip_chars=''))))
+        self.sp_jump_fwd.setValue(max(1, min(120, read_int_cfg('jump_forward_sec', 5, strip_chars=''))))
+
         # Drawer Display Order
         drawer_labels = {
             'enqueue': '+ Queue Current',
@@ -1187,6 +1251,10 @@ class TTSSettingsWindow(QDialog):
         btn_audio_device = 'yes' if self.chk_btn_audio_device.isChecked() else 'no'
         expand_drawer = 'yes' if self.chk_expand_drawer.isChecked() else 'no'
         hud_opacity = f"{self.sl_opacity.value() / 100.0:.2f}"
+        hud_idle_opacity = f"{self.sl_idle_opacity.value() / 100.0:.2f}"
+        hud_idle_timeout = str(self.sp_idle_timeout.value())
+        jump_back_sec = str(self.sp_jump_back.value())
+        jump_fwd_sec = str(self.sp_jump_fwd.value())
 
         drawer_order_keys = []
         for i in range(self.list_drawer_order.count()):
@@ -1277,6 +1345,10 @@ class TTSSettingsWindow(QDialog):
             'hud_btn_audio_device': btn_audio_device,
             'hud_expand_tools_drawer': expand_drawer,
             'hud_opacity': hud_opacity,
+            'hud_idle_opacity': hud_idle_opacity,
+            'hud_idle_timeout_sec': hud_idle_timeout,
+            'jump_backward_sec': jump_back_sec,
+            'jump_forward_sec': jump_fwd_sec,
             'hud_drawer_order': drawer_order_str,
             'custom_hotkeys': custom_hotkeys_str,
         })
@@ -1316,6 +1388,10 @@ class TTSSettingsWindow(QDialog):
         write_cfg('hud_btn_ocr', btn_ocr)
         write_cfg('hud_btn_audio_device', btn_audio_device)
         write_cfg('hud_opacity', hud_opacity)
+        write_cfg('hud_idle_opacity', hud_idle_opacity)
+        write_cfg('hud_idle_timeout_sec', hud_idle_timeout)
+        write_cfg('jump_backward_sec', jump_back_sec)
+        write_cfg('jump_forward_sec', jump_fwd_sec)
         write_cfg('hud_drawer_order', drawer_order_str)
         write_cfg('custom_hotkeys', custom_hotkeys_str)
 

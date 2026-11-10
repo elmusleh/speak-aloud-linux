@@ -2,6 +2,12 @@
 
 ## 2026-11-10
 
+- **Floating Player Status LED Indicator, Idle Transparency Pass-Through & Configurable Jump Intervals (`tts_hud.py`, `tts-settings.py`, `tts_text_processor.py`)**:
+  - **Status LED Indicator**: Replaced clunky text label in the transport row with a glowing 9×9px circular status LED in the header row next to the Mode Tag and Speed Pill (Green = Playing, Blue = Paused, Amber = Synthesizing neural speech, Violet = Finished/Replay). Centers transport controls with balanced spacing.
+  - **Idle & Finished Transparency Mode**: Automatically transitions the floating player into high transparency pass-through mode (default 15% opacity, customizable 5%–100%) after an idle delay (default 3s, customizable 1–30s) once playback finishes. Instantly restores 100% opacity when the mouse hovers over the player (`enterEvent`), and returns to configured active opacity on leave (`leaveEvent`).
+  - **Configurable Playback Jump Intervals (-25s / +5s)**: Replaced ±10s icons with text-labeled `-25` and `+5` secondary buttons (`#transportSecondaryBtn`), fully customizable in Settings Studio from 1s to 120s (`jump_backward_sec`, `jump_forward_sec`). Updated keyboard arrow shortcuts (<kbd>Left</kbd>/<kbd>Right</kbd>, <kbd>J</kbd>/<kbd>L</kbd>) to scale proportionally with user-configured jump deltas.
+  - **Automated Test Suite Expansion**: Added unit test `test_status_led_transparency_and_jump_settings` bringing total test coverage to 65/65 passing tests.
+
 - **Guaranteed In-Order Early Text Playback & Progressive Parallel Synthesis (`speak.sh`, `tts_text_processor.py`)**:
   - **Early Text Playback Guarantee**: Ensured selected text chunks strictly begin playback on `seg_000` (early text, capped at <=140 chars for <0.3s startup) and never skip the opening sentence.
   - **Prioritized Chunk 0 Generation**: Chunk 0 initiates immediately with 0ms delay and highest priority, while subsequent chunks (`seg_001` to `seg_NNN`) synthesize concurrently in parallel in the background.

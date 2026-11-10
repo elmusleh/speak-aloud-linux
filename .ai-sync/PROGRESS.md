@@ -93,3 +93,10 @@
 - [x] 8. Post-Implementation Suggestions Ledger & Agent Instruction Sync (`SUGGESTIONS.md` tracking active/deferred items with justifications and AGENTS.md rule updates)
 - [x] 9. Guaranteed In-Order Early Text Playback & Progressive Parallel Synthesis (`speak.sh`, `tts_text_processor.py`, strict `seg_000` start, prioritized parallel generation, and unit test `test_early_chunk_priority_and_in_order_streaming` passing 64/64)
 
+## Phase 12: Floating Player Status LED, Idle Transparency & Configurable Jump Intervals
+- [x] 1. Replaced text state hint with hardware-style glowing 9×9px status LED indicator in header row next to Mode Tag and Speed Pill (`tts_hud.py`)
+- [x] 2. Configurable Idle & Finished Transparency mode (default 15% opacity, customizable 5%–100%) with 3s idle timeout before fading, instant 100% hover boost, and Settings Studio sliders (`tts_hud.py`, `tts-settings.py`, `tts_text_processor.py`)
+- [x] 3. Configurable playback jump intervals displaying `-25` and `+5` text directly on buttons, with user spinboxes in Settings Studio and scaled keyboard arrow shortcuts (`tts_hud.py`, `tts-settings.py`, `tts_text_processor.py`)
+- [x] 4. Automated unit tests expanded with `test_status_led_transparency_and_jump_settings` (65/65 tests passing)
+
+

@@ -346,14 +346,26 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
                 font-weight: 500;
                 min-width: 68px;
             }
+            #statusLed {
+                min-width: 9px;
+                max-width: 9px;
+                min-height: 9px;
+                max-height: 9px;
+                border-radius: 4px;
+                background-color: #10B981;
+                border: 1px solid rgba(0, 0, 0, 0.20);
+            }
             #transportSecondaryBtn {
                 background-color: #F8FAFC;
                 border: 1px solid rgba(0, 0, 0, 0.10);
                 border-radius: 8px;
-                min-width: 34px;
-                max-width: 34px;
+                min-width: 38px;
+                max-width: 44px;
                 min-height: 32px;
                 max-height: 32px;
+                font-size: 11px;
+                font-weight: 700;
+                color: #334155;
             }
             #transportSecondaryBtn:hover {
                 background-color: #F1F5F9;
@@ -614,14 +626,26 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             font-weight: 500;
             min-width: 68px;
         }
+        #statusLed {
+            min-width: 9px;
+            max-width: 9px;
+            min-height: 9px;
+            max-height: 9px;
+            border-radius: 4px;
+            background-color: #10B981;
+            border: 1px solid rgba(255, 255, 255, 0.25);
+        }
         #transportSecondaryBtn {
             background-color: #1E212B;
             border: 1px solid rgba(255, 255, 255, 0.08);
             border-radius: 8px;
-            min-width: 34px;
-            max-width: 34px;
+            min-width: 38px;
+            max-width: 44px;
             min-height: 32px;
             max-height: 32px;
+            font-size: 11px;
+            font-weight: 700;
+            color: #E2E8F0;
         }
         #transportSecondaryBtn:hover {
             background-color: #282C3A;
@@ -1900,6 +1924,13 @@ class FloatingPlayerWindow(QWidget):
         self.status_dot = QLabel('')
         self.title_lbl = QLabel('Speak a Loud')
 
+        # Status LED indicator (Green = Playing, Blue = Paused, Amber = Loading/Synthesizing, Violet = Replay/Finished)
+        self.status_led = QLabel()
+        self.status_led.setObjectName('statusLed')
+        self.status_led.setFixedSize(9, 9)
+        self.status_led.setToolTip('Status: Ready')
+        header_row.addWidget(self.status_led)
+
         # Speed Pill Button (0.75x .. 2.0x) - Prominently displayed on the left
         self.btn_speed = QPushButton(f'{self.controller.speed:g}x')
         self.btn_speed.setObjectName('speedPill')
@@ -2026,25 +2057,24 @@ class FloatingPlayerWindow(QWidget):
 
         deck_layout.addLayout(progress_row)
 
-        # ── Row 4: Main Transport Controls (-10s | Play/Pause/Replay | +10s | Stop)
+        # ── Row 4: Main Transport Controls (Jump Back | Play/Pause/Replay | Jump Fwd | Stop)
         controls_row = QHBoxLayout()
         controls_row.setContentsMargins(0, 0, 0, 0)
         controls_row.setSpacing(10)
 
+        # Retained hidden label for backward compatibility with external scripts/logging
         self.lbl_state_hint = QLabel('Ready')
         self.lbl_state_hint.setObjectName('stateHint')
-        controls_row.addWidget(self.lbl_state_hint)
+        self.lbl_state_hint.setVisible(False)
 
         controls_row.addStretch(1)
 
-        # Jump Backward 10s
-        self.btn_back = QPushButton()
+        # Jump Backward Button (-25s default)
+        self.btn_back = QPushButton('-25')
         self.btn_back.setObjectName('transportSecondaryBtn')
-        self.btn_back.setIcon(lucide_icon('rotate-ccw', '#E5E7EB', 17))
-        self.btn_back.setIconSize(QSize(17, 17))
-        self.btn_back.setToolTip('Jump Backward 10s')
+        self.btn_back.setToolTip('Jump Backward 25s')
         self.btn_back.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_back.clicked.connect(lambda: self.controller.jump_backward(10.0))
+        self.btn_back.clicked.connect(lambda: self.controller.jump_backward(getattr(self, 'jump_backward_sec', 25.0)))
         controls_row.addWidget(self.btn_back)
 
         # Hero Play / Pause / Replay Button
@@ -2057,14 +2087,12 @@ class FloatingPlayerWindow(QWidget):
         self.btn_play_pause.clicked.connect(self._on_hero_clicked)
         controls_row.addWidget(self.btn_play_pause)
 
-        # Jump Forward 10s
-        self.btn_fwd = QPushButton()
+        # Jump Forward Button (+5s default)
+        self.btn_fwd = QPushButton('+5')
         self.btn_fwd.setObjectName('transportSecondaryBtn')
-        self.btn_fwd.setIcon(lucide_icon('rotate-cw', '#E5E7EB', 17))
-        self.btn_fwd.setIconSize(QSize(17, 17))
-        self.btn_fwd.setToolTip('Jump Forward 10s')
+        self.btn_fwd.setToolTip('Jump Forward 5s')
         self.btn_fwd.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_fwd.clicked.connect(lambda: self.controller.jump_forward(10.0))
+        self.btn_fwd.clicked.connect(lambda: self.controller.jump_forward(getattr(self, 'jump_forward_sec', 5.0)))
         controls_row.addWidget(self.btn_fwd)
 
         controls_row.addStretch(1)
@@ -2269,6 +2297,42 @@ class FloatingPlayerWindow(QWidget):
         except (ValueError, TypeError):
             self.hud_opacity = 0.95
         self.hud_opacity = max(0.50, min(1.00, self.hud_opacity))
+
+        try:
+            self.hud_idle_opacity = float(st.get('hud_idle_opacity', '0.15'))
+        except (ValueError, TypeError):
+            self.hud_idle_opacity = 0.15
+        self.hud_idle_opacity = max(0.05, min(1.00, self.hud_idle_opacity))
+
+        try:
+            self.hud_idle_timeout_sec = float(st.get('hud_idle_timeout_sec', '3'))
+        except (ValueError, TypeError):
+            self.hud_idle_timeout_sec = 3.0
+        self.hud_idle_timeout_sec = max(1.0, min(30.0, self.hud_idle_timeout_sec))
+
+        # Playback Jump Intervals
+        try:
+            self.jump_backward_sec = float(st.get('jump_backward_sec', '25'))
+        except (ValueError, TypeError):
+            self.jump_backward_sec = 25.0
+        self.jump_backward_sec = max(1.0, min(120.0, self.jump_backward_sec))
+
+        try:
+            self.jump_forward_sec = float(st.get('jump_forward_sec', '5'))
+        except (ValueError, TypeError):
+            self.jump_forward_sec = 5.0
+        self.jump_forward_sec = max(1.0, min(120.0, self.jump_forward_sec))
+
+        if hasattr(self, 'btn_back'):
+            back_txt = f"-{int(self.jump_backward_sec)}" if self.jump_backward_sec.is_integer() else f"-{self.jump_backward_sec:g}"
+            self.btn_back.setText(back_txt)
+            self.btn_back.setToolTip(f"Jump Backward {self.jump_backward_sec:g}s (Hotkey: Left Arrow / J)")
+
+        if hasattr(self, 'btn_fwd'):
+            fwd_txt = f"+{int(self.jump_forward_sec)}" if self.jump_forward_sec.is_integer() else f"+{self.jump_forward_sec:g}"
+            self.btn_fwd.setText(fwd_txt)
+            self.btn_fwd.setToolTip(f"Jump Forward {self.jump_forward_sec:g}s (Hotkey: Right Arrow / L)")
+
         self.setWindowOpacity(self.hud_opacity)
 
         # Custom hotkeys map
@@ -2288,8 +2352,19 @@ class FloatingPlayerWindow(QWidget):
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        """Restore user-configured opacity when mouse leaves the floating player."""
-        self.setWindowOpacity(getattr(self, 'hud_opacity', 0.95))
+        """Restore appropriate opacity when mouse leaves the floating player."""
+        now = time.time()
+        is_playing = getattr(self.controller, 'is_playing', False)
+        is_loading = getattr(self.controller, 'is_loading', False)
+        if is_playing or is_loading:
+            self.setWindowOpacity(getattr(self, 'hud_opacity', 0.95))
+        else:
+            idle_delay = getattr(self, 'hud_idle_timeout_sec', 3.0)
+            idle_elapsed = now - getattr(self, '_last_active_time', now)
+            if idle_elapsed >= idle_delay:
+                self.setWindowOpacity(getattr(self, 'hud_idle_opacity', 0.15))
+            else:
+                self.setWindowOpacity(getattr(self, 'hud_opacity', 0.95))
         super().leaveEvent(event)
 
     def cycle_hud_profile(self):
@@ -2356,6 +2431,7 @@ class FloatingPlayerWindow(QWidget):
     def _show_audio_devices_menu(self):
         """Display a context menu of active PipeWire / PulseAudio output sinks."""
         menu = QMenu(self)
+        self._last_audio_menu = menu
         menu.setStyleSheet(self.styleSheet())
         devices: List[Dict[str, Any]] = []
 
@@ -2669,27 +2745,64 @@ class FloatingPlayerWindow(QWidget):
         self.btn_back.setEnabled(dur > 0 and not data['is_loading'])
         self.btn_fwd.setEnabled(dur > 0 and not data['is_loading'])
 
-        # Update Hero Button & State Hint
+        # Update Hero Button, Status LED & State Hint
         if data['is_loading']:
             self.status_dot.setStyleSheet('color: #F59E0B; font-size: 11px;')
+            if hasattr(self, 'status_led'):
+                self.status_led.setStyleSheet(
+                    'background-color: #F59E0B; border: 1px solid rgba(245, 158, 11, 0.6); '
+                    'border-radius: 4px;'
+                )
+                self.status_led.setToolTip('Status: Synthesizing neural speech…')
             self.lbl_state_hint.setText('Synthesizing…')
             self.btn_play_pause.setIcon(lucide_icon('loader-2', '#FFFFFF', 19))
             self.btn_play_pause.setToolTip('Generating neural speech…')
         elif data['is_at_end']:
             self.status_dot.setStyleSheet('color: #818CF8; font-size: 11px;')
+            if hasattr(self, 'status_led'):
+                self.status_led.setStyleSheet(
+                    'background-color: #818CF8; border: 1px solid rgba(129, 140, 248, 0.6); '
+                    'border-radius: 4px;'
+                )
+                self.status_led.setToolTip('Status: Finished / Replay')
             self.lbl_state_hint.setText('Finished')
             self.btn_play_pause.setIcon(lucide_icon('rotate-cw', '#FFFFFF', 19))
             self.btn_play_pause.setToolTip('Replay from beginning')
         elif data['is_playing']:
             self.status_dot.setStyleSheet('color: #10B981; font-size: 11px;')
+            if hasattr(self, 'status_led'):
+                self.status_led.setStyleSheet(
+                    'background-color: #10B981; border: 1px solid rgba(16, 185, 129, 0.6); '
+                    'border-radius: 4px;'
+                )
+                self.status_led.setToolTip('Status: Playing audio')
             self.lbl_state_hint.setText('Playing')
             self.btn_play_pause.setIcon(lucide_icon('pause', '#FFFFFF', 19))
             self.btn_play_pause.setToolTip('Pause (Super+P)')
         else:
-            self.status_dot.setStyleSheet('color: #F97316; font-size: 11px;')
+            self.status_dot.setStyleSheet('color: #38BDF8; font-size: 11px;')
+            if hasattr(self, 'status_led'):
+                self.status_led.setStyleSheet(
+                    'background-color: #38BDF8; border: 1px solid rgba(56, 189, 248, 0.6); '
+                    'border-radius: 4px;'
+                )
+                self.status_led.setToolTip('Status: Paused')
             self.lbl_state_hint.setText('Paused')
             self.btn_play_pause.setIcon(lucide_icon('play', '#FFFFFF', 19))
             self.btn_play_pause.setToolTip('Resume (Super+P)')
+
+        # Idle Transparency Management (fades to configured idle opacity after speech finishes / idle delay)
+        is_busy_playing = is_active and (data['is_playing'] or data['is_loading'])
+        if is_busy_playing:
+            self._last_active_time = now
+            if not self.underMouse():
+                self.setWindowOpacity(getattr(self, 'hud_opacity', 0.95))
+        else:
+            idle_delay = getattr(self, 'hud_idle_timeout_sec', 3.0)
+            idle_elapsed = now - getattr(self, '_last_active_time', now)
+            if idle_elapsed >= idle_delay and not self.underMouse():
+                idle_op = getattr(self, 'hud_idle_opacity', 0.15)
+                self.setWindowOpacity(idle_op)
 
         # Update Chunked Progress UI section
         tot_c = data['total_chunks']
@@ -3301,14 +3414,16 @@ class FloatingPlayerWindow(QWidget):
             if hasattr(self, 'btn_back') and self.btn_back.isHidden():
                 pass
             else:
-                self.controller.jump_backward(10.0 if shift else 5.0)
+                back_sec = getattr(self, 'jump_backward_sec', 25.0)
+                self.controller.jump_backward(back_sec * 2 if shift else back_sec)
                 event.accept()
                 return
         if key in (Qt.Key.Key_Right, Qt.Key.Key_L):
             if hasattr(self, 'btn_fwd') and self.btn_fwd.isHidden():
                 pass
             else:
-                self.controller.jump_forward(10.0 if shift else 5.0)
+                fwd_sec = getattr(self, 'jump_forward_sec', 5.0)
+                self.controller.jump_forward(fwd_sec * 2 if shift else fwd_sec)
                 event.accept()
                 return
         if key in (Qt.Key.Key_BracketLeft, Qt.Key.Key_Minus):
