@@ -1,0 +1,141 @@
+# Suggestions Ledger — Speak a Loud Universal
+
+This document tracks all **Post-Implementation Suggestions** generated across development cycles. It records active/unimplemented items alongside the reason they remain deferred, as well as an archive of completed implementations to ensure ideas are never duplicated or lost.
+
+---
+
+## Active & Pending Suggestions
+
+### Post-Implementation Suggestions
+
+1. **Automatic Audio Silence Trimming & Padding Normalization** — Priority 83% (High value) [Professionalism]
+   - **What**: Automatically trim dead digital silence (>150ms) from the start and end of generated audio segments and enforce uniform inter-segment padding.
+   - **Why**: Some Microsoft Edge neural voices and Piper ONNX models output variable leading/trailing digital silence (sometimes up to 400ms), which creates uneven pauses between sentences and interrupts natural reading rhythm.
+   - **How**: Configure mpv's `--af=silenceremove=start_periods=1:start_duration=0.05:start_threshold=-50dB:detection=peak` or add frame-level silence detection in `tts_synth_worker.py` before caching.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Awaiting user prioritization; existing mpv gapless crossfading (`--gapless-audio=yes --audio-stream-silence=yes`) sufficiently softens inter-segment jumps for now without incurring additional DSP latency on CPU.
+
+2. **Zero-Privilege Sandboxed Piper Execution (`bwrap --unshare-all`)** — Priority 80% (High value) [Security]
+   - **What**: Run the offline neural Piper binary and ONNX runtime inside an unprivileged Linux namespace with no network access, a read-only root, and a private temporary filesystem.
+   - **Why**: Untrusted third-party voice models or ONNX files downloaded from public repositories could harbor exploits or attempt network access; sandboxing isolates model execution completely from user files in `$HOME`.
+   - **How**: In `synthesize_piper()` (`tts_synth_worker.py`), detect if `bwrap` is installed on the host and prefix the execution command with `bwrap --ro-bind / / --tmpfs /tmp --unshare-all --unshare-net --piper-args...`.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Pending explicit user confirmation and host verification, as Bubblewrap (`bwrap`) must be present on the host distribution, and local Piper models are currently sourced from verified official Hugging Face repositories.
+
+3. **PipeWire Direct Native Node Driver (`pw-cat` / ALSA Zero-Copy)** — Priority 76% (High value) [Best practices]
+   - **What**: Add a low-latency fallback direct streaming mode using `pw-cat -p` when `mpv` is not installed or when seeking ultra-low memory overhead (<5MB RAM).
+   - **Why**: `mpv` carries video decoding libraries and OpenGL runtime overhead; for minimal desktop environments, remote SSH sessions, or resource-constrained devices, direct PipeWire streaming eliminates process overhead.
+   - **How**: Add a `--driver pipewire` flag in `speak.sh` that detects PipeWire via `pw-cat` and streams raw decoded PCM or MP3 directly to `pw-cat -p --media-type=Audio --media-role=Speech`.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: mpv is currently bundled locally in `bin/mpv` and serves as the universal cross-desktop playback driver with comprehensive seeking and timeline socket support.
+
+4. **Dynamic Speech Rate Adaptation for Technical Code Identifiers** — Priority 72% (High value) [Professionalism]
+   - **What**: Automatically slow speech rate down by 15% when reading `snake_case`, `camelCase`, or long hexadecimal hash tokens.
+   - **Why**: When listening to technical changelogs, stack traces, or code documentation at 1.5x+ speeds, complex multi-part variable names blend together and become illegible to human ears.
+   - **How**: In `clean_and_filter_text()` (`tts_text_processor.py`), use regex patterns for `[a-z]+[A-Z][a-zA-Z]*` and `[a-z0-9]+_[a-z0-9_]+` and wrap them in `<prosody rate="-15%">...</prosody>` SSML tags before synthesis.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Needs fine-tuning on diverse languages (e.g. German compound nouns can trigger false camelCase detections if uppercase letters follow mixed casing) and user feedback on preferred pacing.
+
+5. **Local SQLite Semantic Sentence Search for Spoken History** — Priority 67% (Nice to have) [Best practices]
+   - **What**: Index spoken history in a lightweight SQLite database (`history.db`) with FTS5 full-text search instead of relying solely on line-delimited `history.jsonl`.
+   - **Why**: Searching through tens of thousands of spoken sentences across months of reading in JSONL or Markdown gets slow; SQLite FTS5 provides instantaneous full-text querying directly within the Settings Studio Analytics tab.
+   - **How**: Initialize `~/.local/share/speak-aloud/history.db` with an FTS5 virtual table in `tts_text_processor.py`, write records in tandem with `record_spoken_history()`, and add a search filter field in `_build_analytics_tab()`.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Current JSONL logging with Markdown and CSV export works cleanly for standard workloads; SQLite indexing adds minor disk write overhead that should be opted into.
+
+6. **Automatic Clipboard Auto-Speak Mode with Modifier Lockout** — Priority 61% (Nice to have) [Professionalism]
+   - **What**: An optional "Listen-as-you-copy" background monitor that automatically speaks newly selected clipboard text only when a specific lock key (e.g. <kbd>Scroll Lock</kbd> or <kbd>CapsLock</kbd>) is enabled.
+   - **Why**: Eliminates having to press <kbd>Super+S</kbd> repeatedly when skimming research papers, documentation sites, or dictionaries.
+   - **How**: Connect `QClipboard.dataChanged` inside `tts-daemon.py` with an internal state check verifying that the configured toggle is enabled and active X11/Wayland keyboard lock mask is present.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Potential for accidental speech triggers if the user forgets the lock key is active; explicit keyboard shortcut (<kbd>Super+S</kbd>) provides strict, deliberate control.
+
+7. **Automated Synthetic PipeWire Audio Output Verification in CI** — Priority 58% (Nice to have) [Best practices]
+   - **What**: Configure a dummy/null PulseAudio and PipeWire audio sink in GitHub Actions CI to assert actual playback completion and zero-drop audio delivery during automated testing.
+   - **Why**: Validates that audio ducking, crossfading, and mpv playback execute without driver errors or buffer underruns in headless CI environments.
+   - **How**: Add `pactl load-module module-null-sink sink_name=DummySink` in `.github/workflows/ci.yml` before running pytest.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Existing headless pytest suite (63 unit and integration tests) already runs cleanly with mock audio streams and socket assertions without requiring root PulseAudio daemon configuration in the runner.
+
+---
+
+## Implemented Suggestions Archive
+
+### Post-Implementation Suggestions (Completed)
+
+#### Phase 11 (Commit 85118d3)
+- [x] **Network Connectivity Transition Listener & Offline Pre-Warming** — Priority 84% [Best practices]
+  - *Implemented in*: `tts-daemon.py`, `tts_synth_worker.py`
+  - *Details*: D-Bus listener on `org.freedesktop.NetworkManager.StateChanged` tracks `online`/`offline` state and pre-warms local Piper ONNX neural models into page-cache upon disconnection, routing speech directly to Piper to avoid Edge TTS network timeouts.
+- [x] **Dynamic Jittered Keep-Alive Ping for Persistent Synthesis Worker** — Priority 79% [Security]
+  - *Implemented in*: `tts_synth_worker.py` (`AsyncSynthServer._jittered_keepalive_loop`)
+  - *Details*: Background task sends lightweight zero-payload keepalive pings every 180s–240s when idle (>150s) to keep TLS sockets warm and eliminate renegotiation latency.
+- [x] **Multi-Tab Browser Audio Route Deduplication (Cross-Ducking)** — Priority 74% [Professionalism]
+  - *Implemented in*: `tts_ducking.py` (`AudioDucker.cross_duck_browser_stream`)
+  - *Details*: Recognizes active browser media streams (Firefox, Chrome, Brave, etc.) and cross-ducks them during speech playback so narration is never drowned out by YouTube or podcasts.
+- [x] **Speed-Scaled Pitch Compensation Profile** — Priority 68% [Professionalism]
+  - *Implemented in*: `tts_text_processor.py`, `tts_synth_worker.py`, `tts-settings.py`
+  - *Details*: Automatically grounds voice pitch (-2Hz to -4Hz) when playback speed >1.5x to preserve natural vocal resonance and prevent shrill playback. Configurable via `speed_pitch_compensation`.
+- [x] **Audio Synthesis Diagnostics & Health Report Generator** — Priority 62% [Best practices]
+  - *Implemented in*: `tts_text_processor.py` (`generate_system_diagnostics`), `tts-settings.py`
+  - *Details*: Added one-click "Run Diagnostics" and "Export Diagnostics (.txt)" in Settings Studio auditing daemon status, synthesis socket ping, audio server/sinks, Edge TTS/Piper/eSpeak availability, and cache metrics.
+- [x] **Automated Lexicon Spelling Distance Correction (Fuzzy Phonetic Matching)** — Priority 71% [Professionalism]
+  - *Implemented in*: `tts_text_processor.py` (`apply_lexicon`, `levenshtein_distance`)
+  - *Details*: Added Levenshtein distance 1 matching, plural/possessive handling (`'s`, `s`), and hyphen variant matching for custom pronunciation rules.
+
+#### Phase 10 (Commits d6daccb, c6146b5)
+- [x] **Edge TTS Auth Token Refresh Failure Backoff & Mirror Switching** — Priority 71% [Security]
+  - *Implemented in*: `tts_synth_worker.py`, `speak.sh`
+  - *Details*: Detects HTTP 403/429 errors, calculates jittered exponential backoff, resets clock skew, and rotates User-Agents and regional mirror endpoints.
+- [x] **Reorderable Button Layout & Custom Drawer Display Order** — Priority 82% [Professionalism]
+  - *Implemented in*: `tts-settings.py`, `tts_hud.py`
+  - *Details*: Reorderable list in Settings Studio to drag/move tools drawer buttons, with live rearrangement in Floating HUD.
+- [x] **Popup Opacity & Transparency Slider with Smart Hover Boost** — Priority 78% [Professionalism]
+  - *Implemented in*: `tts-settings.py`, `tts_hud.py`
+  - *Details*: Adjustable HUD opacity (50%–100%) with automatic boost to 100% on mouse hover.
+- [x] **Custom Button Hotkey Remapper** — Priority 74% [Best practices]
+  - *Implemented in*: `tts-settings.py`, `tts_hud.py`
+  - *Details*: Configurable single-letter hotkeys for HUD action triggers.
+- [x] **Profile Switcher Shortcut (<kbd>Shift+P</kbd>)** — Priority 68% [Professionalism]
+  - *Implemented in*: `tts_hud.py`
+  - *Details*: Hotkey cycle through Minimal, Reader, Productivity, and Default player layouts.
+- [x] **Audio Output Device Selector in Popup Drawer** — Priority 63% [Best practices]
+  - *Implemented in*: `tts_hud.py`, `tts-settings.py`
+  - *Details*: On-the-fly switching between headphones, speakers, and Bluetooth sinks via PipeWire/PulseAudio.
+- [x] **Gapless Segment Audio Crossfading** — Priority 86% [Best practices]
+  - *Implemented in*: `speak.sh`
+  - *Details*: Configured mpv `--gapless-audio=yes --audio-stream-silence=yes` for seamless transitions.
+- [x] **Battery / AC Power Awareness** — Priority 75% [Best practices]
+  - *Implemented in*: `speak.sh`
+  - *Details*: Throttles parallel background chunk synthesis when running on battery power.
+- [x] **Desktop Notification Transport Action Buttons** — Priority 70% [Professionalism]
+  - *Implemented in*: `speak.sh`
+  - *Details*: Interactive Pause/Stop buttons directly inside desktop notifications.
+- [x] **Automatic Text Punctuation Restorer for Raw OCR** — Priority 77% [Professionalism]
+  - *Implemented in*: `tts_text_processor.py`, `tts_ocr.py`
+  - *Details*: Automatically restores periods, commas, and sentence capitalization for OCR text.
+- [x] **Spoken History & Reading Session Exporter** — Priority 65% [Best practices]
+  - *Implemented in*: `tts_text_processor.py`, `tts-settings.py`
+  - *Details*: JSONL logging of spoken passages with one-click CSV and Markdown export.
+- [x] **D-Bus & Socket IPC Rate Limiting & Input Sanitization** — Priority 85% [Security]
+  - *Implemented in*: `tts_synth_worker.py`
+  - *Details*: 1MB message size limit and sliding-window rate limiting on UNIX sockets.
+- [x] **Wayland Native Screen Selection Fallback** — Priority 80% [Best practices]
+  - *Implemented in*: `tts_ocr.py`
+  - *Details*: Added `slurp` + `grim` fallback for OCR on Wayland sessions.
+
+#### Phase 7 (Commit c6af0f6)
+- [x] **Adaptive Pitch & Speed Prosody for Parentheticals** — Priority 84% [Professionalism]
+  - *Implemented in*: `tts_text_processor.py`
+- [x] **Systemd Watchdog & Health Check Ping** — Priority 79% [Best practices]
+  - *Implemented in*: `tts-daemon.py`
+- [x] **Timeline Micro-Tooltip Preview (Sentence Scrubbing)** — Priority 73% [Professionalism]
+  - *Implemented in*: `tts_hud.py`
+- [x] **Speech-Driven Text Auto-Scrolling in Active Window** — Priority 68% [Best practices]
+  - *Implemented in*: `tts-daemon.py`, `tts_text_processor.py`
+- [x] **Whisper AI Pronunciation Verification Loop** — Priority 81% [Professionalism]
+  - *Implemented in*: `tts_whisper.py`, `tts-settings.py`
+- [x] **Bubblewrap Web Reader Isolation Sandbox** — Priority 88% [Security]
+  - *Implemented in*: `tts_reader.py`
+- [x] **Anki Spaced Repetition Exporter with Audio Clips** — Priority 72% [Professionalism]
+  - *Implemented in*: `tts_hud.py`, `tts_anki.py`

@@ -17,3 +17,10 @@ If `.ai-sync/` is missing in this project, create it (HANDOFF.md, PROGRESS.md, P
 
 ## Post-Implementation Suggestions
 After each implementation, give the user up to 9 NEW potential improvements or next-step suggestions for this project, each with a priority percentage (how critical it is) and a plain-English what/why/how so a non-expert can judge them. Must not repeat already-done/suggested items; mention each for reference. See `~/dev/AGENTS.md` § Post-Implementation Suggestions.
+
+### SUGGESTIONS.md Ledger Requirement
+Whenever post-implementation suggestions are generated or mentioned after completing an implementation:
+1. **Always Update `SUGGESTIONS.md`**: Record the newly mentioned suggestions under the `### Post-Implementation Suggestions` header in `SUGGESTIONS.md`.
+2. **Document Unimplemented Items & Reasons**: For every unimplemented suggestion, record its Title, Priority, Category, What/Why/How, Status (`⏳ Unimplemented`), and an explicit **Reason Deferred** explaining why it hasn't been implemented yet (e.g., pending user approval/prioritization, environment/hardware dependencies, performance trade-offs, or scheduled for future scope).
+3. **Update Implemented Items**: When an item from the suggestions ledger is implemented, update its status to `[x] / ✅ Implemented` in the archive section with the commit hash or phase reference.
+4. **Commit with Implementation**: Always stage and commit `SUGGESTIONS.md` whenever suggestions are added or updated.

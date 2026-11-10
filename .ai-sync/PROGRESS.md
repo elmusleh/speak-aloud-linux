@@ -90,4 +90,5 @@
 - [x] 5. Audio Synthesis Diagnostics & Health Report Generator (`generate_system_diagnostics` in `tts_text_processor.py`, Settings Studio UI with "Run Diagnostics" and "Export Diagnostics (.txt)")
 - [x] 6. Automated Lexicon Spelling Distance Correction (`levenshtein_distance`, plural/possessive handling, hyphen variations, and distance-1 matching in `apply_lexicon`, `tts_text_processor.py`)
 - [x] 7. Automated verification test suite expanded to 63 tests (63/63 passed)
+- [x] 8. Post-Implementation Suggestions Ledger & Agent Instruction Sync (`SUGGESTIONS.md` tracking active/deferred items with justifications and AGENTS.md rule updates)
 

@@ -40,6 +40,12 @@ stop_reason: completed
    - ShellCheck passed on all shell scripts.
    - Verified `speak-aloud-daemon.service` is active and running cleanly.
 
+8. **Suggestions Ledger & Agent Instructions Update**:
+   - Created `SUGGESTIONS.md` tracking all post-implementation suggestions under `### Post-Implementation Suggestions`.
+   - Documented all 7 active unimplemented suggestions with priorities, categories, what/why/how, status (`⏳ Unimplemented`), and explicit reasons/justifications for deferral.
+   - Documented all implemented suggestions in an archive section.
+   - Updated `AGENTS.md` (in project, `dev/`, and root) mandating that agents update `SUGGESTIONS.md` whenever suggestions are mentioned after any implementation.
+
 ## Work In Progress
 
 None.
@@ -50,6 +56,8 @@ Review post-implementation suggestions in final response.
 
 ## Files Modified/Created
 
+- `speak-aloud-linux/SUGGESTIONS.md`
+- `speak-aloud-linux/AGENTS.md`
 - `speak-aloud-linux/tts_text_processor.py`
 - `speak-aloud-linux/tts_synth_worker.py`
 - `speak-aloud-linux/tts_ducking.py`
