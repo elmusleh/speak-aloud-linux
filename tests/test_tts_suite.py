@@ -1639,7 +1639,7 @@ def test_status_led_transparency_and_jump_settings(tmp_path):
 
     # Test defaults validation
     defaults = store.load()
-    assert defaults['hud_opacity'] == '0.95'
+    assert defaults['hud_opacity'] == '1.00'
     assert defaults['hud_idle_opacity'] == '0.15'
     assert defaults['hud_idle_timeout_sec'] == '5'
     assert defaults['jump_backward_sec'] == '25'
@@ -1674,6 +1674,63 @@ def test_status_led_transparency_and_jump_settings(tmp_path):
     assert clamped['hud_idle_timeout_sec'] == '30'
     assert clamped['jump_backward_sec'] == '120'
     assert clamped['jump_forward_sec'] == '1'
+
+
+def test_idle_only_transparency_mode(tmp_path, monkeypatch):
+    """Verify that HUD opacity is strictly solid (1.0) while playing/paused/loading,
+    and only fades to idle opacity when truly idle or finished after timeout."""
+    import time
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+    from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
+
+    monkeypatch.setattr('tts_hud.MPV_SOCKET', str(tmp_path / 'nonexistent.sock'))
+    monkeypatch.setattr('tts_hud.WORK_DIR', str(tmp_path / 'work'))
+
+    ctrl = MPVTimelineController()
+    qwin = QueueManagerWindow()
+    cfg_isolated = str(tmp_path / 'hud_cfg')
+    player = FloatingPlayerWindow(ctrl, qwin, config_dir=cfg_isolated)
+    player.hud_opacity = 1.00
+    player.hud_idle_opacity = 0.15
+    player.hud_idle_timeout_sec = 5.0
+    player.show()
+
+    # 1. While synthesizing neural speech: strictly solid 1.0
+    ctrl.is_loading = True
+    ctrl.is_playing = False
+    player._sync_window_opacity('GENERATING', {'is_loading': True, 'is_playing': False, 'is_at_end': False})
+    assert abs(player.windowOpacity() - 1.0) < 0.05
+
+    # 2. While playing audio: strictly solid 1.0
+    ctrl.is_loading = False
+    ctrl.is_playing = True
+    player._sync_window_opacity('PLAYING', {'is_loading': False, 'is_playing': True, 'is_at_end': False})
+    assert abs(player.windowOpacity() - 1.0) < 0.05
+
+    # 3. While paused in an active session: strictly solid 1.0 (never transparent while paused)
+    ctrl.is_playing = False
+    player._last_active_time = time.time() - 10.0  # even if paused for 10 seconds
+    player._sync_window_opacity('PAUSED', {'is_loading': False, 'is_playing': False, 'is_at_end': False})
+    assert abs(player.windowOpacity() - 1.0) < 0.05
+
+    # 4. Finished playing 2 seconds ago (< 5s timeout): still solid 1.0
+    player._last_active_time = time.time() - 2.0
+    player._sync_window_opacity('IDLE', {'is_loading': False, 'is_playing': False, 'is_at_end': True})
+    assert abs(player.windowOpacity() - 1.0) < 0.05
+
+    # 5. Finished playing 6 seconds ago (>= 5s timeout): fades to idle opacity (0.15)
+    player._last_active_time = time.time() - 6.0
+    player._sync_window_opacity('IDLE', {'is_loading': False, 'is_playing': False, 'is_at_end': True})
+    assert abs(player.windowOpacity() - 0.15) < 0.05
+
+    # 6. Re-triggering playback immediately restores solid 1.0
+    ctrl.is_playing = True
+    player._sync_window_opacity('PLAYING', {'is_loading': False, 'is_playing': True, 'is_at_end': False})
+    assert abs(player.windowOpacity() - 1.0) < 0.05
+
+    player.hide()
+
 
 
 

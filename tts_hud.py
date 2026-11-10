@@ -14,7 +14,7 @@ import shutil
 import socket
 import subprocess
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from PyQt6.QtCore import (
     QByteArray,
@@ -1454,6 +1454,7 @@ class ClickJumpSlider(QSlider):
         return self._dragging
 
     def mousePressEvent(self, event):
+        self._last_active_time = time.time()
         if event.button() == Qt.MouseButton.LeftButton:
             self._dragging = True
             val = self._pixel_pos_to_value(event.pos())
@@ -1883,6 +1884,9 @@ class FloatingPlayerWindow(QWidget):
         self.sleep_timer_seconds: int = 0
         self.sleep_timer_mode: int = 0
         self._last_sleep_tick: float = time.time()
+        self._last_active_time: float = time.time()
+        self._last_daemon_state: str = 'IDLE'
+        self._last_state_data: Dict[str, Any] = {}
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -2294,9 +2298,9 @@ class FloatingPlayerWindow(QWidget):
 
         # Popup Opacity & Transparency Handling
         try:
-            self.hud_opacity = float(st.get('hud_opacity', '0.95'))
+            self.hud_opacity = float(st.get('hud_opacity', '1.00'))
         except (ValueError, TypeError):
-            self.hud_opacity = 0.95
+            self.hud_opacity = 1.00
         self.hud_opacity = max(0.50, min(1.00, self.hud_opacity))
 
         try:
@@ -2336,7 +2340,7 @@ class FloatingPlayerWindow(QWidget):
             self.btn_fwd.setText(fwd_txt)
             self.btn_fwd.setToolTip(f"Jump Forward {self.jump_forward_sec:g}s (Hotkey: Right Arrow / L)")
 
-        self.setWindowOpacity(self.hud_opacity)
+        self._sync_window_opacity()
 
         # Custom hotkeys map
         self._custom_hotkeys = {}
@@ -2349,25 +2353,60 @@ class FloatingPlayerWindow(QWidget):
         self._active_hud_profile = st.get('active_hud_profile', 'default')
         self.adjustSize()
 
+    def _sync_window_opacity(self, daemon_state: Optional[str] = None, data: Optional[Dict[str, Any]] = None):
+        """Strictly enforce solid opacity during active audio sessions;
+        fade to configured idle opacity only when truly idle or finished after delay."""
+        now = time.time()
+        if daemon_state is not None:
+            self._last_daemon_state = daemon_state
+        else:
+            daemon_state = getattr(self, '_last_daemon_state', 'IDLE')
+
+        if data is not None:
+            self._last_state_data = data
+        else:
+            data = getattr(self, '_last_state_data', {})
+
+        is_playing = bool(data.get('is_playing', False) or getattr(self.controller, 'is_playing', False))
+        is_loading = bool(data.get('is_loading', False) or getattr(self.controller, 'is_loading', False))
+        is_at_end = bool(data.get('is_at_end', False) or getattr(self.controller, 'is_at_end', False))
+
+        # Audio is actively in use if daemon is generating/retrying/playing/paused,
+        # or controller reports playing/loading, and it has not reached the end of passage.
+        is_session_active = (
+            daemon_state in ('GENERATING', 'RETRYING', 'PLAYING', 'PAUSED')
+            or is_playing
+            or is_loading
+        ) and not is_at_end
+
+        if is_session_active:
+            self._last_active_time = now
+            # Solid active opacity while synthesizing, playing, or paused - NEVER transparent while playing!
+            target_opacity = getattr(self, 'hud_opacity', 1.0)
+        else:
+            idle_delay = getattr(self, 'hud_idle_timeout_sec', 5.0)
+            idle_elapsed = now - getattr(self, '_last_active_time', now)
+            if idle_elapsed >= idle_delay:
+                target_opacity = getattr(self, 'hud_idle_opacity', 0.15)
+            else:
+                target_opacity = getattr(self, 'hud_opacity', 1.0)
+
+        # Mouse hover always restores 100% full opacity immediately
+        if self.underMouse():
+            target_opacity = 1.0
+
+        if abs(self.windowOpacity() - target_opacity) > 0.01:
+            self.setWindowOpacity(target_opacity)
+
     def enterEvent(self, event):
         """Boost opacity to 100% when hovering over the floating player."""
+        self._last_active_time = time.time()
         self.setWindowOpacity(1.0)
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         """Restore appropriate opacity when mouse leaves the floating player."""
-        now = time.time()
-        is_playing = getattr(self.controller, 'is_playing', False)
-        is_loading = getattr(self.controller, 'is_loading', False)
-        if is_playing or is_loading:
-            self.setWindowOpacity(getattr(self, 'hud_opacity', 0.95))
-        else:
-            idle_delay = getattr(self, 'hud_idle_timeout_sec', 5.0)
-            idle_elapsed = now - getattr(self, '_last_active_time', now)
-            if idle_elapsed >= idle_delay:
-                self.setWindowOpacity(getattr(self, 'hud_idle_opacity', 0.15))
-            else:
-                self.setWindowOpacity(getattr(self, 'hud_opacity', 0.95))
+        self._sync_window_opacity()
         super().leaveEvent(event)
 
     def cycle_hud_profile(self):
@@ -2794,19 +2833,8 @@ class FloatingPlayerWindow(QWidget):
             self.btn_play_pause.setIcon(lucide_icon('play', '#FFFFFF', 19))
             self.btn_play_pause.setToolTip('Resume (Super+P)')
 
-        # Idle Transparency Management (fades to configured idle opacity only when idle / finished after delay)
-        # Never trigger transparency while audio is actively playing or synthesizing
-        is_audio_active = is_active and (data['is_playing'] or data['is_loading'])
-        if is_audio_active:
-            self._last_active_time = now
-            if not self.underMouse():
-                self.setWindowOpacity(getattr(self, 'hud_opacity', 0.95))
-        else:
-            idle_delay = getattr(self, 'hud_idle_timeout_sec', 5.0)
-            idle_elapsed = now - getattr(self, '_last_active_time', now)
-            if idle_elapsed >= idle_delay and not self.underMouse():
-                idle_op = getattr(self, 'hud_idle_opacity', 0.15)
-                self.setWindowOpacity(idle_op)
+        # Idle Transparency Management (strictly solid while playing/paused; fades only when idle / finished after delay)
+        self._sync_window_opacity(daemon_state, data)
 
         # Update Chunked Progress UI section
         tot_c = data['total_chunks']
@@ -3491,6 +3519,7 @@ class FloatingPlayerWindow(QWidget):
         super().keyPressEvent(event)
 
     def mousePressEvent(self, event):
+        self._last_active_time = time.time()
         if event.button() == Qt.MouseButton.LeftButton:
             self.setFocus(Qt.FocusReason.MouseFocusReason)
             child = self.childAt(event.pos())

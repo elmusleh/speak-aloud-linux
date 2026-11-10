@@ -629,12 +629,15 @@ class TTSSettingsWindow(QDialog):
         layout.addWidget(sec_op)
 
         op_row = QHBoxLayout()
-        op_row.addWidget(QLabel("Active Opacity:"))
+        lbl_active_op = QLabel("Active Opacity (Playing/Paused):")
+        lbl_active_op.setToolTip("Opacity while actively playing, synthesizing, or paused (solid 100% recommended)")
+        op_row.addWidget(lbl_active_op)
         self.sl_opacity = QSlider(Qt.Orientation.Horizontal)
-        self.sl_opacity.setRange(50, 100)
-        self.sl_opacity.setValue(95)
+        self.sl_opacity.setRange(80, 100)
+        self.sl_opacity.setValue(100)
         self.sl_opacity.setSingleStep(5)
-        self.lbl_opacity = QLabel("95%")
+        self.sl_opacity.setToolTip("Opacity while speech is active (80% - 100%)")
+        self.lbl_opacity = QLabel("100%")
         self.lbl_opacity.setMinimumWidth(40)
         self.sl_opacity.valueChanged.connect(lambda v: self.lbl_opacity.setText(f"{v}%"))
         op_row.addWidget(self.sl_opacity, 1)
@@ -642,11 +645,14 @@ class TTSSettingsWindow(QDialog):
         layout.addLayout(op_row)
 
         idle_op_row = QHBoxLayout()
-        idle_op_row.addWidget(QLabel("Idle / Finished Opacity:"))
+        lbl_idle_op = QLabel("Idle & Finished Transparency:")
+        lbl_idle_op.setToolTip("Pass-through transparency when idle or audio finishes (e.g. 15% allows reading text underneath)")
+        idle_op_row.addWidget(lbl_idle_op)
         self.sl_idle_opacity = QSlider(Qt.Orientation.Horizontal)
         self.sl_idle_opacity.setRange(5, 100)
         self.sl_idle_opacity.setValue(15)
         self.sl_idle_opacity.setSingleStep(5)
+        self.sl_idle_opacity.setToolTip("Lower values = more transparent (5% - 100%)")
         self.lbl_idle_opacity = QLabel("15%")
         self.lbl_idle_opacity.setMinimumWidth(40)
         self.sl_idle_opacity.valueChanged.connect(lambda v: self.lbl_idle_opacity.setText(f"{v}%"))
@@ -655,12 +661,14 @@ class TTSSettingsWindow(QDialog):
         layout.addLayout(idle_op_row)
 
         idle_delay_row = QHBoxLayout()
-        idle_delay_row.addWidget(QLabel("Idle Delay Before Transparency:"))
+        lbl_idle_delay = QLabel("Idle Fade Timeout:")
+        lbl_idle_delay.setToolTip("Seconds of inactivity after playback finishes before fading to idle transparency (default 5s)")
+        idle_delay_row.addWidget(lbl_idle_delay)
         self.sp_idle_timeout = QSpinBox()
         self.sp_idle_timeout.setRange(1, 30)
         self.sp_idle_timeout.setValue(5)
         self.sp_idle_timeout.setSuffix(" s")
-        self.sp_idle_timeout.setToolTip("Seconds of idle/completion before fading into transparent pass-through mode")
+        self.sp_idle_timeout.setToolTip("Seconds before the floating player fades to idle transparency (default 5s)")
         idle_delay_row.addWidget(self.sp_idle_timeout)
         idle_delay_row.addStretch(1)
         layout.addLayout(idle_delay_row)
@@ -1132,10 +1140,10 @@ class TTSSettingsWindow(QDialog):
 
         # Popup Opacity & Transparency
         try:
-            op_val = float(read_cfg('hud_opacity', '0.95'))
-            self.sl_opacity.setValue(max(50, min(100, int(round(op_val * 100)))))
+            op_val = float(read_cfg('hud_opacity', '1.00'))
+            self.sl_opacity.setValue(max(80, min(100, int(round(op_val * 100)))))
         except Exception:
-            self.sl_opacity.setValue(95)
+            self.sl_opacity.setValue(100)
         self.lbl_opacity.setText(f"{self.sl_opacity.value()}%")
 
         try:

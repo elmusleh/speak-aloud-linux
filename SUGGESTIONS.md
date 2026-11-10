@@ -106,6 +106,41 @@ This document tracks all **Post-Implementation Suggestions** generated across de
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: User explicitly designated the standard layout: directly after the Speed Pill and before the Header Text / Mode Badge.
 
+15. **Adaptive Idle Opacity Based on Ambient Screen Luminance** — Priority 81% (High value) [Professionalism]
+    - **What**: Automatically compute the background contrast beneath the floating player and dynamically calibrate idle opacity (e.g. 10% on pure dark pages vs 25% on white/bright PDFs).
+    - **Why**: Fixed 15% opacity can look nearly invisible on very bright white backgrounds while being overly prominent on pitch-black terminal themes; contrast-adaptive opacity ensures the HUD outline is always subtly discernable without obscuring text.
+    - **How**: In `_sync_window_opacity()`, sample a 10×10 pixel average under the window center using `QScreen.grabWindow` to measure background luminance and scale `target_opacity` within ±8%.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Awaiting user prioritization; current user-configured slider in Settings Studio already allows manual calibration to individual desktop wallpaper and reader contrast preferences.
+
+16. **D-Bus Idle Inhibit / Screensaver Lockout During Long Audio Playback** — Priority 77% (High value) [Best practices]
+    - **What**: Acquire an idle inhibitor cookie via `org.freedesktop.ScreenSaver` or `org.freedesktop.PowerManagement.Inhibit` while playing audio longer than 5 minutes.
+    - **Why**: Prevents the screen from turning off or going to sleep in the middle of listening to an audiobook or lengthy article while taking notes.
+    - **How**: In `tts-daemon.py`, call `Inhibit("Speak a Loud", "Playing long audio passage")` when `daemon_state == 'PLAYING'`, and release the cookie on pause/stop.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Users reading along often interact with the mouse/keyboard anyway, and modern desktop power managers (Cinnamon/GNOME) honor PipeWire audio stream activity when configured.
+
+17. **Double-Click Header to Pin / Lock Window Full Opacity** — Priority 73% (High value) [Professionalism]
+    - **What**: Allow double-clicking the player header or mode badge to temporarily toggle "Lock Opacity", preventing the HUD from fading to idle transparency until toggled off.
+    - **Why**: Useful when actively referencing playback controls or queue count while working alongside another application without mouse hovering.
+    - **How**: Add `mouseDoubleClickEvent` in `FloatingPlayerWindow` toggling `self._opacity_locked: bool` and reflecting the state with a tiny lock glyph on the mode badge.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Mouse hover already provides instant 100% opacity without requiring extra state management or visual indicator clutter.
+
+18. **Transient Audio Underrun Auto-Padding Injector** — Priority 68% (Nice to have) [Best practices]
+    - **What**: Detect when mpv reports a buffer underrun event (`playback-restart` or starvation) between segments and inject a microscopic 10ms comfort noise slice.
+    - **Why**: Prevents subtle hardware DAC pop or click artifacts on older USB audio interfaces when switching between segment files under heavy CPU load.
+    - **How**: Listen to mpv IPC property change events on `core-idle` and insert a tiny 10ms high-frequency dither buffer if latency spikes between files.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: mpv `--audio-stream-silence=yes` and `--audio-buffer=0.25` already keep audio pipelines active and eliminate popping on 99% of modern hardware.
+
+19. **Hot-Corner Snap & Docking Edge Attachment for Floating Player** — Priority 62% (Nice to have) [Professionalism]
+    - **What**: Add magnetic edge snapping (within 15px) to screen edges and the top panel when dragging the player.
+    - **Why**: Makes positioning the HUD flush against window borders or display corners quick and precise without pixel-hunting.
+    - **How**: In `FloatingPlayerWindow.mouseMoveEvent`, calculate distance to `screen.availableGeometry()` borders and snap coordinates if `abs(pos - edge) < 15`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Arbitrary free-floating positioning works smoothly across multi-monitor setups; edge magnetic snapping is pure positioning polish.
+
 ---
 
 ## Implemented Suggestions Archive

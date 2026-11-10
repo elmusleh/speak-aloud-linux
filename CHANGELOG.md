@@ -2,6 +2,13 @@
 
 ## 2026-11-10
 
+- **Strict Idle-Only Transparency Enforcement & Active Playback Opacity Lock (`tts_hud.py`, `tts-settings.py`, `tts_text_processor.py`, `tests/test_tts_suite.py`)**:
+  - **Deterministic Active Session Opacity Lock**: Implemented centralized `_sync_window_opacity` in `FloatingPlayerWindow` strictly locking HUD opacity to solid 1.0 (or configured active opacity >= 0.80) whenever speech synthesis or playback is active (`GENERATING`, `RETRYING`, `PLAYING`, or `PAUSED`). Ensured playback and paused states can NEVER trigger idle transparency.
+  - **Accurate Inactivity & Replay Countdown**: Tracked `_last_active_time` across all playback events and user interactions (clicks, drags, keyboard hotkeys). The 5-second countdown to transparency strictly starts only AFTER audio reaches the end of the passage or playback is completely stopped. During the initial 5 seconds following playback completion, the player remains 100% visible so users can read the "Finished" indicator and click Replay.
+  - **Instant 100% Hover Boost & Idle Restore**: Hovering over the floating player (`enterEvent`) instantly boosts opacity to 100% and resets the active interaction timestamp. Leaving the player (`leaveEvent`) restores solid opacity if playing/paused, or configured idle transparency (15%) if finished/idle.
+  - **Settings Studio Active vs Idle Separation**: Updated Settings Studio slider ranges: Active Opacity now ranges 80%–100% (default 100% solid), preventing users from accidentally making active playback translucent, while Idle Transparency ranges 5%–100% (default 15% pass-through).
+  - **Automated Test Suite Expansion**: Added unit test `test_idle_only_transparency_mode` bringing the automated test suite to 66/66 passing tests.
+
 - **Documentation & Agent Instruction Enforcement (`AGENTS.md`, `SUGGESTIONS.md`)**:
   - Enforced strict agent rule requiring every Post-Implementation Suggestion presented in replies to be recorded in `SUGGESTIONS.md` under `### Post-Implementation Suggestions` on every turn without exception.
   - Mandated that `CHANGELOG.md` must always be updated before every commit.

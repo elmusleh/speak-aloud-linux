@@ -1,11 +1,31 @@
 ---
 last_agent: Antigravity
-timestamp: 2026-11-10T08:42:00+01:00
+timestamp: 2026-11-10T09:22:00+01:00
 status: completed
 current_phase: "Phase 12: Floating Player Status LED, Idle Transparency & Configurable Jump Intervals"
-current_task: "Implemented status LED indicator in header, idle/completion transparency mode (fading to 15% opacity), and configurable jump intervals (-25s / +5s) with Settings Studio spinboxes and expanded test suite to 65 tests (all passing)."
+current_task: "Resolved idle transparency defect: locked active playback opacity to solid 1.0 (never transparent while PLAYING, PAUSED, or GENERATING), separated Active Opacity (80-100%) and Idle Transparency (5-100%) in Settings Studio, enforced 5s post-completion countdown, and added test_idle_only_transparency_mode (66/66 passed)."
 stop_reason: completed
 ---
+## What Was Completed
+
+1. **Strict Active Playback Opacity Lock (Never While Playing)**:
+   - Diagnosed root causes: user's `settings.json` had `"hud_opacity": "0.50"` because of an unconstrained slider in Settings Studio, making active playback 50% translucent. Additionally, paused sessions lacked active protection, triggering idle transparency after 5 seconds of pause.
+   - Replaced fragmented opacity code with centralized `_sync_window_opacity` in `FloatingPlayerWindow`.
+   - Strictly enforces active opacity (default `1.0` solid) whenever `daemon_state` is in `('GENERATING', 'RETRYING', 'PLAYING', 'PAUSED')` or controller reports active loading/playing, ensuring transparency mode NEVER triggers while audio is in progress or paused.
+   - Updated Settings Studio Active Opacity slider range to 80%–100% (default 100% solid) so active playback can never be made translucent by mistake.
+
+2. **5-Second Post-Completion Countdown**:
+   - Accurately tracks `_last_active_time` through playback events and user interactions (mouse clicks, dragging, keyboard shortcuts).
+   - Once playback completes (`data['is_at_end']` is True or stopped), the player remains 100% solid for the first 5 seconds (`hud_idle_timeout_sec`), giving the user ample time to read the "Finished" status and click Replay.
+   - After 5 seconds of continuous idle state without mouse interaction, it transitions to configured idle transparency (`hud_idle_opacity`, default 15%).
+   - Hovering over the player (`enterEvent`) instantly restores 100% opacity and resets the idle countdown.
+
+3. **Automated Verification & Test Expansion**:
+   - Added unit test `test_idle_only_transparency_mode` in `tests/test_tts_suite.py` asserting solid 1.0 opacity during GENERATING, PLAYING, and PAUSED states, opacity retention for <5s after end of passage, transition to 0.15 after >=5s, and instant 1.0 restoration upon re-triggering playback.
+   - All 66 tests passing (66/66). ShellCheck clean (0 warnings).
+   - Updated `settings.json` with `"hud_opacity": "1.00"`.
+   - Restarted `speak-aloud-daemon.service` and verified active status.
+
 ## What Was Completed
 
 1. **Status LED Indicator Placement**:

@@ -98,5 +98,6 @@
 - [x] 2. Configurable Idle & Finished Transparency mode (default 15% opacity, customizable 5%–100%) with 5s idle timeout before fading, strictly blocked during active audio playback, instant 100% hover boost, and Settings Studio controls (`tts_hud.py`, `tts-settings.py`, `tts_text_processor.py`)
 - [x] 3. Configurable playback jump intervals displaying clean text-only `-25` and `+5` (no SVG icons), with user spinboxes in Settings Studio and scaled keyboard arrow shortcuts (`tts_hud.py`, `tts-settings.py`, `tts_text_processor.py`)
 - [x] 4. Automated unit tests expanded with `test_status_led_transparency_and_jump_settings` (65/65 tests passing)
+- [x] 5. Strictly enforce active playback opacity lock (never transparent during PLAYING, PAUSED, GENERATING) with 5s post-completion idle countdown and automated unit test `test_idle_only_transparency_mode` (66/66 tests passing)
 
 
