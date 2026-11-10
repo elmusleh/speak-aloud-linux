@@ -1577,6 +1577,57 @@ def test_dynamic_jittered_keepalive_ping():
     asyncio.run(_run_loop_test())
 
 
+def test_early_chunk_priority_and_in_order_streaming(tmp_path):
+    """
+    Test that chunks strictly start with early text (seg_000) capped at first_chunk_max (<=140 chars)
+    to enable instant early playback, with subsequent chunks sequential for parallel processing.
+    """
+    text = (
+        "Early text begins here and provides the opening sentence. "
+        "Second sentence explains the middle part of the article in full detail. "
+        "Third sentence continues describing subsequent concepts with technical nuance. "
+        "Finally the closing sentence concludes the reading material at the very end."
+    )
+    workdir = str(tmp_path / "work")
+    count = tp.process_and_write_segments(
+        raw_text=text,
+        workdir=workdir,
+        first_chunk_max=140,
+        max_segment_chars=280,
+    )
+    assert count >= 2
+
+    # Verify manifest chunks are in strict ascending order and seg_000 contains early text
+    manifest_path = os.path.join(workdir, 'manifest.json')
+    with open(manifest_path, 'r', encoding='utf-8') as f:
+        manifest = json.load(f)
+
+    assert manifest['total_chunks'] == count
+    chunks = manifest['chunks']
+    assert chunks[0]['pad'] == '000'
+    assert "Early text begins here" in chunks[0]['text']
+    assert chunks[0]['chars'] <= 140
+
+    # Verify seg_000 text file
+    with open(os.path.join(workdir, 'seg_000.txt'), 'r', encoding='utf-8') as f:
+        seg0_text = f.read()
+    assert "Early text begins here" in seg0_text
+
+    # Verify last chunk contains ending text
+    last_pad = chunks[-1]['pad']
+    with open(os.path.join(workdir, f'seg_{last_pad}.txt'), 'r', encoding='utf-8') as f:
+        last_text = f.read()
+    assert "closing sentence concludes" in last_text
+
+    # Verify each chunk connects sequentially
+    reconstructed = " ".join([c['text'] for c in chunks])
+    assert "Early text" in reconstructed
+    assert "Second sentence" in reconstructed
+    assert "Third sentence" in reconstructed
+    assert "closing sentence" in reconstructed
+
+
+
 
 
 

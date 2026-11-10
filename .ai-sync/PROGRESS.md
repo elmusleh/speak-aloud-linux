@@ -91,4 +91,5 @@
 - [x] 6. Automated Lexicon Spelling Distance Correction (`levenshtein_distance`, plural/possessive handling, hyphen variations, and distance-1 matching in `apply_lexicon`, `tts_text_processor.py`)
 - [x] 7. Automated verification test suite expanded to 63 tests (63/63 passed)
 - [x] 8. Post-Implementation Suggestions Ledger & Agent Instruction Sync (`SUGGESTIONS.md` tracking active/deferred items with justifications and AGENTS.md rule updates)
+- [x] 9. Guaranteed In-Order Early Text Playback & Progressive Parallel Synthesis (`speak.sh`, `tts_text_processor.py`, strict `seg_000` start, prioritized parallel generation, and unit test `test_early_chunk_priority_and_in_order_streaming` passing 64/64)
 

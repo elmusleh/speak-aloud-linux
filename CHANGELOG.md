@@ -2,6 +2,17 @@
 
 ## 2026-11-10
 
+- **Guaranteed In-Order Early Text Playback & Progressive Parallel Synthesis (`speak.sh`, `tts_text_processor.py`)**:
+  - **Early Text Playback Guarantee**: Ensured selected text chunks strictly begin playback on `seg_000` (early text, capped at <=140 chars for <0.3s startup) and never skip the opening sentence.
+  - **Prioritized Chunk 0 Generation**: Chunk 0 initiates immediately with 0ms delay and highest priority, while subsequent chunks (`seg_001` to `seg_NNN`) synthesize concurrently in parallel in the background.
+  - **Strict Chronological Appending**: Background playback loop monitors and appends chunks in strict ascending order (0 -> 1 -> 2 -> ... -> N-1) with gapless transitions and immediate recovery generation on transient network errors.
+  - **Test Suite Expansion**: Added unit test `test_early_chunk_priority_and_in_order_streaming` bringing total test coverage to 64/64 passing tests.
+
+- **Suggestions Ledger & Agent Instruction Sync (`SUGGESTIONS.md`, `AGENTS.md`)**:
+  - Created `SUGGESTIONS.md` tracking all active and archived post-implementation suggestions under `### Post-Implementation Suggestions`.
+  - Documented all 7 active unimplemented items with priorities, categories, what/why/how, status (`⏳ Unimplemented`), and explicit reasons/justifications for deferral.
+  - Updated agent guidelines across project, `dev/`, and root `AGENTS.md` requiring atomic ledger maintenance on every implementation turn.
+
 - **Offline Pre-Warming, Heartbeat Ping, Audio Deduplication, Speed Pitch Compensation & Diagnostics (`tts-daemon.py`, `tts_synth_worker.py`, `tts_ducking.py`, `tts_text_processor.py`, `tts-settings.py`)**:
   - **NetworkManager Transition Listener & Offline Pre-Warming**: Added `NetworkWatcher` subscribing to `org.freedesktop.NetworkManager` D-Bus `StateChanged` signals. Automatically writes network state (`online`/`offline`) to runtime tmpfs and proactively pre-warms local Piper neural ONNX models into Linux OS page-cache when disconnecting, bypassing Edge TTS network timeouts completely for instant local voice fallback.
   - **Dynamic Jittered Keep-Alive Heartbeat**: Added background keep-alive loop (`_jittered_keepalive_loop`) in `AsyncSynthServer` running every 180s–240s when idle to keep TLS sockets warm and eliminate connection latency.

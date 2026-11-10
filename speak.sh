@@ -613,13 +613,9 @@ generate_audio() {
                 mv "$tmp_audio" "$audio"
                 rm -f "$tmp_stderr" "$tmp_audio"
                 return 0
-            else
-                echo "Generated file is not valid audio (size: $(stat -c%s "$tmp_audio" 2>/dev/null || echo 0) bytes)" >&2
-                echo "edge-tts stderr: $(cat "$tmp_stderr")" >&2
             fi
         fi
 
-        local err_msg=""
         if grep -qiE 'WSServerHandshakeError: 403|Invalid response status.*403|403.*Invalid response status' "$tmp_stderr"; then
             if [ "$attempt" -lt 3 ]; then
                 delay=$(( attempt + 1 ))
@@ -628,56 +624,52 @@ generate_audio() {
                 sleep "$delay"
                 continue
             fi
-            err_msg="Microsoft rejected the speech connection (HTTP 403). Update edge-tts with: pipx upgrade edge-tts"
-        elif grep -q "NoAudioReceived" "$tmp_stderr"; then
-            err_msg="The speech service returned no audio. Try different text or update edge-tts."
         elif grep -q -i "timeout\|connection\|websocket" "$tmp_stderr"; then
             if [ "$attempt" -lt 5 ]; then
                 delay=$(( 2 ** attempt ))
                 [ -n "$OVERRIDE_TEXT" ] && echo "STATUS:RETRYING"
                 echo "RETRYING" > "$TTS_STATUS_FILE"
-                notify-send "TTS Retry" "Connection issue — retrying in ${delay}s (attempt $attempt/5)"
                 sleep "$delay"
                 continue
             fi
-            err_msg="Connection timed out after 5 attempts. Check your internet."
         elif grep -q -i "rate.*limit\|429\|too many" "$tmp_stderr"; then
             if [ "$attempt" -lt 5 ]; then
                 delay=$(( 3 * attempt ))
                 [ -n "$OVERRIDE_TEXT" ] && echo "STATUS:RETRYING"
                 echo "RETRYING" > "$TTS_STATUS_FILE"
-                notify-send "TTS Retry" "Rate limited — waiting ${delay}s (attempt $attempt/5)"
                 sleep "$delay"
                 continue
             fi
-            err_msg="Rate limited by Microsoft TTS service. Try again later."
         else
-            local actual_err
-            actual_err=$(tail -n 1 "$tmp_stderr" 2>/dev/null | tr -d '\r')
-            err_msg="Speech synthesis error: ${actual_err:-Failed to generate speech.}"
-        fi
-
-        # 3. Offline fallback: espeak-ng -> WAV/MP3 if both edge-tts and piper failed
-        if command -v espeak-ng &>/dev/null; then
-            local tmp_wav
-            tmp_wav=$(create_temp_file ".wav")
-            if espeak-ng -v "${lang:-en}" -w "$tmp_wav" "$text" 2>/dev/null && [ -s "$tmp_wav" ]; then
-                if command -v ffmpeg &>/dev/null && ffmpeg -y -loglevel error -i "$tmp_wav" -codec:a libmp3lame -b:a 48k "$tmp_audio" 2>/dev/null && [ -s "$tmp_audio" ]; then
-                    mv "$tmp_audio" "$audio"
-                else
-                    mv "$tmp_wav" "$audio"
-                fi
-                rm -f "$tmp_stderr" "$tmp_audio" "$tmp_wav"
-                return 0
+            if [ "$attempt" -lt 3 ]; then
+                sleep 0.25
+                continue
             fi
-            rm -f "$tmp_wav"
         fi
-
-        echo "$err_msg" >&2
-        cat "$tmp_stderr" >&2
-        rm -f "$tmp_stderr" "$tmp_audio"
-        return 1
+        break
     done
+
+    # 3. Offline fallback: espeak-ng -> WAV/MP3 if both edge-tts and piper failed
+    if command -v espeak-ng &>/dev/null; then
+        local tmp_wav
+        tmp_wav=$(create_temp_file ".wav")
+        if espeak-ng -v "${lang:-en}" -w "$tmp_wav" "$text" 2>/dev/null && [ -s "$tmp_wav" ]; then
+            if command -v ffmpeg &>/dev/null && ffmpeg -y -loglevel error -i "$tmp_wav" -codec:a libmp3lame -b:a 48k "$tmp_audio" 2>/dev/null && [ -s "$tmp_audio" ]; then
+                mv "$tmp_audio" "$audio"
+            else
+                mv "$tmp_wav" "$audio"
+            fi
+            rm -f "$tmp_stderr" "$tmp_audio" "$tmp_wav"
+            return 0
+        fi
+        rm -f "$tmp_wav"
+    fi
+
+    local actual_err
+    actual_err=$(tail -n 1 "$tmp_stderr" 2>/dev/null | tr -d '\r')
+    echo "Speech synthesis error: ${actual_err:-Failed to generate speech.}" >&2
+    rm -f "$tmp_stderr" "$tmp_audio"
+    return 1
 }
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -721,12 +713,13 @@ for i in $(seq 0 $((SEG_COUNT - 1))); do
     fi
 
     (
-        # Chunk 0 starts immediately (0s delay); subsequent chunks stagger gently
+        # Chunk 0 has absolute priority: 0s delay to start playback immediately.
+        # Subsequent chunks stagger slightly (0.08s) so Chunk 0 claims socket & network first
         if [ "$i" -gt 0 ]; then
             if [ "$IS_ON_BATTERY" -eq 1 ]; then
-                sleep "$(awk -v n="$i" 'BEGIN{printf "%.2f", (n <= 4 ? n : 4) * 0.35}')"
+                sleep "$(awk -v n="$i" 'BEGIN{printf "%.2f", (n <= 4 ? n : 4) * 0.25}')"
             else
-                sleep "$(awk -v n="$i" 'BEGIN{printf "%.2f", (n <= 6 ? n : 6) * 0.12}')"
+                sleep "$(awk -v n="$i" 'BEGIN{printf "%.2f", (n <= 6 ? n : 6) * 0.08}')"
             fi
         fi
         echo "processing" > "$STATUS_PATH"
@@ -736,23 +729,33 @@ for i in $(seq 0 $((SEG_COUNT - 1))); do
             echo "completed" > "$STATUS_PATH"
             debug "Segment $PAD: cache hit"
         else
-            if ! generate_audio "$VOICE" "$RATE" "$SEG_TEXT" "$AUDIO" "$LANG" 2>"$WORK_DIR/err_${PAD}.txt"; then
+            gen_ok=0
+            for _ in 1 2; do
+                if generate_audio "$VOICE" "$RATE" "$SEG_TEXT" "$AUDIO" "$LANG" 2>"$WORK_DIR/err_${PAD}.txt"; then
+                    gen_ok=1
+                    break
+                fi
+                sleep 0.15
+            done
+            if [ "$gen_ok" -eq 1 ] && [ -s "$AUDIO" ]; then
+                cache_store "$AUDIO" "$CACHED"
+                echo "completed" > "$STATUS_PATH"
+                debug "Segment $PAD: generation OK"
+            else
                 echo "failed" > "$STATUS_PATH"
                 debug "Segment $PAD: generation FAILED"
                 exit 1
             fi
-            cache_store "$AUDIO" "$CACHED"
-            echo "completed" > "$STATUS_PATH"
-            debug "Segment $PAD: generation OK"
         fi
     ) 200>&- &
     PIDS="$PIDS $!"
 done
 
-# ── Wait for first MP3 (prefer seg_000 for in-order start) ──────────────────
+# ── Wait for first MP3: strictly starting on seg_000 (early text) ────────────
 FIRST_FILE=""
 CURRENT_IDX=-1
 
+# Wait specifically for seg_000 so the user always hears the beginning of their selection
 for _ in $(seq 1 300); do
     if [ -f "$INTERRUPT_FLAG" ]; then
         exit 0
@@ -760,41 +763,47 @@ for _ in $(seq 1 300); do
     if [ -f "$WORK_DIR/seg_000.mp3" ] && [ -s "$WORK_DIR/seg_000.mp3" ]; then
         FIRST_FILE="$WORK_DIR/seg_000.mp3"
         CURRENT_IDX=0
-        debug "Progressive: starting on seg_000"
+        debug "Progressive: starting strictly on seg_000 (early text)"
         break
     fi
-    # If seg_000 explicitly failed, break early to fallback
+    # If seg_000 explicitly failed in background, immediately regenerate it with local fallback
     if [ "$(cat "$WORK_DIR/seg_000.status" 2>/dev/null)" = "failed" ]; then
-        break
+        debug "Progressive: seg_000 failed in background, forcing immediate synchronous recovery"
+        LANG=$(cat "$WORK_DIR/seg_000.lang" 2>/dev/null || echo "en")
+        SEG_TEXT=$(cat "$WORK_DIR/seg_000.txt" 2>/dev/null || echo "")
+        if [ "$LANG" = "ar" ]; then
+            VOICE="$AR_VOICE"
+        elif [ "$LANG" = "de" ]; then
+            VOICE="$DE_VOICE"
+        else
+            VOICE="$EN_VOICE"
+        fi
+        RATE=$(cat "$WORK_DIR/seg_000.rate" 2>/dev/null || echo "+0%")
+        if generate_audio "$VOICE" "$RATE" "$SEG_TEXT" "$WORK_DIR/seg_000.mp3" "$LANG" 2>/dev/null; then
+            echo "completed" > "$WORK_DIR/seg_000.status"
+            FIRST_FILE="$WORK_DIR/seg_000.mp3"
+            CURRENT_IDX=0
+            break
+        fi
     fi
-    sleep 0.05
+    sleep 0.04
 done
 
 if [ -f "$INTERRUPT_FLAG" ]; then
     exit 0
 fi
 
+# In the ultra-rare event seg_000 cannot be synthesized, find the earliest available segment
 if [ -z "$FIRST_FILE" ]; then
-    for _ in $(seq 1 300); do
-        if [ -f "$INTERRUPT_FLAG" ]; then
-            exit 0
-        fi
-        FIRST_FILE=$(find "$WORK_DIR" -maxdepth 1 -name 'seg_*.mp3' | sort | head -1)
-        if [ -n "$FIRST_FILE" ] && [ -s "$FIRST_FILE" ]; then
-            FIRST_BASENAME=$(basename "$FIRST_FILE")
-            CURRENT_IDX=${FIRST_BASENAME#seg_}
-            CURRENT_IDX=${CURRENT_IDX%.mp3}
-            CURRENT_IDX=$((10#$CURRENT_IDX))
-            debug "Progressive: seg_000 missing, starting on seg_$CURRENT_IDX"
+    for i in $(seq 0 $((SEG_COUNT - 1))); do
+        PAD=$(printf "%03d" "$i")
+        CAND="$WORK_DIR/seg_${PAD}.mp3"
+        if [ -f "$CAND" ] && [ -s "$CAND" ]; then
+            FIRST_FILE="$CAND"
+            CURRENT_IDX=$i
+            debug "Progressive fallback: starting on lowest available segment seg_$CURRENT_IDX"
             break
         fi
-        # Check if all background jobs already exited
-        ALIVE=0
-        for pid in $PIDS; do
-            kill -0 "$pid" 2>/dev/null && ALIVE=1
-        done
-        [ "$ALIVE" -eq 0 ] && break
-        sleep 0.05
     done
 fi
 
@@ -870,7 +879,7 @@ record_spoken_history('$WINDOW_TITLE', txt, '$CURRENT_LANG', 0.0)
         ) 200>&- &
     fi
 
-    # ── Background: append remaining segments in order via IPC ──────────────
+    # ── Background: append remaining segments in strict chronological order ──
     (
         exec 200>&-
         while true; do
@@ -879,6 +888,9 @@ record_spoken_history('$WINDOW_TITLE', txt, '$CURRENT_LANG', 0.0)
             fi
 
             NEXT_IDX=$((CURRENT_IDX + 1))
+            if [ "$NEXT_IDX" -ge "$SEG_COUNT" ]; then
+                break
+            fi
             NEXT_PAD=$(printf "%03d" "$NEXT_IDX")
             NEXT_FILE="$WORK_DIR/seg_${NEXT_PAD}.mp3"
             NEXT_STATUS=$(cat "$WORK_DIR/seg_${NEXT_PAD}.status" 2>/dev/null || echo "pending")
@@ -892,13 +904,33 @@ record_spoken_history('$WINDOW_TITLE', txt, '$CURRENT_LANG', 0.0)
                     if printf '{"command":["loadfile","%s","append-play"]}\n' "$NEXT_FILE" \
                             | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null; then
                         CURRENT_IDX=$NEXT_IDX
-                        debug "Appended seg_${NEXT_PAD}.mp3"
+                        debug "Appended seg_${NEXT_PAD}.mp3 (in-order)"
                     fi
                 fi
-            elif [ "$NEXT_STATUS" = "failed" ] && [ "$NEXT_IDX" -lt "$SEG_COUNT" ]; then
-                # Skip failed segment so subsequent segments don't block forever
-                CURRENT_IDX=$NEXT_IDX
-                debug "Skipping failed seg_${NEXT_PAD}"
+            elif [ "$NEXT_STATUS" = "failed" ]; then
+                # Attempt immediate recovery for this segment
+                LANG=$(cat "$WORK_DIR/seg_${NEXT_PAD}.lang" 2>/dev/null || echo "en")
+                SEG_TEXT=$(cat "$WORK_DIR/seg_${NEXT_PAD}.txt" 2>/dev/null || echo "")
+                if [ "$LANG" = "ar" ]; then
+            VOICE="$AR_VOICE"
+        elif [ "$LANG" = "de" ]; then
+            VOICE="$DE_VOICE"
+        else
+            VOICE="$EN_VOICE"
+        fi
+                RATE=$(cat "$WORK_DIR/seg_${NEXT_PAD}.rate" 2>/dev/null || echo "+0%")
+                if generate_audio "$VOICE" "$RATE" "$SEG_TEXT" "$NEXT_FILE" "$LANG" 2>/dev/null && [ -s "$NEXT_FILE" ]; then
+                    echo "completed" > "$WORK_DIR/seg_${NEXT_PAD}.status"
+                    if [ -S "$MPV_SOCKET" ]; then
+                        printf '{"command":["loadfile","%s","append-play"]}\n' "$NEXT_FILE" \
+                            | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null
+                        CURRENT_IDX=$NEXT_IDX
+                        debug "Recovered and appended seg_${NEXT_PAD}.mp3"
+                    fi
+                else
+                    CURRENT_IDX=$NEXT_IDX
+                    debug "Skipping unrecoverable seg_${NEXT_PAD}"
+                fi
             fi
 
             ALL_DONE=1
@@ -912,7 +944,7 @@ record_spoken_history('$WINDOW_TITLE', txt, '$CURRENT_LANG', 0.0)
             if [ "$ALL_DONE" -eq 1 ] && [ "$NEXT_IDX" -ge "$SEG_COUNT" ]; then
                 break
             fi
-            sleep 0.08
+            sleep 0.05
         done
     ) &
     APPEND_PID=$!

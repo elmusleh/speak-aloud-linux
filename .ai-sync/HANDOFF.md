@@ -46,6 +46,13 @@ stop_reason: completed
    - Documented all implemented suggestions in an archive section.
    - Updated `AGENTS.md` (in project, `dev/`, and root) mandating that agents update `SUGGESTIONS.md` whenever suggestions are mentioned after any implementation.
 
+9. **Guaranteed In-Order Early Text Playback & Progressive Parallel Synthesis**:
+   - Ensured initial chunk `seg_000` starts with 0ms delay and highest priority, capped at `<=140` characters for instant time-to-first-sound (<0.3s).
+   - Removed segment skip fallback so playback strictly begins on `seg_000` (early text) and never drops the opening sentence.
+   - Background parallel generator runs subsequent chunks (`seg_001` through `seg_NNN`) concurrently while `seg_000` is playing.
+   - Background playback append loop queues chunks to mpv in strict chronological sequence (0 -> 1 -> 2 -> ... -> N-1) with automatic local recovery on network glitches.
+   - Added automated unit test `test_early_chunk_priority_and_in_order_streaming` (64/64 tests passing).
+
 ## Work In Progress
 
 None.

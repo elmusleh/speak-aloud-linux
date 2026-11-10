@@ -1922,8 +1922,8 @@ def _split_oversized_sentence(sent: str, max_len: int):
 
 def split_into_chunks(
     lang_segments,
-    first_chunk_max: int = 220,
-    max_segment_chars: int = 480,
+    first_chunk_max: int = 140,
+    max_segment_chars: int = 280,
     pause_punctuation: bool = False,
 ):
     """
