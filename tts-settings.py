@@ -658,7 +658,7 @@ class TTSSettingsWindow(QDialog):
         idle_delay_row.addWidget(QLabel("Idle Delay Before Transparency:"))
         self.sp_idle_timeout = QSpinBox()
         self.sp_idle_timeout.setRange(1, 30)
-        self.sp_idle_timeout.setValue(3)
+        self.sp_idle_timeout.setValue(5)
         self.sp_idle_timeout.setSuffix(" s")
         self.sp_idle_timeout.setToolTip("Seconds of idle/completion before fading into transparent pass-through mode")
         idle_delay_row.addWidget(self.sp_idle_timeout)
@@ -1145,7 +1145,7 @@ class TTSSettingsWindow(QDialog):
             self.sl_idle_opacity.setValue(15)
         self.lbl_idle_opacity.setText(f"{self.sl_idle_opacity.value()}%")
 
-        self.sp_idle_timeout.setValue(max(1, min(30, read_int_cfg('hud_idle_timeout_sec', 3, strip_chars=''))))
+        self.sp_idle_timeout.setValue(max(1, min(30, read_int_cfg('hud_idle_timeout_sec', 5, strip_chars=''))))
 
         # Playback Jump Intervals
         self.sp_jump_back.setValue(max(1, min(120, read_int_cfg('jump_backward_sec', 25, strip_chars=''))))

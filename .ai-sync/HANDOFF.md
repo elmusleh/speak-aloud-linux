@@ -8,24 +8,25 @@ stop_reason: completed
 ---
 ## What Was Completed
 
-1. **Status LED Indicator in Header Row**:
+1. **Status LED Indicator Placement**:
    - Removed the clunky `lbl_state_hint` text label from the main transport controls row, allowing play, jump, and stop buttons to be centered and balanced.
-   - Added a compact circular 9×9px glowing status LED (`status_led`) in the header row next to the Speed Pill and Mode Tag.
+   - Added a compact circular 9×9px glowing status LED (`status_led`) in the header row positioned directly after the Audio Speed button and right before the Header Text / Mode Badge.
    - Color-coded dynamically with live tooltips:
      - 🟢 **Green** (`#10B981`): Audio actively playing.
      - 🔵 **Blue** (`#38BDF8`): Playback paused.
      - 🟠 **Amber** (`#F59E0B`): Synthesizing / loading neural speech.
      - 🟣 **Violet** (`#818CF8`): Playback finished / ready for replay.
 
-2. **Idle & Finished Transparency Mode**:
-   - Added `hud_idle_opacity` (default `0.15` / 15% opacity) and `hud_idle_timeout_sec` (default `3`s) to `TTSSettingsStore`.
-   - When playback finishes or the player remains idle for >= `hud_idle_timeout_sec`, the player smoothly transitions to pass-through transparency so underlying screen text can be read without obstruction.
+2. **Strict Idle & Finished Transparency Mode**:
+   - Added `hud_idle_opacity` (default `0.15` / 15% opacity) and `hud_idle_timeout_sec` (default `5`s) to `TTSSettingsStore`.
+   - Never triggers while audio is actively playing or synthesizing.
+   - When playback finishes or the player remains idle for >= `hud_idle_timeout_sec` (default 5s), the player smoothly transitions to pass-through transparency so underlying screen text can be read without obstruction.
    - Instantly restores 100% opacity whenever the mouse cursor hovers over the player (`enterEvent`), and returns to active/idle opacity on leave (`leaveEvent`).
    - Added slider (5% to 100%) and delay spinbox (1s to 30s) in Settings Studio under "Popup Opacity & Transparency".
 
-3. **Configurable Playback Jump Intervals (-25s / +5s)**:
+3. **Text-Only Playback Jump Buttons (-25 and +5)**:
    - Added `jump_backward_sec` (default `25`s) and `jump_forward_sec` (default `5`s) to `TTSSettingsStore`.
-   - Updated jump buttons to display `-25` and `+5` text directly in bold 11px font styling (`#transportSecondaryBtn`, width 38–44px).
+   - Removed SVG/rotate icons; jump buttons now display clean text-only `-25` and `+5` in bold 11px font styling (`#transportSecondaryBtn`, width 38–44px).
    - Added "Playback Jump Intervals" configuration spinboxes (1s to 120s) in Settings Studio.
    - Updated keyboard shortcuts (<kbd>Left</kbd>/<kbd>Right</kbd> arrow keys, <kbd>J</kbd>/<kbd>L</kbd>) to scale with the user-configured jump values.
 

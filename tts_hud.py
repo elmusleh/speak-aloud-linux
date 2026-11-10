@@ -1924,13 +1924,6 @@ class FloatingPlayerWindow(QWidget):
         self.status_dot = QLabel('')
         self.title_lbl = QLabel('Speak a Loud')
 
-        # Status LED indicator (Green = Playing, Blue = Paused, Amber = Loading/Synthesizing, Violet = Replay/Finished)
-        self.status_led = QLabel()
-        self.status_led.setObjectName('statusLed')
-        self.status_led.setFixedSize(9, 9)
-        self.status_led.setToolTip('Status: Ready')
-        header_row.addWidget(self.status_led)
-
         # Speed Pill Button (0.75x .. 2.0x) - Prominently displayed on the left
         self.btn_speed = QPushButton(f'{self.controller.speed:g}x')
         self.btn_speed.setObjectName('speedPill')
@@ -1941,6 +1934,14 @@ class FloatingPlayerWindow(QWidget):
         self.btn_speed.customContextMenuRequested.connect(self._show_speed_menu)
         self.btn_speed.wheelEvent = self._on_speed_wheel
         header_row.addWidget(self.btn_speed)
+
+        # Status LED indicator (Green = Playing, Blue = Paused, Amber = Loading/Synthesizing, Violet = Replay/Finished)
+        # Positioned right after the audio speed button and just before header text / mode badge
+        self.status_led = QLabel()
+        self.status_led.setObjectName('statusLed')
+        self.status_led.setFixedSize(9, 9)
+        self.status_led.setToolTip('Status: Ready')
+        header_row.addWidget(self.status_led)
 
         self.lbl_mode_tag = QLabel('Speech')
         self.lbl_mode_tag.setObjectName('modeTag')
@@ -2305,9 +2306,9 @@ class FloatingPlayerWindow(QWidget):
         self.hud_idle_opacity = max(0.05, min(1.00, self.hud_idle_opacity))
 
         try:
-            self.hud_idle_timeout_sec = float(st.get('hud_idle_timeout_sec', '3'))
+            self.hud_idle_timeout_sec = float(st.get('hud_idle_timeout_sec', '5'))
         except (ValueError, TypeError):
-            self.hud_idle_timeout_sec = 3.0
+            self.hud_idle_timeout_sec = 5.0
         self.hud_idle_timeout_sec = max(1.0, min(30.0, self.hud_idle_timeout_sec))
 
         # Playback Jump Intervals
@@ -2325,11 +2326,13 @@ class FloatingPlayerWindow(QWidget):
 
         if hasattr(self, 'btn_back'):
             back_txt = f"-{int(self.jump_backward_sec)}" if self.jump_backward_sec.is_integer() else f"-{self.jump_backward_sec:g}"
+            self.btn_back.setIcon(QIcon())
             self.btn_back.setText(back_txt)
             self.btn_back.setToolTip(f"Jump Backward {self.jump_backward_sec:g}s (Hotkey: Left Arrow / J)")
 
         if hasattr(self, 'btn_fwd'):
             fwd_txt = f"+{int(self.jump_forward_sec)}" if self.jump_forward_sec.is_integer() else f"+{self.jump_forward_sec:g}"
+            self.btn_fwd.setIcon(QIcon())
             self.btn_fwd.setText(fwd_txt)
             self.btn_fwd.setToolTip(f"Jump Forward {self.jump_forward_sec:g}s (Hotkey: Right Arrow / L)")
 
@@ -2359,7 +2362,7 @@ class FloatingPlayerWindow(QWidget):
         if is_playing or is_loading:
             self.setWindowOpacity(getattr(self, 'hud_opacity', 0.95))
         else:
-            idle_delay = getattr(self, 'hud_idle_timeout_sec', 3.0)
+            idle_delay = getattr(self, 'hud_idle_timeout_sec', 5.0)
             idle_elapsed = now - getattr(self, '_last_active_time', now)
             if idle_elapsed >= idle_delay:
                 self.setWindowOpacity(getattr(self, 'hud_idle_opacity', 0.15))
@@ -2549,9 +2552,9 @@ class FloatingPlayerWindow(QWidget):
                     btn.setIcon(lucide_icon(iname, icon_color, 14))
 
         if hasattr(self, 'btn_back'):
-            self.btn_back.setIcon(lucide_icon('rotate-ccw', sec_color, 17))
+            self.btn_back.setIcon(QIcon())
         if hasattr(self, 'btn_fwd'):
-            self.btn_fwd.setIcon(lucide_icon('rotate-cw', sec_color, 17))
+            self.btn_fwd.setIcon(QIcon())
         if hasattr(self, 'btn_stop'):
             self.btn_stop.setIcon(lucide_icon('square', stop_color, 15))
 
@@ -2791,14 +2794,15 @@ class FloatingPlayerWindow(QWidget):
             self.btn_play_pause.setIcon(lucide_icon('play', '#FFFFFF', 19))
             self.btn_play_pause.setToolTip('Resume (Super+P)')
 
-        # Idle Transparency Management (fades to configured idle opacity after speech finishes / idle delay)
-        is_busy_playing = is_active and (data['is_playing'] or data['is_loading'])
-        if is_busy_playing:
+        # Idle Transparency Management (fades to configured idle opacity only when idle / finished after delay)
+        # Never trigger transparency while audio is actively playing or synthesizing
+        is_audio_active = is_active and (data['is_playing'] or data['is_loading'])
+        if is_audio_active:
             self._last_active_time = now
             if not self.underMouse():
                 self.setWindowOpacity(getattr(self, 'hud_opacity', 0.95))
         else:
-            idle_delay = getattr(self, 'hud_idle_timeout_sec', 3.0)
+            idle_delay = getattr(self, 'hud_idle_timeout_sec', 5.0)
             idle_elapsed = now - getattr(self, '_last_active_time', now)
             if idle_elapsed >= idle_delay and not self.underMouse():
                 idle_op = getattr(self, 'hud_idle_opacity', 0.15)

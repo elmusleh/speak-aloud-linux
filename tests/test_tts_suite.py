@@ -1641,7 +1641,7 @@ def test_status_led_transparency_and_jump_settings(tmp_path):
     defaults = store.load()
     assert defaults['hud_opacity'] == '0.95'
     assert defaults['hud_idle_opacity'] == '0.15'
-    assert defaults['hud_idle_timeout_sec'] == '3'
+    assert defaults['hud_idle_timeout_sec'] == '5'
     assert defaults['jump_backward_sec'] == '25'
     assert defaults['jump_forward_sec'] == '5'
 
@@ -1649,7 +1649,7 @@ def test_status_led_transparency_and_jump_settings(tmp_path):
     custom = {
         'hud_opacity': '0.80',
         'hud_idle_opacity': '0.10',
-        'hud_idle_timeout_sec': '5',
+        'hud_idle_timeout_sec': '7',
         'jump_backward_sec': '30',
         'jump_forward_sec': '10',
     }
@@ -1657,7 +1657,7 @@ def test_status_led_transparency_and_jump_settings(tmp_path):
     loaded = store.load()
     assert loaded['hud_opacity'] == '0.80'
     assert loaded['hud_idle_opacity'] == '0.10'
-    assert loaded['hud_idle_timeout_sec'] == '5'
+    assert loaded['hud_idle_timeout_sec'] == '7'
     assert loaded['jump_backward_sec'] == '30'
     assert loaded['jump_forward_sec'] == '10'
 

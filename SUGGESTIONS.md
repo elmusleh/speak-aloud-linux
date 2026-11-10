@@ -77,16 +77,16 @@ This document tracks all **Post-Implementation Suggestions** generated across de
 
 ### Post-Implementation Suggestions (Completed)
 
-#### Phase 12 (Commit Pending)
+#### Phase 12 (Commit b72d896)
 - [x] **Floating Player Status LED Indicator** — Priority 85% [Professionalism]
   - *Implemented in*: `tts_hud.py`
-  - *Details*: Replaced clunky text state label in controls row with a hardware-style glowing 9×9px circular status LED in header row next to Mode Tag and Speed Pill (Green for playing, Blue for paused, Amber for synthesizing/loading, Violet for finished/replay).
+  - *Details*: Replaced clunky text state label in controls row with a hardware-style glowing 9×9px circular status LED in header row placed right after the audio speed button and just before the header text / mode badge (Green for playing, Blue for paused, Amber for synthesizing/loading, Violet for finished/replay).
 - [x] **Configurable Idle & Finished Transparency Mode** — Priority 82% [Professionalism]
   - *Implemented in*: `tts_hud.py`, `tts-settings.py`, `tts_text_processor.py`
-  - *Details*: Automatically transitions floating player to high transparency pass-through mode (default 15% opacity, customizable 5%–100%) after configured idle timeout (default 3s, range 1–30s) when playback finishes. Instantly restores 100% opacity on mouse hover (`enterEvent`).
+  - *Details*: Automatically transitions floating player to high transparency pass-through mode (default 15% opacity, customizable 5%–100%) strictly after configured idle timeout (default 5s, range 1–30s) when idle or finished. Never triggers during active audio playback. Instantly restores 100% opacity on mouse hover (`enterEvent`).
 - [x] **Configurable Playback Jump Intervals (-25s / +5s)** — Priority 79% [Best practices]
   - *Implemented in*: `tts_hud.py`, `tts-settings.py`, `tts_text_processor.py`
-  - *Details*: Replaced ±10s icons with text-labeled `-25` and `+5` buttons, fully customizable in Settings Studio from 1 to 120 seconds, and updated keyboard arrow hotkeys to scale with configured jump deltas.
+  - *Details*: Replaced rotate icons with clean text-only `-25` and `+5` buttons, fully customizable in Settings Studio from 1 to 120 seconds, and updated keyboard arrow hotkeys to scale with configured jump deltas.
 
 #### Phase 11 (Commit 85118d3)
 - [x] **Network Connectivity Transition Listener & Offline Pre-Warming** — Priority 84% [Best practices]
