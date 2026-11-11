@@ -149,3 +149,9 @@
 
 
 
+
+- [x] Settings window opens again (crash fixes)
+- [x] Button text mode radio options (comfortable/compact)
+- [ ] V/right-click auto-open drawer
+- [ ] Log settings launch stderr
+- [ ] Verify comfortable label widths

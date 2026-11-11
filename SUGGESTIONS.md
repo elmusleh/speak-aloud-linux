@@ -587,3 +587,8 @@ This document tracks all **Post-Implementation Suggestions** generated across de
 - [x] **Complete Elimination of Haptic Audio Sound & Deprecation of Anki Exporter** — Priority 90% [Professionalism]
   - *Implemented in*: `tts_hud.py`, `tts-settings.py`, deleted `tts_anki.py`
   - *Details*: Stripped all audio click/tick playback, removed `tts_anki.py` and all related action buttons/hotkeys.
+
+### Post-Implementation Suggestions
+1. Log tts-settings.sh stderr to a file — Priority 75% (High value) [Professionalism]. Status: ⏳ Unimplemented. Reason Deferred: awaiting user prioritization.
+2. Auto-open drawer when toggling view mode (V) — Priority 60% (Nice to have) [Professionalism]. Status: ⏳ Unimplemented. Reason Deferred: awaiting user prioritization.
+3. Test comfortable-mode label truncation — Priority 55% (Nice to have) [Best practices]. Status: ⏳ Unimplemented. Reason Deferred: awaiting user prioritization.

@@ -64,3 +64,9 @@ Review post-implementation suggestions in final response.
 ## Blockers
 
 None.
+
+## Session Update 2026-11-11 (settings fix + button text mode)
+- Fixed Settings crashes (List import, btn_audio_device NameError). 74 tests pass, shellcheck clean, daemon restarted.
+- Button text option lives in Settings -> Popup Buttons; saved config has hud_view_mode=compact (hides text; buttons are in the collapsed drawer). Hotkey V toggles.
+- Next: make V/right-click auto-open drawer; log tts-settings.sh stderr instead of DEVNULL; check comfortable-mode label widths (380-480); write walkthrough.
+- Note: if tts_anki.py shows deleted, run git checkout HEAD -- tts_anki.py.
