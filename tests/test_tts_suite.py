@@ -995,20 +995,26 @@ def test_settings_store_new_schema_keys(tmp_path):
 
 
 def test_anki_export_tsv_fallback(tmp_path):
-    """Verify Anki export feature is deprecated and completely removed."""
-    import importlib
-    try:
-        importlib.import_module('tts_anki')
-        imported = True
-    except ModuleNotFoundError:
-        imported = False
-    assert imported is False
+    from tts_anki import export_to_anki
+    audio_file = tmp_path / 'seg_001.mp3'
+    audio_file.write_bytes(b'FAKE_MP3_DATA')
 
-    from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
-    ctrl = MPVTimelineController()
-    qw = QueueManagerWindow()
-    player = FloatingPlayerWindow(ctrl, qw)
-    assert not hasattr(player, 'btn_anki')
+    res = export_to_anki(
+        front="Guten Morgen",
+        back="Good morning",
+        audio_path=str(audio_file),
+        deck="German",
+        data_dir=str(tmp_path / 'anki'),
+    )
+    assert res['success'] is True
+    assert res['method'] in ('ankiconnect', 'tsv_fallback')
+    if res['method'] == 'tsv_fallback':
+        tsv_file = tmp_path / 'anki' / 'anki_import.tsv'
+        assert tsv_file.exists()
+        content = tsv_file.read_text(encoding='utf-8')
+        assert 'Guten Morgen' in content
+        assert '[sound:seg_001.mp3]' in content
+        assert 'Good morning' in content
 
 
 def test_tts_whisper_helpers():
