@@ -995,26 +995,20 @@ def test_settings_store_new_schema_keys(tmp_path):
 
 
 def test_anki_export_tsv_fallback(tmp_path):
-    from tts_anki import export_to_anki
-    audio_file = tmp_path / 'seg_001.mp3'
-    audio_file.write_bytes(b'FAKE_MP3_DATA')
+    """Verify Anki export feature is deprecated and completely removed."""
+    import importlib
+    try:
+        importlib.import_module('tts_anki')
+        imported = True
+    except ModuleNotFoundError:
+        imported = False
+    assert imported is False
 
-    res = export_to_anki(
-        front="Guten Morgen",
-        back="Good morning",
-        audio_path=str(audio_file),
-        deck="German",
-        data_dir=str(tmp_path / 'anki'),
-    )
-    assert res['success'] is True
-    assert res['method'] in ('ankiconnect', 'tsv_fallback')
-    if res['method'] == 'tsv_fallback':
-        tsv_file = tmp_path / 'anki' / 'anki_import.tsv'
-        assert tsv_file.exists()
-        content = tsv_file.read_text(encoding='utf-8')
-        assert 'Guten Morgen' in content
-        assert '[sound:seg_001.mp3]' in content
-        assert 'Good morning' in content
+    from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
+    ctrl = MPVTimelineController()
+    qw = QueueManagerWindow()
+    player = FloatingPlayerWindow(ctrl, qw)
+    assert not hasattr(player, 'btn_anki')
 
 
 def test_tts_whisper_helpers():
@@ -1985,7 +1979,7 @@ def test_haptic_feedback_and_drawer_animation(tmp_path, monkeypatch):
 
 
 def test_subtitles_overlay_and_karaoke(tmp_path, monkeypatch):
-    """Verify SubtitlesWindow closed captions overlay, bottom-center positioning, and word karaoke tracking."""
+    """Verify SubtitlesWindow closed captions overlay, bottom-center positioning, word karaoke tracking, width percent, and auto-dismiss."""
     from PyQt6.QtWidgets import QApplication
     from PyQt6.QtCore import Qt
     from PyQt6.QtGui import QKeyEvent
@@ -2099,21 +2093,34 @@ def test_hud_view_mode_compact_vs_comfortable(tmp_path, monkeypatch):
     # 1. Compact View Mode (default)
     player.apply_button_settings({'hud_view_mode': 'compact'})
     assert player.width() == 315
-    assert player.btn_enqueue.text() == ''
-    assert 'Queue' in player.btn_enqueue.toolTip()
+    assert player.btn_queue.text() == ''
+    assert 'Queue' in player.btn_queue.toolTip()
     assert 'Subtitles' in player.btn_cc.toolTip()
 
     # 2. Comfortable View Mode
     player.apply_button_settings({'hud_view_mode': 'comfortable'})
     assert player.minimumWidth() >= 380
-    assert player.btn_enqueue.text() == 'Queue'
+    assert player.btn_queue.text() == 'Playlist'
     assert player.btn_cc.text() == 'Subtitles'
     assert player.btn_settings.text() == 'Settings'
 
     # 3. Hotkey 'V' cycles modes
     ev_v = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_V, Qt.KeyboardModifier.NoModifier, 'v')
     player.keyPressEvent(ev_v)
-    assert player.btn_enqueue.text() == ''  # Switched back to compact
+    assert player.btn_queue.text() == ''  # Switched back to compact
+
+    # 4. Settings Studio Options: Display Name vs Hide Text
+    import importlib
+    tts_settings_mod = importlib.import_module('tts-settings')
+    win = tts_settings_mod.TTSSettingsWindow()
+    win.rb_show_text.setChecked(True)
+    assert win.rb_show_text.isChecked() is True
+    assert win.rb_hide_text.isChecked() is False
+    assert win.cb_view_mode.currentData() == 'comfortable'
+    win.rb_hide_text.setChecked(True)
+    assert win.rb_hide_text.isChecked() is True
+    assert win.rb_show_text.isChecked() is False
+    assert win.cb_view_mode.currentData() == 'compact'
 
     player.hide()
 

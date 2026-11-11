@@ -19,6 +19,7 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -33,6 +34,7 @@ from PyQt6.QtWidgets import (
     QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
+    QRadioButton,
     QScrollArea,
     QSlider,
     QSpinBox,
@@ -520,19 +522,47 @@ class TTSSettingsWindow(QDialog):
 
         layout.addLayout(grid2)
 
-        # Section 2.2: Popup Layout & View Mode
-        sec_view = QLabel("Popup View Mode & Audio Feedback")
+        # Section 2.2: Action Buttons Text & Appearance Options
+        sec_view = QLabel("Action Button Text & Appearance Options")
         sec_view.setProperty("class", "sectionHeader")
         layout.addWidget(sec_view)
 
-        view_row = QHBoxLayout()
-        view_row.addWidget(QLabel("Action Buttons Appearance:"))
+        view_box = QFrame()
+        view_box.setStyleSheet(
+            "background-color: #141721; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; padding: 10px;"
+        )
+        view_vbox = QVBoxLayout(view_box)
+        view_vbox.setSpacing(8)
+        view_vbox.setContentsMargins(10, 8, 10, 8)
+
+        lbl_app = QLabel("Choose how action buttons are displayed in the floating popup:")
+        lbl_app.setStyleSheet("color: #94A3B8; font-size: 11px;")
+        view_vbox.addWidget(lbl_app)
+
+        self.rb_show_text = QRadioButton("Display the name next to each button icon (inside)")
+        self.rb_show_text.setStyleSheet("font-weight: 500; font-size: 12px; color: #F1F5F9;")
+        self.rb_show_text.setToolTip("Displays labeled buttons showing the feature name inside next to the icon (Comfortable mode)")
+
+        self.rb_hide_text = QRadioButton("Hide the text (icon-only buttons)")
+        self.rb_hide_text.setStyleSheet("font-weight: 500; font-size: 12px; color: #F1F5F9;")
+        self.rb_hide_text.setToolTip("Displays sleek compact icon-only buttons with descriptive hover tooltips (Compact mode)")
+
+        self.btn_group_view = QButtonGroup(self)
+        self.btn_group_view.addButton(self.rb_show_text, 1)
+        self.btn_group_view.addButton(self.rb_hide_text, 2)
+
+        view_vbox.addWidget(self.rb_show_text)
+        view_vbox.addWidget(self.rb_hide_text)
+        layout.addWidget(view_box)
+
         self.cb_view_mode = QComboBox()
-        self.cb_view_mode.addItem("Compact (Icon-only buttons with rich tooltips)", "compact")
-        self.cb_view_mode.addItem("Comfortable (Wide pill buttons with icon + label)", "comfortable")
-        self.cb_view_mode.setToolTip("Choose between clean compact icon buttons or comfortable labeled buttons")
-        view_row.addWidget(self.cb_view_mode, 1)
-        layout.addLayout(view_row)
+        self.cb_view_mode.addItem("Display the name next to each button icon (inside)", "comfortable")
+        self.cb_view_mode.addItem("Hide the text (icon-only buttons)", "compact")
+        self.cb_view_mode.setVisible(False)
+        layout.addWidget(self.cb_view_mode)
+
+        self.rb_show_text.toggled.connect(lambda checked: self.cb_view_mode.setCurrentIndex(0 if checked else 1))
+        self.rb_hide_text.toggled.connect(lambda checked: self.cb_view_mode.setCurrentIndex(1 if checked else 0))
 
         self.chk_haptic_feedback = QCheckBox("🔊 Haptic / Audio Click Feedback (subtle 5ms tactile audio tick on button presses)")
         self.chk_haptic_feedback.setToolTip("Play subtle 5ms micro-click tick via PipeWire/PulseAudio when pressing buttons or jumping")
@@ -1145,11 +1175,14 @@ class TTSSettingsWindow(QDialog):
         self.chk_btn_audio_device.setChecked(read_bool_cfg('hud_btn_audio_device', True))
         self.chk_expand_drawer.setChecked(read_bool_cfg('hud_expand_tools_drawer', False))
 
-        # View Mode & Haptic Feedback
+        # Action Button Text & Appearance: Display Name next to icon vs Hide text
         vm = read_cfg('hud_view_mode', 'compact').lower()
-        idx_vm = self.cb_view_mode.findData(vm)
-        if idx_vm >= 0:
-            self.cb_view_mode.setCurrentIndex(idx_vm)
+        if vm == 'comfortable':
+            self.rb_show_text.setChecked(True)
+            self.cb_view_mode.setCurrentIndex(0)
+        else:
+            self.rb_hide_text.setChecked(True)
+            self.cb_view_mode.setCurrentIndex(1)
         self.chk_haptic_feedback.setChecked(read_bool_cfg('hud_haptic_feedback', True))
 
         # Closed Captions & Subtitles Overlay
@@ -1297,7 +1330,7 @@ class TTSSettingsWindow(QDialog):
         btn_audio_device = 'yes' if self.chk_btn_audio_device.isChecked() else 'no'
         expand_drawer = 'yes' if self.chk_expand_drawer.isChecked() else 'no'
 
-        hud_view_mode = self.cb_view_mode.currentData() or 'compact'
+        hud_view_mode = 'comfortable' if self.rb_show_text.isChecked() else 'compact'
         hud_haptic = 'yes' if self.chk_haptic_feedback.isChecked() else 'no'
 
         sub_en = 'yes' if self.chk_subtitles_enabled.isChecked() else 'no'

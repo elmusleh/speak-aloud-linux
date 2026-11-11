@@ -2380,6 +2380,7 @@ class SubtitlesWindow(QWidget):
 
         if not chunks_meta or active_idx < 0 or active_idx >= len(chunks_meta):
             self.lbl_text.setText('')
+            self.hide()
             return
 
         raw_text = str(chunks_meta[active_idx].get('text', '')).strip()
@@ -2415,11 +2416,19 @@ class SubtitlesWindow(QWidget):
 
         active_w_idx = -1
         for widx, w in enumerate(words):
-            if w.get('start', 0.0) <= sec_in_seg <= w.get('end', 0.0):
+            if float(w.get('start', 0.0)) <= sec_in_seg <= float(w.get('end', 0.0)):
                 active_w_idx = widx
                 break
-        if active_w_idx == -1 and words and sec_in_seg >= words[-1].get('end', 0.0):
-            active_w_idx = len(words) - 1
+
+        # During pauses between words or after last word, maintain preceding word position to prevent white flicker
+        if active_w_idx == -1 and words:
+            if sec_in_seg >= float(words[-1].get('end', 0.0)):
+                active_w_idx = len(words) - 1
+            elif sec_in_seg >= float(words[0].get('start', 0.0)):
+                for widx in range(len(words) - 1):
+                    if float(words[widx].get('end', 0.0)) <= sec_in_seg < float(words[widx + 1].get('start', 0.0)):
+                        active_w_idx = widx
+                        break
 
         if active_w_idx == self._last_word_idx and self._active_idx == active_idx:
             return
@@ -2430,8 +2439,10 @@ class SubtitlesWindow(QWidget):
         parts = []
         for widx, w in enumerate(words):
             w_esc = html.escape(str(w.get('word', '')))
-            if widx < active_w_idx:
-                parts.append(f"<span style='color: rgba(255, 255, 255, 0.55);'>{w_esc}</span>")
+            if active_w_idx == -1:
+                parts.append(f"<span style='color: #FFFFFF;'>{w_esc}</span>")
+            elif widx < active_w_idx:
+                parts.append(f"<span style='color: rgba(255, 255, 255, 0.45);'>{w_esc}</span>")
             elif widx == active_w_idx:
                 parts.append(
                     f"<span style='background-color: #4F46E5; color: #FFFFFF; font-weight: 700; "
@@ -3779,10 +3790,14 @@ class FloatingPlayerWindow(QWidget):
 
         # Sync Subtitles Overlay if enabled/visible
         if hasattr(self, 'subtitles_window'):
-            if read_bool_config('subtitles_enabled', False) and is_active and sid != self.user_dismissed_session:
+            if not is_active:
+                if self.subtitles_window.isVisible():
+                    self.subtitles_window.lbl_text.setText('')
+                    self.subtitles_window.hide()
+            elif read_bool_config('subtitles_enabled', False) and sid != self.user_dismissed_session:
                 if not self.subtitles_window.isVisible():
                     self.subtitles_window.show()
-            if self.subtitles_window.isVisible():
+            if is_active and self.subtitles_window.isVisible():
                 self.subtitles_window.sync_audio(
                     sid,
                     data.get('chunks_meta', []),
@@ -4145,7 +4160,11 @@ class FloatingPlayerWindow(QWidget):
         act_queue = menu.addAction("📋  Toggle Playback Queue Window (Q)")
         act_queue.triggered.connect(self._toggle_queue_window)
 
-        act_mode = menu.addAction("🗖  Toggle View Mode: Compact / Comfortable (V)")
+        cur_vm = getattr(self, 'hud_view_mode', 'compact').lower()
+        if cur_vm == 'comfortable':
+            act_mode = menu.addAction("🗖  Hide Button Text (Icon-Only Mode) (V)")
+        else:
+            act_mode = menu.addAction("🗖  Display Name Next to Button Icon (Inside) (V)")
         act_mode.triggered.connect(self._toggle_view_mode)
 
         menu.addSeparator()

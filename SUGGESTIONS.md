@@ -442,6 +442,9 @@ This document tracks all **Post-Implementation Suggestions** generated across de
 ### Post-Implementation Suggestions (Completed)
 
 #### Phase 17 (Haptics, Smooth Animated Drawer, Decoupled Transcript, Closed Captions Overlay & Comfortable View)
+- [x] **Action Button Text Option (Show Name Inside vs Hide Text)** — Priority 85% [Professionalism]
+  - *Implemented in*: `tts-settings.py`, `tts_hud.py`, `tests/test_tts_suite.py`
+  - *Details*: Two plain-language radio options in Settings Studio mapped to `hud_view_mode`; the context menu item is labelled with the action it performs; hotkey <kbd>V</kbd> toggles.
 - [x] **Enforce Enable All All the Time & Remove Partial Presets** — Priority 94% [Professionalism]
   - *Implemented in*: `tts-settings.py`, `tts_hud.py`, `tests/test_tts_suite.py`
   - *Details*: Standardized Complete Mode as the permanent layout where all actions are enabled all the time. Removed partial presets (`Minimal`, `Reader / Study`, `Productivity`) that hid buttons and caused UI dead-ends. Ensured `_apply_button_preset()` and `cycle_hud_profile` (<kbd>Shift+P</kbd>) always maintain the Complete full-feature layout.

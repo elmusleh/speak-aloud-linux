@@ -34,5 +34,10 @@ This document records user preferences for `speak-aloud-linux`.
 
 ---
 
-## 6. Maintenance Rule
+## 6. Action Button Text Preference
+- **Two options only**: "Display the name next to each button icon (inside)" or "Hide the text (icon-only)". Phrase the choices in plain words rather than jargon such as "Compact/Comfortable". Icon-only mode must always keep hover tooltips.
+
+---
+
+## 7. Maintenance Rule
 Update this document when new voice profiles or hotkey preferences are defined.

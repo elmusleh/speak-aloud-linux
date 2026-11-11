@@ -2,6 +2,12 @@
 
 ## 2026-11-11
 
+- **Action Button Text Option: Show Name Inside Button vs Hide Text (`tts-settings.py`, `tts_hud.py`, `tests/test_tts_suite.py`)**:
+  - Replaced the "Compact / Comfortable" view-mode dropdown in Settings Studio with two plain-language radio options: **"Display the name next to each button icon (inside)"** and **"Hide the text (icon-only buttons)"**. They map to the existing `hud_view_mode` key (`comfortable` / `compact`), so saved configs keep working.
+  - The popup's right-click menu now names the action that will happen ("Display Name Next to Button Icon" / "Hide Button Text"). Hotkey <kbd>V</kbd> still switches between the two.
+  - Hidden-text mode keeps the rich hover tooltips on every button.
+  - Extended `test_hud_view_mode_compact_vs_comfortable` to cover the new radio options (all 74 tests passing).
+
 - **Preset Enforcement: Enable All Complete Mode & Elimination of Partial Presets (`tts-settings.py`, `tts_hud.py`, `tests/test_tts_suite.py`)**:
   - **Enable All All the Time**: Standardized the popup buttons configuration so all transport controls and drawer tools are enabled by default and all the time in Complete Full Feature Mode.
   - **Removed Destructive Partial Presets**: Removed `Minimal`, `Reader / Study`, and `Productivity` preset buttons from Settings Studio that previously hid action buttons and caused GUI dead-ends or empty layouts.

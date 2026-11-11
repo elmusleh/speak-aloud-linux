@@ -133,6 +133,8 @@
 - [x] 5. Eliminate GUI dead-ends and enforce Enable All: removed partial presets (Minimal, Reader, Productivity); standardized on Enable All Complete Mode all the time; added right-click deck `contextMenuEvent` for instant Settings Studio access (`tts-settings.py`, `tts_hud.py`)
 - [x] 6. Add Dual View Modes: Compact (icon-only + tooltips) vs Comfortable (icon + text labels) toggleable via hotkey <kbd>V</kbd> (`tts_hud.py`, `tts-settings.py`)
 - [x] 7. Automated verification: added 5 new unit tests bringing suite to 74 passing tests (`tests/test_tts_suite.py`)
+- [x] 8. Enforce Enable All permanently and remove partial presets (`tts-settings.py`, `tts_hud.py`)
+- [x] 9. Add action button text option: "Display the name next to each button icon (inside)" vs "Hide the text" radio buttons (`tts-settings.py`, `tts_hud.py`)
 
 
 

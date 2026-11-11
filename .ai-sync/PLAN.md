@@ -130,10 +130,10 @@ Upgrade `/home/steve/dev/tts/speak-aloud-linux` to a leading-standard Linux desk
    - Build floating `SubtitlesWindow` with word-level karaoke highlighting, bottom-center positioning, customizable styling, and click-through mode.
 5. **Settings Studio & Popup Buttons Complete Mode Enforcement**:
    - Standardize on Enable All all the time so all action buttons are enabled permanently; remove partial presets (Minimal, Reader, Productivity); add deck `contextMenuEvent` for instant Settings Studio access.
-6. **Dual View Modes (Compact vs Comfortable)**:
-   - Implement Compact (icon-only + tooltips) vs Comfortable (icon + text labels) view modes with hotkey <kbd>V</kbd>.
+6. **Button Text & Appearance Options (Show Name Inside vs Hide Text)**:
+   - Provide two clear options: "Display the name next to each button icon (inside)" (`comfortable`) or "Hide the text" (`compact`), configured via radio buttons in Settings Studio and toggleable via hotkey <kbd>V</kbd> and deck right-click menu.
 7. **Verification**:
-   - Add 5 new unit tests in `tests/test_tts_suite.py` (all 74 tests passing).
+   - Add automated unit tests in `tests/test_tts_suite.py` asserting radio toggles and view modes (all 74 tests passing).
 
 
 
