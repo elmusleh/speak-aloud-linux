@@ -1,48 +1,40 @@
 ---
 last_agent: Antigravity
-timestamp: 2026-11-11T17:40:00+01:00
+timestamp: 2026-11-11T19:18:00+01:00
 status: completed
-current_phase: "Phase 17: Haptic Feedback, Smooth Drawer Animation, Subtitles Overlay & Button Text Options"
-current_task: "Added two clear options in Settings Studio to display the name next to each button icon (inside) or hide the text (icon-only), bound to radio buttons, synchronized with cb_view_mode and HUD context menu; all 74 unit tests passing."
+current_phase: "Phase 18: Streamlined Tools Drawer, Audio Output Device in Settings & Subtitles Overlay Polish"
+current_task: "Completely eliminated haptic sound feedback; deprecated and removed Anki exporter; streamlined tools drawer (removed + enqueue, bookmark, sleep timer); moved audio output device selector to Settings Studio; enhanced CC subtitles overlay (auto-dismiss on completion, flicker-free word karaoke pause tracking, user-adjustable width % centered, snug text-wrapping background); 74/74 tests passing."
 stop_reason: completed
 ---
 ## What Was Completed
 
-1. **Haptic / Audio Click Feedback on HUD Buttons**:
-   - Added subtle 5ms sensory audio tick on button click, jump, speed adjustment, and hotkey actions.
-   - Uses `play_haptic_click()` helper with `paplay`/`pw-play`/`canberra-gtk-play` on `/usr/share/sounds/freedesktop/stereo/onboard-key-feedback.oga`.
-   - Configurable in Settings Studio via `hud_haptic_feedback: 'yes'`.
+1. **Haptic Sound Feedback Completely Removed**:
+   - Replaced `play_haptic_click()` with a silent no-op (`pass`).
+   - Removed audio playback commands (`paplay`, `pw-play`, `canberra-gtk-play`) and stripped `chk_haptic_feedback` toggle from Settings Studio.
 
-2. **Smooth Animated Drawer Unfurl / Collapse (`QVariantAnimation`)**:
-   - Replaced instant height snapping with smooth 180ms `OutCubic` height interpolation between collapsed (72px) and expanded (118px+) drawer states.
-   - Smoothly handles layout reflow and prevents child widget overlap or flickering.
+2. **Anki Flashcard Export Feature Completely Removed**:
+   - Deleted `tts_anki.py` completely.
+   - Removed `btn_anki`, `_on_anki_clicked()`, hotkey <kbd>A</kbd>, and Anki deck/model settings controls.
 
-3. **Decoupled Action Windows (No HUD Height Expansion)**:
-   - Extracted embedded transcript deck into an independent companion window (`LiveTranscriptWindow`, 380px wide).
-   - Features draggable header, live search filtering, sentence jump-to-seek, and active line tracking without expanding the primary player HUD deck (~72px).
+3. **Streamlined More Tools Drawer (3 Dots)**:
+   - Removed the confusing `+` quick enqueue button (`btn_enqueue`); queue management is cleanly handled in the dedicated Playback Queue dialog (`btn_queue`).
+   - Removed Bookmark button (`btn_bookmark`, `_on_bookmark_clicked()`, hotkey <kbd>B</kbd>) and Sleep Timer button (`btn_sleep`, timer loops, hotkey <kbd>Z</kbd>).
+   - Retained only primary utility tools: Live Transcript (<kbd>T</kbd>), Subtitles (<kbd>C</kbd>), Queue (<kbd>Q</kbd>), OCR (<kbd>O</kbd>), Save MP3, and Settings Studio.
 
-4. **Closed Captions (`CC`) / Movie Subtitles Overlay**:
-   - Built a floating video-style subtitle overlay (`SubtitlesWindow`) displaying spoken text with real-time word-level karaoke highlighting (vivid highlight on current spoken word, dimmed past words).
-   - Defaults to middle-bottom positioning (`bottom_center`) with customizable text/background colors, font size, background opacity (default 85%), and click-through mode (`WA_TransparentForMouseEvents`). Toggled via `btn_cc` in drawer and hotkey <kbd>C</kbd>.
+4. **Audio Output Device Management in Settings Studio**:
+   - Removed `btn_audio_device` from the floating popup drawer.
+   - Added native PipeWire (`wpctl status`) and PulseAudio (`pactl list short sinks`) output sink detection to Settings Studio (`tts-settings.py`).
+   - Added a dropdown selector with a "Refresh" button in the Voices/Audio settings tab, showing default status and switching system playback sink via `wpctl set-default <id>`.
 
-5. **Settings Studio & Popup Buttons Complete Mode Enforcement**:
-   - Standardized on "Enable All" all the time so all action buttons are enabled by default and permanently accessible.
-   - Removed destructive partial presets (`Minimal`, `Reader / Study`, `Productivity`) that hid buttons and caused UI dead-ends.
-   - Refactored `_apply_button_preset()` and `cycle_hud_profile()` to always maintain the Complete Layout with all buttons visible.
-   - Added deck right-click `contextMenuEvent` for instant access to Settings Studio.
+5. **Closed Captions (`CC`) Subtitle Overlay Enhancements**:
+   - *Auto-Dismiss*: Subtitle window immediately clears and disappears as soon as audio playback finishes, stops, or enters idle.
+   - *Fixed Word Refresh / White Flicker Bug*: Fixed karaoke word boundary tracking so during pauses between words, the preceding word remains highlighted and prior text remains dimmed, eliminating the white flash between every spoken word.
+   - *User-Adjustable Width Percentage*: Added `subtitles_width_percent` slider (40% to 95%, default 80%) in Settings Studio; window dynamically adjusts max width to screen percentage and is always centered horizontally (`geo.left() + (geo.width() - w) // 2`).
+   - *Snug Text-Wrapping Background*: Card size policy set to `Maximum`/`Preferred` with `AlignCenter` so the translucent background pill hugs the rendered text tightly.
 
-6. **Action Button Text Option (Display Name Inside vs Hide Text)**:
-   - In Settings Studio → Popup Buttons tab → "Action Button Text & Appearance Options", added two clear radio buttons:
-     - `🔘 Display the name next to each button icon (inside)` (`hud_view_mode=comfortable`)
-     - `🔘 Hide the text (icon-only buttons)` (`hud_view_mode=compact`)
-   - Synchronized with `cb_view_mode` and `FloatingPlayerWindow`.
-   - HUD right-click context menu dynamically indicates the action ("Display Name Next to Button Icon" / "Hide Button Text"), and hotkey <kbd>V</kbd> cycles cleanly.
-   - Preserves rich hover tooltips in icon-only mode.
-
-7. **Automated Verification & Service Status**:
+6. **Automated Verification**:
    - All 74 unit/integration tests passing (`pytest tests/test_tts_suite.py`).
-   - ShellCheck clean across all shell scripts (0 warnings).
-   - Daemon service `speak-aloud-daemon.service` active and running.
+   - Python compilation clean across all modules (`python3 -m py_compile`).
 
 ## Work In Progress
 
@@ -52,12 +44,17 @@ None.
 
 Review post-implementation suggestions in final response.
 
-## Files Modified/Created
+## Files Modified/Created/Removed
 
-- `speak-aloud-linux/tts-settings.py`
-- `speak-aloud-linux/tts_hud.py`
-- `speak-aloud-linux/tests/test_tts_suite.py`
-- `speak-aloud-linux/CHANGELOG.md`
+- `speak-aloud-linux/tts_hud.py` (modified)
+- `speak-aloud-linux/tts-settings.py` (modified)
+- `speak-aloud-linux/tests/test_tts_suite.py` (modified)
+- `speak-aloud-linux/CHANGELOG.md` (modified)
+- `speak-aloud-linux/PREFERENCES.md` (modified)
+- `speak-aloud-linux/SUGGESTIONS.md` (modified)
+- `speak-aloud-linux/.ai-sync/PROGRESS.md` (modified)
+- `speak-aloud-linux/.ai-sync/HANDOFF.md` (modified)
+- `speak-aloud-linux/tts_anki.py` (deleted)
 - `speak-aloud-linux/PREFERENCES.md`
 - `speak-aloud-linux/SUGGESTIONS.md`
 - `.ai-sync/PROGRESS.md`

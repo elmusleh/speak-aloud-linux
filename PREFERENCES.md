@@ -39,5 +39,18 @@ This document records user preferences for `speak-aloud-linux`.
 
 ---
 
-## 7. Maintenance Rule
-Update this document when new voice profiles or hotkey preferences are defined.
+## 7. Streamlined Controls & Feedback Preferences
+- **No Haptic Audio Feedback**: Audio tick / click feedback is completely disabled (no sounds played on button presses or jumps).
+- **No Anki Flashcard Exporter**: The Anki flashcard export feature is completely removed.
+- **Streamlined Tools Drawer**: The drawer contains only primary tools (`Live Transcript`, `Subtitles/CC`, `Playback Queue`, `OCR Region`, `Save MP3`, `Settings Studio`). Obsolete quick-access buttons (`+` enqueue, bookmark, sleep timer) are excluded.
+- **Audio Output Device in Settings Studio**: Output playback sink (speakers, headphones) is chosen and managed from Settings Studio rather than the popup floating dialog.
+- **Closed Captions Overlay (`CC`)**:
+  - Automatically disappears as soon as audio playback finishes or stops.
+  - Word-level karaoke must be smooth and flicker-free during inter-word pauses (no white flash).
+  - Width is adjustable as a percentage of screen width (40%–95%, default 80%), always horizontally centered.
+  - Background color tightly wraps the text only (no giant empty bounding box).
+
+---
+
+## 8. Maintenance Rule
+Update this document when new voice profiles, UI options, or hotkey preferences are defined.

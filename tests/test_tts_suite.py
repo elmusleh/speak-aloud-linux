@@ -290,6 +290,8 @@ def test_mpris_service_registration_and_properties():
 def test_word_boundary_karaoke_highlighting(tmp_path):
     from PyQt6.QtWidgets import QApplication, QLabel
     _app = QApplication.instance() or QApplication([])
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
     from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
     ctrl = MPVTimelineController()
     ctrl.session_id = 'test_karaoke_session'
@@ -375,6 +377,7 @@ def test_document_and_web_reader_extraction(tmp_path):
 
 
 def test_bookmark_saving_and_hotkey(tmp_path, monkeypatch):
+    """Verify bookmark button and hotkey B are cleanly removed from HUD."""
     from PyQt6.QtWidgets import QApplication
     _app = QApplication.instance() or QApplication([])
     from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
@@ -391,15 +394,15 @@ def test_bookmark_saving_and_hotkey(tmp_path, monkeypatch):
     qwin = QueueManagerWindow()
     hud = FloatingPlayerWindow(ctrl, qwin)
 
-    # Press hotkey 'B'
+    # Bookmark button must be completely removed from HUD
+    assert not hasattr(hud, 'btn_bookmark')
+
+    # Press hotkey 'B' - should not create any bookmark file or crash
     ev_b = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_B, Qt.KeyboardModifier.NoModifier)
     hud.keyPressEvent(ev_b)
 
     bfile = b_dir / 'bookmarks.md'
-    assert bfile.exists()
-    content = bfile.read_text(encoding='utf-8')
-    assert 'A memorable technical sentence to bookmark.' in content
-    assert '0:15 / 1:00' in content
+    assert not bfile.exists()
 
 
 def test_system_theme_detection_and_popup_styling(tmp_path, monkeypatch):
@@ -535,6 +538,7 @@ def test_subprocess_environment_sanitization(monkeypatch):
 
 
 def test_sleep_timer_state_and_hud_controls():
+    """Verify sleep timer button and hotkeys are removed from HUD."""
     from PyQt6.QtWidgets import QApplication
     _app = QApplication.instance() or QApplication([])
     from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
@@ -545,25 +549,13 @@ def test_sleep_timer_state_and_hud_controls():
     qwin = QueueManagerWindow()
     hud = FloatingPlayerWindow(ctrl, qwin)
 
-    # Initial state
-    assert hud.sleep_timer_seconds == 0
-    assert hud.sleep_timer_mode == 0
+    # Sleep timer button and attributes must be cleanly removed
+    assert not hasattr(hud, 'btn_sleep')
+    assert not hasattr(hud, 'sleep_timer_seconds')
 
-    # Cycle once (0 -> 15m)
-    hud._cycle_sleep_timer()
-    assert hud.sleep_timer_seconds == 15 * 60
-    assert hud.sleep_timer_mode == 1
-    assert '15:00' in hud.btn_sleep.toolTip()
-
-    # Hotkey Z triggers cycle
+    # Hotkey Z must not crash
     ev_z = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Z, Qt.KeyboardModifier.NoModifier)
     hud.keyPressEvent(ev_z)
-    assert hud.sleep_timer_seconds == 30 * 60
-
-    # Set Stop at end of passage (-1)
-    hud._set_sleep_timer(-1)
-    assert hud.sleep_timer_mode == -1
-    assert 'end of current passage' in hud.btn_sleep.toolTip().lower()
 
 
 def test_reading_progress_tracker(tmp_path, monkeypatch):
@@ -587,36 +579,18 @@ def test_reading_progress_tracker(tmp_path, monkeypatch):
 
 
 def test_obsidian_vault_bookmark_sync(tmp_path, monkeypatch):
+    """Verify bookmark action is cleanly removed from HUD FloatingPlayerWindow."""
     from PyQt6.QtWidgets import QApplication
     _app = QApplication.instance() or QApplication([])
     from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
 
-    vault_dir = tmp_path / 'MyVault'
-    notes_dir = vault_dir / 'Reading Notes'
-    os.makedirs(notes_dir, exist_ok=True)
-
-    cfg_dir = str(tmp_path / 'cfg')
-    os.makedirs(cfg_dir, exist_ok=True)
-    monkeypatch.setattr('tts_text_processor.CONFIG_DIR', cfg_dir)
-    monkeypatch.setattr('tts_hud.CONFIG_DIR', cfg_dir)
-
-    with open(os.path.join(cfg_dir, 'settings.json'), 'w') as f:
-        f.write(json.dumps({'obsidian_vault': str(vault_dir), 'obsidian_folder': 'Reading Notes'}))
-
     ctrl = MPVTimelineController()
-    ctrl.current_time = 22.0
-    ctrl.total_duration = 180.0
-    ctrl.chunks_meta = [{'text': 'Insights for personal knowledge base.'}]
     qwin = QueueManagerWindow()
     hud = FloatingPlayerWindow(ctrl, qwin)
 
-    hud._on_bookmark_clicked()
-
-    obs_file = notes_dir / 'TTS Bookmarks.md'
-    assert obs_file.exists()
-    content = obs_file.read_text(encoding='utf-8')
-    assert '#tts/bookmark' in content
-    assert 'Insights for personal knowledge base.' in content
+    # _on_bookmark_clicked must not exist
+    assert not hasattr(hud, '_on_bookmark_clicked')
+    assert not hasattr(hud, 'btn_bookmark')
 
 
 def test_ssml_preservation_and_markup_detection():
@@ -751,6 +725,8 @@ def test_parse_rate_multiplier():
 def test_effective_speed_and_language_switching(tmp_path, monkeypatch):
     from PyQt6.QtWidgets import QApplication
     _app = QApplication.instance() or QApplication([])
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
     from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
     import json
 
@@ -815,6 +791,8 @@ def test_effective_speed_and_language_switching(tmp_path, monkeypatch):
 def test_hud_theme_idempotence_and_word_karaoke(tmp_path, monkeypatch):
     from PyQt6.QtWidgets import QApplication
     _app = QApplication.instance() or QApplication([])
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
     from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
     import json
 
@@ -872,6 +850,8 @@ def test_hud_theme_idempotence_and_word_karaoke(tmp_path, monkeypatch):
 
 
 def test_multi_screen_window_clamping(monkeypatch):
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
     from PyQt6.QtWidgets import QApplication
     _app = QApplication.instance() or QApplication([])
     from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
@@ -995,26 +975,22 @@ def test_settings_store_new_schema_keys(tmp_path):
 
 
 def test_anki_export_tsv_fallback(tmp_path):
-    from tts_anki import export_to_anki
-    audio_file = tmp_path / 'seg_001.mp3'
-    audio_file.write_bytes(b'FAKE_MP3_DATA')
+    """Verify Anki export feature is deprecated and completely removed."""
+    import importlib
+    try:
+        importlib.import_module('tts_anki')
+        imported = True
+    except ModuleNotFoundError:
+        imported = False
+    assert imported is False
 
-    res = export_to_anki(
-        front="Guten Morgen",
-        back="Good morning",
-        audio_path=str(audio_file),
-        deck="German",
-        data_dir=str(tmp_path / 'anki'),
-    )
-    assert res['success'] is True
-    assert res['method'] in ('ankiconnect', 'tsv_fallback')
-    if res['method'] == 'tsv_fallback':
-        tsv_file = tmp_path / 'anki' / 'anki_import.tsv'
-        assert tsv_file.exists()
-        content = tsv_file.read_text(encoding='utf-8')
-        assert 'Guten Morgen' in content
-        assert '[sound:seg_001.mp3]' in content
-        assert 'Good morning' in content
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+    from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
+    ctrl = MPVTimelineController()
+    qw = QueueManagerWindow()
+    player = FloatingPlayerWindow(ctrl, qw)
+    assert not hasattr(player, 'btn_anki')
 
 
 def test_tts_whisper_helpers():
@@ -1082,6 +1058,8 @@ def test_chunk_tuning_settings(tmp_path):
 
 def test_more_tools_drawer_toggle():
     from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
     from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
     _app = QApplication.instance() or QApplication([])
 
@@ -1149,13 +1127,11 @@ def test_popup_buttons_schema_and_presets(tmp_path, monkeypatch):
     assert win.chk_btn_speed.isChecked() is True
     assert win.chk_btn_stop.isChecked() is True
     assert win.chk_btn_ocr.isChecked() is True
-    assert win.chk_btn_anki.isChecked() is True
     assert win.chk_btn_more.isChecked() is True
     assert win.chk_btn_settings.isChecked() is True
     assert win.chk_btn_transcript.isChecked() is True
     assert win.chk_btn_cc.isChecked() is True
-    assert win.chk_btn_bookmark.isChecked() is True
-    assert win.chk_btn_sleep.isChecked() is True
+    assert win.chk_btn_queue.isChecked() is True
 
     # Legacy preset calls also safely preserve and enforce Enable All
     win._apply_button_preset('minimal')
@@ -1169,6 +1145,8 @@ def test_popup_buttons_schema_and_presets(tmp_path, monkeypatch):
 def test_floating_player_button_visibility_apply(tmp_path, monkeypatch):
     from PyQt6.QtWidgets import QApplication
     _app = QApplication.instance() or QApplication([])
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
     from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
 
     monkeypatch.setattr('tts_hud.MPV_SOCKET', str(tmp_path / 'nonexistent.sock'))
@@ -1180,43 +1158,35 @@ def test_floating_player_button_visibility_apply(tmp_path, monkeypatch):
     player = FloatingPlayerWindow(ctrl, qwin, config_dir=cfg_isolated)
     player.show()
 
-    # 1. Custom button hide test: disable speed pill, stop button, OCR, and Anki
+    # 1. Custom button hide test: disable speed pill, stop button, OCR
     player.apply_button_settings({
         'hud_btn_speed': 'no',
         'hud_btn_stop': 'no',
         'hud_btn_ocr': 'no',
-        'hud_btn_anki': 'no',
         'hud_expand_tools_drawer': 'no',
     })
     assert player.btn_speed.isVisible() is False
     assert player.btn_stop.isVisible() is False
     assert player.btn_ocr.isHidden() is True
-    assert player.btn_anki.isHidden() is True
     # Other tools should still be enabled (not hidden) in drawer
     assert player.btn_transcript.isHidden() is False
     assert player.btn_more.isVisible() is True
 
-    # Open drawer and verify transcript is visible while OCR and Anki remain hidden
+    # Open drawer and verify transcript is visible while OCR remains hidden
     player._toggle_tools_drawer()
     assert player.tools_box.isVisible() is True
     assert player.btn_transcript.isVisible() is True
     assert player.btn_ocr.isVisible() is False
-    assert player.btn_anki.isVisible() is False
 
     # 2. Disable ALL drawer tools: verify btn_more auto-hides
     player.apply_button_settings({
         'hud_btn_more': 'yes',
-        'hud_btn_enqueue': 'no',
         'hud_btn_transcript': 'no',
         'hud_btn_cc': 'no',
         'hud_btn_queue': 'no',
         'hud_btn_ocr': 'no',
         'hud_btn_save': 'no',
-        'hud_btn_bookmark': 'no',
-        'hud_btn_anki': 'no',
-        'hud_btn_sleep': 'no',
         'hud_btn_settings': 'no',
-        'hud_btn_audio_device': 'no',
     })
     assert player.btn_more.isVisible() is False
     assert player.tools_box.isVisible() is False
@@ -1311,6 +1281,8 @@ def test_hud_opacity_and_profile_cycle(tmp_path, monkeypatch):
     from PyQt6.QtGui import QKeyEvent
     from PyQt6.QtCore import Qt
     _app = QApplication.instance() or QApplication([])
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
     from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
 
     monkeypatch.setattr('tts_hud.MPV_SOCKET', str(tmp_path / 'nonexistent.sock'))
@@ -1338,9 +1310,11 @@ def test_hud_opacity_and_profile_cycle(tmp_path, monkeypatch):
 
 
 def test_drawer_order_and_audio_device_menu(tmp_path, monkeypatch):
+    """Verify drawer custom ordering and that audio device is managed in Settings Studio."""
     from PyQt6.QtWidgets import QApplication
     _app = QApplication.instance() or QApplication([])
     from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
+    import importlib
 
     monkeypatch.setattr('tts_hud.MPV_SOCKET', str(tmp_path / 'nonexistent.sock'))
     monkeypatch.setattr('tts_hud.WORK_DIR', str(tmp_path / 'work'))
@@ -1351,15 +1325,26 @@ def test_drawer_order_and_audio_device_menu(tmp_path, monkeypatch):
     player = FloatingPlayerWindow(ctrl, qwin, config_dir=cfg_isolated)
     player.show()
 
-    # Test drawer custom order
-    custom_order = 'audio_device,settings,ocr,bookmark'
+    # Test drawer custom order among streamlined tools
+    custom_order = 'settings,ocr,queue,transcript,save,cc'
     player.apply_button_settings({'hud_drawer_order': custom_order})
-    assert player.btn_audio_device is not None
+    # btn_audio_device must NOT be in floating player popup
+    assert not hasattr(player, 'btn_audio_device')
+    assert player.btn_settings is not None
+    assert player.btn_ocr is not None
 
+    # Test that audio output device is detected and managed in Settings Studio
     monkeypatch.setattr('shutil.which', lambda x: '/usr/bin/' + x if x in ('wpctl', 'pactl') else None)
     monkeypatch.setattr('subprocess.run', lambda *args, **kwargs: type('Res', (), {'stdout': '100. Built-in Audio\n* 102. Headset Sink\n', 'returncode': 0})())
-    monkeypatch.setattr('PyQt6.QtWidgets.QMenu.exec', lambda self, *args, **kwargs: None)
-    player._show_audio_devices_menu()
+
+    tts_settings_mod = importlib.import_module('tts-settings')
+    devs = tts_settings_mod.get_audio_output_devices()
+    assert len(devs) > 0
+    assert any('102' in d.get('id', '') for d in devs)
+
+    win = tts_settings_mod.TTSSettingsWindow()
+    assert hasattr(win, 'cb_audio_device')
+    assert win.cb_audio_device.count() > 0
     player.hide()
 
 
@@ -1690,6 +1675,8 @@ def test_idle_only_transparency_mode(tmp_path, monkeypatch):
     import time
     from PyQt6.QtWidgets import QApplication
     _app = QApplication.instance() or QApplication([])
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
     from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
 
     monkeypatch.setattr('tts_hud.MPV_SOCKET', str(tmp_path / 'nonexistent.sock'))
@@ -1752,6 +1739,8 @@ def test_compact_hud_minimization_and_transport_controls(tmp_path, monkeypatch):
     from PyQt6.QtWidgets import QApplication
     from PyQt6.QtGui import QKeyEvent
     from PyQt6.QtCore import Qt
+    _app = QApplication.instance() or QApplication([])
+    from PyQt6.QtWidgets import QApplication
     _app = QApplication.instance() or QApplication([])
     from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
 
@@ -1947,12 +1936,12 @@ def test_popup_stays_on_top_and_more_drawer_non_hiding(tmp_path, monkeypatch):
 
 
 def test_haptic_feedback_and_drawer_animation(tmp_path, monkeypatch):
-    """Verify haptic audio tick execution and smooth drawer QVariantAnimation."""
+    """Verify haptic audio click is completely disabled (no-op) and drawer animation runs smoothly."""
     from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
     from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow, play_haptic_click
     import tts_hud
 
-    _app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(tts_hud, 'CONFIG_DIR', str(tmp_path))
 
     played_cmds = []
@@ -1961,9 +1950,9 @@ def test_haptic_feedback_and_drawer_animation(tmp_path, monkeypatch):
         return None
     monkeypatch.setattr('subprocess.Popen', mock_popen)
 
-    # 1. Haptic click invocation
+    # 1. Haptic click must be completely disabled (zero subprocess calls or clicks)
     play_haptic_click()
-    assert len(played_cmds) > 0
+    assert len(played_cmds) == 0
 
     # 2. Drawer animation
     ctrl = MPVTimelineController()
@@ -1987,12 +1976,12 @@ def test_haptic_feedback_and_drawer_animation(tmp_path, monkeypatch):
 def test_subtitles_overlay_and_karaoke(tmp_path, monkeypatch):
     """Verify SubtitlesWindow closed captions overlay, bottom-center positioning, word karaoke tracking, width percent, and auto-dismiss."""
     from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
     from PyQt6.QtCore import Qt
     from PyQt6.QtGui import QKeyEvent
     from tts_hud import SubtitlesWindow, MPVTimelineController, FloatingPlayerWindow, QueueManagerWindow
     import tts_hud
 
-    _app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(tts_hud, 'CONFIG_DIR', str(tmp_path))
 
     ctrl = MPVTimelineController()
@@ -2003,6 +1992,11 @@ def test_subtitles_overlay_and_karaoke(tmp_path, monkeypatch):
     # Check click-through attribute
     assert sub_win.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents) is True
 
+    # Check user-adjustable width percentage
+    sub_win.width_percent = 85
+    sub_win.reposition()
+    assert sub_win.width_percent == 85
+
     # Sync audio with mock chunks & words
     chunks = [{'lang': 'en', 'text': 'Subtitle sentence for movie.'}]
     words = [
@@ -2012,6 +2006,7 @@ def test_subtitles_overlay_and_karaoke(tmp_path, monkeypatch):
         {'word': 'movie.', 'start': 1.31, 'end': 1.8},
     ]
     sub_win.show()
+    sub_win._current_session_id = 'sub_session'
     sub_win._segment_words[0] = words
     sub_win.sync_audio('sub_session', chunks, 0, current_time=0.7, chunk_durations=[2.0])
 
@@ -2019,6 +2014,16 @@ def test_subtitles_overlay_and_karaoke(tmp_path, monkeypatch):
     text_rendered = sub_win.lbl_text.text()
     assert 'sentence' in text_rendered
     assert '#4F46E5' in text_rendered
+
+    # During pauses between words (e.g. at 0.505s), previous word must be preserved without white flickering
+    sub_win.sync_audio('sub_session', chunks, 0, current_time=0.505, chunk_durations=[2.0])
+    text_gap = sub_win.lbl_text.text()
+    assert '#4F46E5' in text_gap
+
+    # Auto-dismiss on completion: when segments are finished or invalid, subtitle hides
+    sub_win.sync_audio('sub_session', chunks, -1, 0, [])
+    assert sub_win.isVisible() is False
+    assert sub_win.lbl_text.text() == ''
 
     # Toggle via hotkey 'C' on FloatingPlayerWindow
     qw = QueueManagerWindow()
@@ -2041,6 +2046,8 @@ def test_live_transcript_companion_window(tmp_path, monkeypatch):
     from PyQt6.QtWidgets import QApplication
     from PyQt6.QtCore import Qt
     from PyQt6.QtGui import QKeyEvent
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
     from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
     import tts_hud
 
@@ -2085,6 +2092,8 @@ def test_hud_view_mode_compact_vs_comfortable(tmp_path, monkeypatch):
     from PyQt6.QtWidgets import QApplication
     from PyQt6.QtCore import Qt
     from PyQt6.QtGui import QKeyEvent
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
     from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
     import tts_hud
 
@@ -2137,6 +2146,8 @@ def test_minimal_preset_and_deck_context_menu_prevents_dead_end(tmp_path, monkey
     from PyQt6.QtCore import QPoint
     from PyQt6.QtGui import QContextMenuEvent
     import importlib
+    _app = QApplication.instance() or QApplication([])
+    from PyQt6.QtWidgets import QApplication
     _app = QApplication.instance() or QApplication([])
     from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
     tts_settings_mod = importlib.import_module('tts-settings')

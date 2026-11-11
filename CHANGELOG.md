@@ -2,8 +2,17 @@
 
 ## 2026-11-11
 
-- **Test Suite Integrity & Anki Export Verification (`tests/test_tts_suite.py`)**:
-  - Restored `test_anki_export_tsv_fallback` to ensure full coverage of AnkiConnect and TSV fallback export paths across all 74 unit tests.
+- **Streamlined Tools Drawer, Audio Output Device in Settings & Subtitles Overlay Polish (`tts_hud.py`, `tts-settings.py`, `tests/test_tts_suite.py`)**:
+  - **Haptic Audio Sound Completely Eliminated**: Removed audio tick feedback entirely (`play_haptic_click()` rendered as a safe no-op, preventing distracting click/tick sound playback on button clicks or jumping, and removed `chk_haptic_feedback` setting).
+  - **Export to Anki Flashcards Completely Removed**: Deleted `tts_anki.py`, removed `btn_anki`, `_on_anki_clicked()`, hotkey <kbd>A</kbd>, and Anki settings controls.
+  - **Streamlined 3-Dots More Tools Drawer**: Removed the confusing `+` Add Selection to Queue button (`btn_enqueue`); queue management is cleanly handled in the dedicated Playback Queue dialog (`btn_queue`). Removed Bookmark (`btn_bookmark`, hotkey <kbd>B</kbd>) and Sleep Timer (`btn_sleep`, timer loops, hotkey <kbd>Z</kbd>) action buttons from the drawer and HUD.
+  - **Audio Output Device Management in Settings Studio**: Removed `btn_audio_device` from the popup drawer. Added active output sink detection (PipeWire `wpctl` & PulseAudio `pactl`), a selector dropdown with a Refresh button, and default sink switching directly in Settings Studio (`tts-settings.py`).
+  - **Closed Captions (`CC`) Auto-Dismiss & Flicker-Free Word Karaoke**:
+    - *Auto-Dismiss*: Subtitles automatically hide and clear immediately when audio completes, stops, or goes idle.
+    - *Fixed White Flicker Between Words*: Fixed karaoke gap tracking so natural pauses between words maintain preceding word highlight instead of flashing all words white.
+    - *Adjustable Width (% of Screen)*: Added `subtitles_width_percent` slider (40%–95%, default 80%) in Settings Studio; subtitles remain always centered horizontally.
+    - *Snug Text-Wrapping Background*: Card size policy set to `Maximum`/`Preferred` with `AlignCenter` so the translucent background pill hugs the rendered text tightly.
+  - **Automated Verification**: All 74 unit and integration tests passing in `tests/test_tts_suite.py`.
 
 - **Action Button Text Option: Show Name Inside Button vs Hide Text (`tts-settings.py`, `tts_hud.py`, `tests/test_tts_suite.py`)**:
   - Replaced the "Compact / Comfortable" view-mode dropdown in Settings Studio with two plain-language radio options: **"Display the name next to each button icon (inside)"** and **"Hide the text (icon-only buttons)"**. They map to the existing `hud_view_mode` key (`comfortable` / `compact`), so saved configs keep working.

@@ -50,6 +50,7 @@ from PyQt6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QStyle,
     QStyleOptionSlider,
@@ -191,38 +192,8 @@ _ICON_CACHE: Dict[Tuple[str, str, int], QIcon] = {}
 
 
 def play_haptic_click() -> None:
-    """Play a subtle 5ms tactile audio feedback tick on HUD button press or transport action."""
-    try:
-        from tts_text_processor import read_bool_config
-        if not read_bool_config('hud_haptic_feedback', True):
-            return
-    except Exception:
-        pass
-    sound_path = '/usr/share/sounds/freedesktop/stereo/onboard-key-feedback.oga'
-    if not os.path.exists(sound_path):
-        sound_path = '/usr/share/sounds/freedesktop/stereo/bell.oga'
-    if os.path.exists(sound_path):
-        try:
-            if shutil.which('paplay'):
-                subprocess.Popen(
-                    ['paplay', '--volume=25000', sound_path],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-            elif shutil.which('pw-play'):
-                subprocess.Popen(
-                    ['pw-play', '--volume=0.30', sound_path],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-            elif shutil.which('canberra-gtk-play'):
-                subprocess.Popen(
-                    ['canberra-gtk-play', '-f', sound_path],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-        except Exception:
-            pass
+    """Haptic feedback sound completely removed as per user preference."""
+    pass
 
 
 def lucide_pixmap(name: str, color: str = '#F3F4F6', size: int = 18) -> QPixmap:
@@ -2277,8 +2248,10 @@ class SubtitlesWindow(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 6, 12, 6)
 
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.card = QFrame(self)
         self.card.setObjectName('subtitlesCard')
+        self.card.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         card_layout = QVBoxLayout(self.card)
         card_layout.setContentsMargins(18, 10, 18, 10)
 
@@ -2313,6 +2286,11 @@ class SubtitlesWindow(QWidget):
         except Exception:
             bg_opacity = 0.85
 
+        try:
+            self.width_percent = max(40, min(95, int(st.get('subtitles_width_percent', '80'))))
+        except Exception:
+            self.width_percent = 80
+
         hex_clean = bg_color.lstrip('#')
         if len(hex_clean) == 6:
             r = int(hex_clean[0:2], 16)
@@ -2331,9 +2309,11 @@ class SubtitlesWindow(QWidget):
             return
         geo = screen.availableGeometry()
 
-        max_w = min(850, geo.width() - 80)
-        self.setMinimumWidth(320)
-        self.setMaximumWidth(max_w)
+        target_max_w = max(400, int(geo.width() * (self.width_percent / 100.0)))
+        self.setMinimumWidth(280)
+        self.setMaximumWidth(target_max_w)
+        self.card.setMaximumWidth(target_max_w)
+        self.lbl_text.setMaximumWidth(target_max_w - 40)
         self.adjustSize()
 
         w = self.width()
@@ -2754,9 +2734,6 @@ class FloatingPlayerWindow(QWidget):
         self._transcript_active_idx: int = -1
         self._current_theme: str = ''
         self.manually_opened: bool = False
-        self.sleep_timer_seconds: int = 0
-        self.sleep_timer_mode: int = 0
-        self._last_sleep_tick: float = time.time()
         self._last_active_time: float = time.time()
         self._last_daemon_state: str = 'IDLE'
         self._last_state_data: Dict[str, Any] = {}
@@ -2932,11 +2909,6 @@ class FloatingPlayerWindow(QWidget):
         self.tools_layout.setContentsMargins(6, 4, 6, 4)
         self.tools_layout.setSpacing(6)
 
-        # Add Selection to Queue (+)
-        self.btn_enqueue = self._make_util_btn('plus', 'Add highlighted selection to Queue (Hotkey: +)', label_text='Queue')
-        self.btn_enqueue.clicked.connect(lambda: (play_haptic_click(), self.queue_window.enqueue_current_selection()))
-        self.tools_layout.addWidget(self.btn_enqueue)
-
         # Toggle Live Interactive Transcript (scroll-text)
         self.btn_transcript = self._make_util_btn('scroll-text', 'Show / Hide Live Transcript (Hotkey: T)', label_text='Transcript')
         self.btn_transcript.setCheckable(True)
@@ -2957,40 +2929,17 @@ class FloatingPlayerWindow(QWidget):
 
         # OCR Screen Region Speak (scan)
         self.btn_ocr = self._make_util_btn('scan', 'Read Screen Region via OCR (Hotkey: O)', label_text='OCR')
-        self.btn_ocr.clicked.connect(lambda: (play_haptic_click(), self._on_ocr_clicked()))
+        self.btn_ocr.clicked.connect(self._on_ocr_clicked)
         self.tools_layout.addWidget(self.btn_ocr)
 
         # Save Audio as MP3 (download)
         self.btn_save = self._make_util_btn('download', 'Save spoken audio as MP3', label_text='Save')
-        self.btn_save.clicked.connect(lambda: (play_haptic_click(), self._on_save_mp3()))
+        self.btn_save.clicked.connect(self._on_save_mp3)
         self.tools_layout.addWidget(self.btn_save)
-
-        # Bookmark Passage (bookmark)
-        self.btn_bookmark = self._make_util_btn('bookmark', 'Bookmark current passage & timestamp (Hotkey: B)', label_text='Bookmark')
-        self.btn_bookmark.clicked.connect(lambda: (play_haptic_click(), self._on_bookmark_clicked()))
-        self.tools_layout.addWidget(self.btn_bookmark)
-
-        # Export to Anki Flashcard (layers)
-        self.btn_anki = self._make_util_btn('layers', 'Export passage to Anki Flashcard (Hotkey: A)', label_text='Anki')
-        self.btn_anki.clicked.connect(lambda: (play_haptic_click(), self._on_anki_clicked()))
-        self.tools_layout.addWidget(self.btn_anki)
-
-        # Sleep / Pomodoro Timer (moon)
-        self.btn_sleep = self._make_util_btn('moon', 'Sleep Timer: Off (Click / Z to cycle: 15m, 30m, 45m, 60m, End)', label_text='Sleep')
-        self.btn_sleep.setCheckable(True)
-        self.btn_sleep.clicked.connect(lambda: (play_haptic_click(), self._cycle_sleep_timer()))
-        self.btn_sleep.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.btn_sleep.customContextMenuRequested.connect(self._show_sleep_context_menu)
-        self.tools_layout.addWidget(self.btn_sleep)
-
-        # Audio Output Device Selector (headphones)
-        self.btn_audio_device = self._make_util_btn('headphones', 'Audio Output Device (Switch speakers / headphones)', label_text='Audio')
-        self.btn_audio_device.clicked.connect(lambda: (play_haptic_click(), self._show_audio_devices_menu()))
-        self.tools_layout.addWidget(self.btn_audio_device)
 
         # Open Settings (sliders)
         self.btn_settings = self._make_util_btn('sliders', 'Open TTS Settings Studio', label_text='Settings')
-        self.btn_settings.clicked.connect(lambda: (play_haptic_click(), self._on_open_settings()))
+        self.btn_settings.clicked.connect(self._on_open_settings)
         self.tools_layout.addWidget(self.btn_settings)
 
         self.tools_box.setVisible(False)
@@ -3084,23 +3033,18 @@ class FloatingPlayerWindow(QWidget):
 
         # More Tools Drawer Buttons
         drawer_buttons_map = {
-            'enqueue': getattr(self, 'btn_enqueue', None),
             'transcript': getattr(self, 'btn_transcript', None),
             'cc': getattr(self, 'btn_cc', None),
             'queue': getattr(self, 'btn_queue', None),
             'ocr': getattr(self, 'btn_ocr', None),
             'save': getattr(self, 'btn_save', None),
-            'bookmark': getattr(self, 'btn_bookmark', None),
-            'anki': getattr(self, 'btn_anki', None),
-            'sleep': getattr(self, 'btn_sleep', None),
-            'audio_device': getattr(self, 'btn_audio_device', None),
             'settings': getattr(self, 'btn_settings', None),
         }
 
         # Dynamic reordering of drawer buttons if custom order configured
         order_str = st.get('hud_drawer_order', '').strip()
         custom_order = [k.strip() for k in order_str.split(',') if k.strip() in drawer_buttons_map] if order_str else []
-        default_order = ['enqueue', 'transcript', 'cc', 'queue', 'ocr', 'save', 'bookmark', 'anki', 'sleep', 'audio_device', 'settings']
+        default_order = ['transcript', 'cc', 'queue', 'ocr', 'save', 'settings']
         final_order = custom_order + [k for k in default_order if k not in custom_order]
 
         if hasattr(self, 'tools_layout') and hasattr(self, 'tools_box'):
@@ -3111,16 +3055,11 @@ class FloatingPlayerWindow(QWidget):
                     self.tools_layout.addWidget(btn)
 
         drawer_buttons = [
-            (drawer_buttons_map['enqueue'], st.get('hud_btn_enqueue', 'yes') == 'yes'),
             (drawer_buttons_map['transcript'], st.get('hud_btn_transcript', 'yes') == 'yes'),
             (drawer_buttons_map['cc'], st.get('hud_btn_cc', 'yes') == 'yes'),
             (drawer_buttons_map['queue'], st.get('hud_btn_queue', 'yes') == 'yes'),
             (drawer_buttons_map['ocr'], st.get('hud_btn_ocr', 'yes') == 'yes'),
             (drawer_buttons_map['save'], st.get('hud_btn_save', 'yes') == 'yes'),
-            (drawer_buttons_map['bookmark'], st.get('hud_btn_bookmark', 'yes') == 'yes'),
-            (drawer_buttons_map['anki'], st.get('hud_btn_anki', 'yes') == 'yes'),
-            (drawer_buttons_map['sleep'], st.get('hud_btn_sleep', 'yes') == 'yes'),
-            (drawer_buttons_map['audio_device'], st.get('hud_btn_audio_device', 'yes') == 'yes'),
             (drawer_buttons_map['settings'], st.get('hud_btn_settings', 'yes') == 'yes'),
         ]
         visible_drawer_count = 0
@@ -3142,16 +3081,11 @@ class FloatingPlayerWindow(QWidget):
             self.setFixedWidth(315)
 
         for btn in (
-            getattr(self, 'btn_enqueue', None),
             getattr(self, 'btn_transcript', None),
             getattr(self, 'btn_cc', None),
             getattr(self, 'btn_queue', None),
             getattr(self, 'btn_ocr', None),
             getattr(self, 'btn_save', None),
-            getattr(self, 'btn_bookmark', None),
-            getattr(self, 'btn_anki', None),
-            getattr(self, 'btn_sleep', None),
-            getattr(self, 'btn_audio_device', None),
             getattr(self, 'btn_settings', None),
         ):
             if btn is not None:
@@ -3345,10 +3279,9 @@ class FloatingPlayerWindow(QWidget):
                 'hud_btn_back': 'yes', 'hud_btn_play_pause': 'yes', 'hud_btn_fwd': 'yes',
                 'hud_btn_end': 'yes', 'hud_btn_stop': 'yes', 'hud_show_progress': 'yes',
                 'hud_show_chunks': 'yes', 'hud_btn_close': 'yes', 'hud_btn_more': 'yes',
-                'hud_btn_transcript': 'yes', 'hud_btn_cc': 'yes', 'hud_btn_enqueue': 'yes',
+                'hud_btn_transcript': 'yes', 'hud_btn_cc': 'yes',
                 'hud_btn_queue': 'yes', 'hud_btn_ocr': 'yes', 'hud_btn_save': 'yes',
-                'hud_btn_bookmark': 'yes', 'hud_btn_anki': 'yes', 'hud_btn_sleep': 'yes',
-                'hud_btn_settings': 'yes', 'hud_btn_audio_device': 'yes', 'hud_expand_tools_drawer': 'no',
+                'hud_btn_settings': 'yes', 'hud_expand_tools_drawer': 'no',
                 'active_hud_profile': 'default'
             }
             store.save(patch)
@@ -3357,82 +3290,6 @@ class FloatingPlayerWindow(QWidget):
                 self.lbl_state_hint.setText("Profile: Complete (All Actions Enabled)")
         except Exception:
             pass
-
-    def _show_audio_devices_menu(self):
-        """Display a context menu of active PipeWire / PulseAudio output sinks."""
-        menu = QMenu(self)
-        self._last_audio_menu = menu
-        menu.setStyleSheet(self.styleSheet())
-        devices: List[Dict[str, Any]] = []
-
-        # 1. PipeWire wpctl status
-        if shutil.which('wpctl'):
-            try:
-                proc = subprocess.run(['wpctl', 'status'], capture_output=True, text=True, timeout=2, check=False)
-                if proc.returncode == 0:
-                    in_sinks = False
-                    for line in proc.stdout.splitlines():
-                        if 'Sinks:' in line:
-                            in_sinks = True
-                            continue
-                        elif in_sinks and (line.startswith(' ├─') or line.startswith(' └─') or line.startswith(' │')):
-                            if 'Sources:' in line or 'Filters:' in line or 'Streams:' in line:
-                                break
-                            m = re.search(r'([*]?)\s*(\d+)\.\s+(.*?)(?:\[.*\])?\s*$', line)
-                            if m:
-                                is_def = bool(m.group(1) == '*')
-                                dev_id = m.group(2)
-                                dev_name = m.group(3).strip()
-                                devices.append({'backend': 'wpctl', 'id': dev_id, 'name': dev_name, 'is_default': is_def})
-                        elif in_sinks and not line.strip():
-                            break
-            except Exception:
-                pass
-
-        # 2. PulseAudio pactl list short sinks fallback
-        if not devices and shutil.which('pactl'):
-            try:
-                proc = subprocess.run(['pactl', 'list', 'short', 'sinks'], capture_output=True, text=True, timeout=2, check=False)
-                if proc.returncode == 0:
-                    def_proc = subprocess.run(['pactl', 'get-default-sink'], capture_output=True, text=True, timeout=1, check=False)
-                    def_sink = def_proc.stdout.strip()
-                    for line in proc.stdout.splitlines():
-                        parts = line.split('\t')
-                        if len(parts) >= 2:
-                            s_name = parts[1]
-                            devices.append({
-                                'backend': 'pactl',
-                                'id': s_name,
-                                'name': s_name.replace('alsa_output.', '').replace('.stereo', '').replace('_', ' '),
-                                'is_default': (s_name == def_sink)
-                            })
-            except Exception:
-                pass
-
-        if not devices:
-            act = menu.addAction('No external sinks detected (System Default active)')
-            act.setEnabled(False)
-        else:
-            header_act = menu.addAction('🔊 Select Output Audio Sink:')
-            header_act.setEnabled(False)
-            menu.addSeparator()
-
-            for dev in devices:
-                label = f"{'✓ ' if dev['is_default'] else '   '}{dev['name']}"
-                act = menu.addAction(label)
-                def _switch(d=dev):
-                    try:
-                        if d['backend'] == 'wpctl':
-                            subprocess.run(['wpctl', 'set-default', d['id']], check=False)
-                        else:
-                            subprocess.run(['pactl', 'set-default-sink', d['id']], check=False)
-                        if hasattr(self, 'lbl_state_hint'):
-                            self.lbl_state_hint.setText(d['name'][:18])
-                    except Exception:
-                        pass
-                act.triggered.connect(_switch)
-
-        menu.exec(QCursor.pos())
 
     def _on_speed_wheel(self, event):
         """Allow fine-grained speed adjustment via scroll wheel over the speed pill (+/- 0.05x)."""
@@ -3461,16 +3318,11 @@ class FloatingPlayerWindow(QWidget):
 
         for btn in (
             getattr(self, 'btn_more', None),
-            getattr(self, 'btn_enqueue', None),
             getattr(self, 'btn_transcript', None),
             getattr(self, 'btn_cc', None),
             getattr(self, 'btn_queue', None),
             getattr(self, 'btn_ocr', None),
             getattr(self, 'btn_save', None),
-            getattr(self, 'btn_bookmark', None),
-            getattr(self, 'btn_anki', None),
-            getattr(self, 'btn_sleep', None),
-            getattr(self, 'btn_audio_device', None),
             getattr(self, 'btn_settings', None),
             getattr(self, 'btn_close', None),
         ):
@@ -3569,45 +3421,12 @@ class FloatingPlayerWindow(QWidget):
         except Exception:
             pass
 
-        # Sleep Timer countdown & auto-fade logic
-        now = time.time()
-        elapsed = now - getattr(self, '_last_sleep_tick', now)
-        if elapsed >= 1.0:
-            self._last_sleep_tick = now
-            if getattr(self, 'sleep_timer_seconds', 0) > 0:
-                self.sleep_timer_seconds -= int(elapsed)
-                if self.sleep_timer_seconds <= 30 and self.sleep_timer_seconds > 0:
-                    fade_vol = max(10, int(self.sleep_timer_seconds * 3.3))
-                    self.controller.mpv_set('volume', fade_vol)
-                elif self.sleep_timer_seconds <= 0:
-                    self.sleep_timer_seconds = 0
-                    self.sleep_timer_mode = 0
-                    self.controller.stop()
-                    self._update_sleep_btn_ui()
-                    subprocess.Popen(
-                        ['notify-send', 'Speak a Loud', 'Sleep timer expired — playback stopped.'],
-                        env=get_sanitized_env(),
-                    )
-            elif getattr(self, 'sleep_timer_mode', 0) == -1:
-                self._update_sleep_btn_ui()
-
         # Poll queue file changes
         self.queue_window.load_from_disk()
         self.btn_queue.setChecked(self.queue_window.isVisible())
 
         data = self.controller.refresh(daemon_state)
         sid = self.controller.session_id
-
-        # If sleep timer mode is 'End of passage' (-1) and playback reached end:
-        if getattr(self, 'sleep_timer_mode', 0) == -1 and data.get('is_at_end'):
-            self.sleep_timer_mode = 0
-            self.sleep_timer_seconds = 0
-            self.controller.stop()
-            self._update_sleep_btn_ui()
-            subprocess.Popen(
-                ['notify-send', 'Speak a Loud', 'Reached end of passage — playback stopped.'],
-                env=get_sanitized_env(),
-            )
 
         # Check if we should auto-advance the queue when an item finishes
         if data['is_at_end'] and self.queue_window.is_playing_from_queue:
@@ -4174,110 +3993,7 @@ class FloatingPlayerWindow(QWidget):
 
         menu.exec(event.globalPos())
 
-    def _on_bookmark_clicked(self):
-        bdir = os.path.expanduser('~/.local/share/speak-aloud')
-        os.makedirs(bdir, exist_ok=True)
-        bpath = os.path.join(bdir, 'bookmarks.md')
 
-        idx = self.controller.active_segment_index
-        text = ''
-        if 0 <= idx < len(self.controller.chunks_meta):
-            text = str(self.controller.chunks_meta[idx].get('text', '')).strip()
-        if not text and hasattr(self, 'full_text') and self.full_text:
-            text = self.full_text.strip()
-        if not text:
-            text = self.title_lbl.text().strip() or 'Audio passage'
-
-        cur_t = format_time(self.controller.current_time)
-        tot_t = format_time(self.controller.total_duration)
-        now_str = time.strftime('%Y-%m-%d %H:%M:%S')
-
-        entry = (
-            f"### {now_str} — [{cur_t} / {tot_t}] (Speed {self.controller.speed:g}x)\n"
-            f"> {text}\n\n"
-        )
-        saved_ok = False
-        try:
-            with open(bpath, 'a', encoding='utf-8') as f:
-                f.write(entry)
-            saved_ok = True
-        except Exception:
-            pass
-
-        # Optional: Sync note to configured Obsidian Vault
-        try:
-            store = TTSSettingsStore(getattr(self, 'config_dir', CONFIG_DIR))
-            obs_vault = store.get('obsidian_vault', '').strip()
-            obs_folder = store.get('obsidian_folder', 'Reading Notes').strip() or 'Reading Notes'
-            if obs_vault:
-                vault_dir = os.path.expanduser(obs_vault)
-                if os.path.isdir(vault_dir):
-                    target_dir = os.path.join(vault_dir, obs_folder)
-                    os.makedirs(target_dir, exist_ok=True)
-                    obs_file = os.path.join(target_dir, 'TTS Bookmarks.md')
-                    obs_entry = (
-                        f"\n## {now_str} — [{cur_t} / {tot_t}]\n"
-                        f"#tts/bookmark #spoken-quote\n\n"
-                        f"> [!quote] Spoken Passage\n"
-                        f"> {text}\n\n"
-                        f"- **Source**: {self.title_lbl.text().strip()}\n"
-                        f"- **Timestamp**: `{cur_t} / {tot_t}` (Speed: {self.controller.speed:g}x)\n"
-                    )
-                    with open(obs_file, 'a', encoding='utf-8') as of:
-                        of.write(obs_entry)
-                else:
-                    import urllib.parse
-                    content = f"#tts/bookmark\n\n> {text}\n\n- Time: {cur_t} / {tot_t}\n"
-                    params = urllib.parse.urlencode({
-                        'vault': obs_vault,
-                        'name': f"TTS Note - {time.strftime('%Y-%m-%d %H-%M')}",
-                        'content': content,
-                    })
-                    subprocess.Popen(['xdg-open', f"obsidian://new?{params}"], env=get_sanitized_env())
-        except Exception:
-            pass
-
-        if saved_ok:
-            self.btn_bookmark.setIcon(lucide_icon('check', '#34D399', 14))
-            self.btn_bookmark.setToolTip('★ Bookmarked!')
-            QTimer.singleShot(1600, lambda: (
-                self.btn_bookmark.setIcon(lucide_icon('bookmark', '#9CA3AF', 14)),
-                self.btn_bookmark.setToolTip('Bookmark current passage & timestamp (Hotkey: B)')
-            ))
-
-    def _on_anki_clicked(self):
-        from tts_anki import export_to_anki
-
-        idx = self.controller.active_segment_index
-        text = ''
-        if 0 <= idx < len(self.controller.chunks_meta):
-            text = str(self.controller.chunks_meta[idx].get('text', '')).strip()
-        if not text and hasattr(self, 'full_text') and self.full_text:
-            text = self.full_text.strip()
-        if not text:
-            text = self.title_lbl.text().strip() or 'Audio passage'
-
-        pad = f'{idx:03d}'
-        mp3_path = os.path.join(WORK_DIR, f'seg_{pad}.mp3')
-        if not os.path.isfile(mp3_path):
-            mp3_path = None
-
-        res = export_to_anki(front=text, audio_path=mp3_path)
-        if res.get('success'):
-            method_str = 'Anki' if res.get('method') == 'ankiconnect' else 'TSV'
-            self.btn_anki.setIcon(lucide_icon('check', '#34D399', 14))
-            self.btn_anki.setToolTip(f'✓ Exported to {method_str}!')
-            QTimer.singleShot(1600, lambda: (
-                self.btn_anki.setIcon(lucide_icon('layers', '#9CA3AF', 14)),
-                self.btn_anki.setToolTip('Export passage to Anki Flashcard (Hotkey: A)')
-            ))
-        else:
-            self.btn_anki.setIcon(lucide_icon('alert-circle', '#F87171', 14))
-            self.btn_anki.setToolTip(f"Export failed: {res.get('error', 'Unknown')}")
-            QTimer.singleShot(2000, lambda: (
-                self.btn_anki.setIcon(lucide_icon('layers', '#9CA3AF', 14)),
-                self.btn_anki.setToolTip('Export passage to Anki Flashcard (Hotkey: A)')
-            ))
 
     def _on_slider_hover_preview(self, ratio: float, global_pos: QPoint):
         from PyQt6.QtWidgets import QToolTip
@@ -4315,76 +4031,7 @@ class FloatingPlayerWindow(QWidget):
 
         QToolTip.showText(global_pos, tip, self.slider)
 
-    def _cycle_sleep_timer(self):
-        cycle = [0, 15 * 60, 30 * 60, 45 * 60, 60 * 60, -1]
-        cur = self.sleep_timer_seconds if getattr(self, 'sleep_timer_mode', 0) != -1 else -1
-        try:
-            curr_idx = cycle.index(cur)
-            next_val = cycle[(curr_idx + 1) % len(cycle)]
-        except ValueError:
-            next_val = 15 * 60
-        self._set_sleep_timer(next_val)
 
-    def _set_sleep_timer(self, seconds: int):
-        self.sleep_timer_mode = -1 if seconds == -1 else (1 if seconds > 0 else 0)
-        self.sleep_timer_seconds = max(0, seconds)
-        self._update_sleep_btn_ui()
-
-    def _show_sleep_context_menu(self, pos):
-        menu = QMenu(self)
-        menu.setStyleSheet("""
-            QMenu {
-                background-color: #1E212B;
-                color: #F3F4F6;
-                border: 1px solid rgba(255, 255, 255, 0.12);
-                border-radius: 8px;
-                padding: 4px;
-            }
-            QMenu::item {
-                padding: 5px 16px;
-                border-radius: 4px;
-            }
-            QMenu::item:selected {
-                background-color: #6366F1;
-                color: #FFFFFF;
-            }
-        """)
-        m_off = menu.addAction("Timer Off")
-        m_15 = menu.addAction("15 Minutes")
-        m_30 = menu.addAction("30 Minutes")
-        m_45 = menu.addAction("45 Minutes")
-        m_60 = menu.addAction("60 Minutes")
-        m_end = menu.addAction("Stop at End of Passage")
-        action = menu.exec(self.btn_sleep.mapToGlobal(pos))
-        if action == m_off:
-            self._set_sleep_timer(0)
-        elif action == m_15:
-            self._set_sleep_timer(15 * 60)
-        elif action == m_30:
-            self._set_sleep_timer(30 * 60)
-        elif action == m_45:
-            self._set_sleep_timer(45 * 60)
-        elif action == m_60:
-            self._set_sleep_timer(60 * 60)
-        elif action == m_end:
-            self._set_sleep_timer(-1)
-
-    def _update_sleep_btn_ui(self):
-        color = '#6366F1' if (self.sleep_timer_seconds > 0 or self.sleep_timer_mode == -1) else (
-            '#475569' if getattr(self, '_current_theme', '') == 'light' else '#9CA3AF'
-        )
-        self.btn_sleep.setChecked(self.sleep_timer_seconds > 0 or self.sleep_timer_mode == -1)
-        if self.sleep_timer_mode == -1:
-            self.btn_sleep.setToolTip('Sleep Timer: Stop at end of current passage (Active)')
-            self.btn_sleep.setIcon(lucide_icon('moon', '#6366F1', 14))
-        elif self.sleep_timer_seconds > 0:
-            m = self.sleep_timer_seconds // 60
-            s = self.sleep_timer_seconds % 60
-            self.btn_sleep.setToolTip(f'Sleep Timer Active: {m:02d}:{s:02d} remaining (Hotkey: Z)')
-            self.btn_sleep.setIcon(lucide_icon('moon', '#6366F1', 14))
-        else:
-            self.btn_sleep.setToolTip('Sleep / Study Timer (Off | 15m | 30m | 45m | End) (Hotkey: Z)')
-            self.btn_sleep.setIcon(lucide_icon('moon', color, 14))
 
     def _on_ocr_clicked(self):
         subprocess.Popen(
@@ -4422,9 +4069,6 @@ class FloatingPlayerWindow(QWidget):
         hk_c = hk.get('subtitles', 'C').upper()
         hk_m = hk.get('more', 'M').upper()
         hk_q = hk.get('queue', 'Q').upper()
-        hk_b = hk.get('bookmark', 'B').upper()
-        hk_a = hk.get('anki', 'A').upper()
-        hk_z = hk.get('sleep', 'Z').upper()
         hk_o = hk.get('ocr', 'O').upper()
         hk_s = hk.get('stop', 'S').upper()
 
@@ -4484,21 +4128,6 @@ class FloatingPlayerWindow(QWidget):
         if key == Qt.Key.Key_Q or (key_txt and key_txt == hk_q):
             if hasattr(self, 'btn_queue') and not self.btn_queue.isHidden():
                 self._toggle_queue_window()
-                event.accept()
-                return
-        if key == Qt.Key.Key_B or (key_txt and key_txt == hk_b):
-            if hasattr(self, 'btn_bookmark') and not self.btn_bookmark.isHidden():
-                self._on_bookmark_clicked()
-                event.accept()
-                return
-        if key == Qt.Key.Key_A or (key_txt and key_txt == hk_a):
-            if hasattr(self, 'btn_anki') and not self.btn_anki.isHidden():
-                self._on_anki_clicked()
-                event.accept()
-                return
-        if key == Qt.Key.Key_Z or (key_txt and key_txt == hk_z):
-            if hasattr(self, 'btn_sleep') and not self.btn_sleep.isHidden():
-                self._cycle_sleep_timer()
                 event.accept()
                 return
         if key == Qt.Key.Key_O or (key_txt and key_txt == hk_o):

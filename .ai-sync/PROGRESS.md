@@ -57,7 +57,16 @@
 - [x] 10. Calibre eBook Library direct extractor (`tts_reader.py`, `speak.sh --calibre`)
 - [x] 11. Headless GitHub Actions CI test workflow (`.github/workflows/ci.yml`)
 
-## Phase 9: Dedicated Popup Buttons Management Tab
+## Phase 12: Streamlined Tools Drawer, Audio Device in Settings & Subtitles Polish
+- [x] Completely eliminate haptic feedback sound (no sound ticks on button presses or jumps, `play_haptic_click()` no-op)
+- [x] Completely remove Anki flashcard exporter (`tts_anki.py` deleted, `btn_anki`, `_on_anki_clicked()`, hotkey `A`, and settings controls removed)
+- [x] Streamline 3-dots More Tools drawer: remove confusing `+` quick enqueue (`btn_enqueue`), remove bookmark (`btn_bookmark`), and remove sleep timer (`btn_sleep`)
+- [x] Move audio output device selection out of floating popup into Settings Studio (`tts-settings.py` sink detection for PipeWire/PulseAudio with dropdown & refresh button)
+- [x] Closed Captions Subtitles (`CC`): auto-dismiss immediately when audio completes or stops
+- [x] Fix karaoke word boundary flickering during inter-word pauses (preceding word remains highlighted, no white flash)
+- [x] Expand subtitle display width to user-adjustable screen width percentage (slider 40%–95%, default 80%, always centered)
+- [x] Snug text-wrapping background for subtitles (card size policy `Maximum`/`Preferred` with `AlignCenter`)
+- [x] Pass all 74 unit & integration tests (`pytest tests/test_tts_suite.py`)
 - [x] 1. Add schema-validated HUD button visibility keys to `TTSSettingsStore.DEFAULTS` & `validate` (`tts_text_processor.py`)
 - [x] 2. Build dedicated "Popup Buttons" tab in `TTSSettingsWindow` with categorized Primary Controls & Drawer Tools (`tts-settings.py`)
 - [x] 3. Add one-click presets: Minimal, Reader / Study, Productivity, and Enable All (`tts-settings.py`)

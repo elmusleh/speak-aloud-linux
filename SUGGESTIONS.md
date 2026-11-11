@@ -574,18 +574,16 @@ This document tracks all **Post-Implementation Suggestions** generated across de
   - *Implemented in*: `tts_ocr.py`
   - *Details*: Added `slurp` + `grim` fallback for OCR on Wayland sessions.
 
-#### Phase 7 (Commit c6af0f6)
-- [x] **Adaptive Pitch & Speed Prosody for Parentheticals** — Priority 84% [Professionalism]
-  - *Implemented in*: `tts_text_processor.py`
-- [x] **Systemd Watchdog & Health Check Ping** — Priority 79% [Best practices]
-  - *Implemented in*: `tts-daemon.py`
-- [x] **Timeline Micro-Tooltip Preview (Sentence Scrubbing)** — Priority 73% [Professionalism]
-  - *Implemented in*: `tts_hud.py`
-- [x] **Speech-Driven Text Auto-Scrolling in Active Window** — Priority 68% [Best practices]
-  - *Implemented in*: `tts-daemon.py`, `tts_text_processor.py`
-- [x] **Whisper AI Pronunciation Verification Loop** — Priority 81% [Professionalism]
-  - *Implemented in*: `tts_whisper.py`, `tts-settings.py`
-- [x] **Bubblewrap Web Reader Isolation Sandbox** — Priority 88% [Security]
-  - *Implemented in*: `tts_reader.py`
-- [x] **Anki Spaced Repetition Exporter with Audio Clips** — Priority 72% [Professionalism]
-  - *Implemented in*: `tts_hud.py`, `tts_anki.py`
+#### Phase 9 (Current Phase)
+- [x] **Streamlined More Tools Drawer & Full Mode Polish** — Priority 85% [UX Polish]
+  - *Implemented in*: `tts_hud.py`, `tts-settings.py`
+  - *Details*: Eliminated confusing `+` quick enqueue button, removed obsolete bookmark and sleep timer buttons, keeping only primary tools (Transcript, Subtitles, Queue, OCR, Save, Settings).
+- [x] **Audio Output Device Selection in Settings Studio** — Priority 82% [Architecture]
+  - *Implemented in*: `tts-settings.py`
+  - *Details*: Native PipeWire `wpctl` and PulseAudio `pactl` output sink detection, dropdown selector with Refresh button, and default sink switching in Settings Studio.
+- [x] **Closed Captions Overlay Auto-Dismiss & Flicker-Free Word Karaoke** — Priority 88% [UX Polish]
+  - *Implemented in*: `tts_hud.py`, `tts-settings.py`
+  - *Details*: Subtitle auto-dismiss on playback completion, inter-word gap pause fix preventing white flashing, user-adjustable width percentage (40%–95%, centered), and snug text-wrapping background.
+- [x] **Complete Elimination of Haptic Audio Sound & Deprecation of Anki Exporter** — Priority 90% [Professionalism]
+  - *Implemented in*: `tts_hud.py`, `tts-settings.py`, deleted `tts_anki.py`
+  - *Details*: Stripped all audio click/tick playback, removed `tts_anki.py` and all related action buttons/hotkeys.

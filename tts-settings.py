@@ -11,9 +11,11 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
+from typing import Any, Dict, List, Optional
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QCursor
@@ -27,6 +29,7 @@ from PyQt6.QtWidgets import (
     QFormLayout,
     QFrame,
     QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -42,6 +45,74 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+def get_audio_output_devices() -> List[Dict[str, Any]]:
+    """Detect active PipeWire / PulseAudio output sinks."""
+    devices: List[Dict[str, Any]] = []
+    if shutil.which('wpctl'):
+        try:
+            proc = subprocess.run(['wpctl', 'status'], capture_output=True, text=True, timeout=2, check=False)
+            if proc.returncode == 0:
+                has_sinks_header = 'Sinks:' in proc.stdout
+                in_sinks = not has_sinks_header
+                for line in proc.stdout.splitlines():
+                    if 'Sinks:' in line:
+                        in_sinks = True
+                        continue
+                    elif has_sinks_header and in_sinks and (line.startswith(' ├─') or line.startswith(' └─') or line.startswith(' │')):
+                        if 'Sources:' in line or 'Filters:' in line or 'Streams:' in line:
+                            break
+                        m = re.search(r'([*]?)\s*(\d+)\.\s+(.*?)(?:\[.*\])?\s*$', line)
+                        if m:
+                            is_def = bool(m.group(1) == '*')
+                            dev_id = m.group(2)
+                            dev_name = m.group(3).strip()
+                            devices.append({'backend': 'wpctl', 'id': dev_id, 'name': dev_name, 'is_default': is_def})
+                    elif not has_sinks_header:
+                        m = re.search(r'([*]?)\s*(\d+)\.\s+(.*?)(?:\[.*\])?\s*$', line)
+                        if m:
+                            is_def = bool(m.group(1) == '*')
+                            dev_id = m.group(2)
+                            dev_name = m.group(3).strip()
+                            devices.append({'backend': 'wpctl', 'id': dev_id, 'name': dev_name, 'is_default': is_def})
+                    elif in_sinks and not line.strip():
+                        break
+        except Exception:
+            pass
+
+    if not devices and shutil.which('pactl'):
+        try:
+            proc = subprocess.run(['pactl', 'list', 'short', 'sinks'], capture_output=True, text=True, timeout=2, check=False)
+            if proc.returncode == 0:
+                def_proc = subprocess.run(['pactl', 'get-default-sink'], capture_output=True, text=True, timeout=1, check=False)
+                def_sink = def_proc.stdout.strip()
+                for line in proc.stdout.splitlines():
+                    parts = line.split('	')
+                    if len(parts) >= 2:
+                        s_name = parts[1]
+                        devices.append({
+                            'backend': 'pactl',
+                            'id': s_name,
+                            'name': s_name.replace('alsa_output.', '').replace('.stereo', '').replace('_', ' '),
+                            'is_default': (s_name == def_sink)
+                        })
+        except Exception:
+            pass
+    return devices
+
+
+def set_default_audio_device(backend: str, dev_id: str) -> bool:
+    try:
+        if backend == 'wpctl':
+            res = subprocess.run(['wpctl', 'set-default', dev_id], check=False)
+            return res.returncode == 0
+        elif backend == 'pactl':
+            res = subprocess.run(['pactl', 'set-default-sink', dev_id], check=False)
+            return res.returncode == 0
+    except Exception:
+        pass
+    return False
+
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
@@ -363,7 +434,68 @@ class TTSSettingsWindow(QDialog):
         self.sl_pitch.valueChanged.connect(lambda v: self.lbl_pitch.setText(f'{v:+d}Hz'))
         form.addRow('Speech Pitch Offset:', self._wrap_slider(self.sl_pitch, self.lbl_pitch))
 
+        # Audio Output Device Management
+        audio_group = QGroupBox("Audio Output Device")
+        audio_group.setStyleSheet("QGroupBox { font-weight: 600; color: #A5B4FC; margin-top: 10px; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding-top: 15px; }")
+        ag_layout = QVBoxLayout(audio_group)
+        ag_layout.setSpacing(6)
+        ag_layout.setContentsMargins(10, 8, 10, 8)
+
+        lbl_a_desc = QLabel("Select system playback sink for speech audio (Speakers, Headphones, HDMI, or USB DAC):")
+        lbl_a_desc.setStyleSheet("color: #94A3B8; font-size: 11px;")
+        ag_layout.addWidget(lbl_a_desc)
+
+        a_row = QHBoxLayout()
+        self.cb_audio_device = QComboBox()
+        self.cb_audio_device.setToolTip("Active system audio playback sink across PipeWire / PulseAudio")
+        a_row.addWidget(self.cb_audio_device, 1)
+
+        btn_refresh_devs = QPushButton("🔄 Refresh")
+        btn_refresh_devs.setObjectName("secondaryBtn")
+        btn_refresh_devs.setToolTip("Refresh detected audio output devices")
+        btn_refresh_devs.clicked.connect(self._refresh_audio_devices)
+        a_row.addWidget(btn_refresh_devs)
+        ag_layout.addLayout(a_row)
+
+        self.lbl_audio_device_status = QLabel("")
+        self.lbl_audio_device_status.setStyleSheet("color: #10B981; font-size: 11px;")
+        ag_layout.addWidget(self.lbl_audio_device_status)
+
+        self.cb_audio_device.currentIndexChanged.connect(self._on_audio_device_selected)
+
+        form.addRow(audio_group)
+
         return w
+
+    def _refresh_audio_devices(self):
+        devices = get_audio_output_devices()
+        self.cb_audio_device.blockSignals(True)
+        self.cb_audio_device.clear()
+        if not devices:
+            self.cb_audio_device.addItem("System Default Output", {"backend": "default", "id": "default"})
+            self.lbl_audio_device_status.setText("Using system default output sink.")
+        else:
+            def_idx = 0
+            for idx, dev in enumerate(devices):
+                prefix = "🔊 " if "speaker" in dev["name"].lower() else ("🎧 " if "head" in dev["name"].lower() else "🖥️ ")
+                label = f"{prefix}{dev['name']}{' (Default)' if dev['is_default'] else ''}"
+                self.cb_audio_device.addItem(label, dev)
+                if dev["is_default"]:
+                    def_idx = idx
+            self.cb_audio_device.setCurrentIndex(def_idx)
+            self.lbl_audio_device_status.setText(f"Active: {devices[def_idx]['name']}")
+        self.cb_audio_device.blockSignals(False)
+
+    def _on_audio_device_selected(self, index: int):
+        dev = self.cb_audio_device.currentData()
+        if dev and isinstance(dev, dict):
+            backend = dev.get("backend")
+            dev_id = dev.get("id")
+            if backend in ("wpctl", "pactl") and dev_id:
+                ok = set_default_audio_device(backend, dev_id)
+                if ok:
+                    self.lbl_audio_device_status.setText(f"Switched default audio sink to: {dev['name']}")
+                    self._set_status(f"✓ Audio output set to {dev['name']}")
 
     def _apply_button_preset(self, preset: str = "all"):
         """Enable all available player buttons and drawer actions (Complete Mode)."""
@@ -378,15 +510,10 @@ class TTSSettingsWindow(QDialog):
         self.chk_btn_more.setChecked(True)
         self.chk_btn_transcript.setChecked(True)
         self.chk_btn_cc.setChecked(True)
-        self.chk_btn_enqueue.setChecked(True)
         self.chk_btn_queue.setChecked(True)
         self.chk_btn_ocr.setChecked(True)
         self.chk_btn_save.setChecked(True)
-        self.chk_btn_bookmark.setChecked(True)
-        self.chk_btn_anki.setChecked(True)
-        self.chk_btn_sleep.setChecked(True)
         self.chk_btn_settings.setChecked(True)
-        self.chk_btn_audio_device.setChecked(True)
         self.chk_expand_drawer.setChecked(False)
         self._set_status("Applied 'Enable All' preset (all action buttons enabled all the time).")
 
@@ -493,32 +620,17 @@ class TTSSettingsWindow(QDialog):
         self.chk_btn_cc = QCheckBox("💬 Closed Captions Subtitles [C] (on-screen movie subtitle overlay)")
         grid2.addWidget(self.chk_btn_cc, 0, 1)
 
-        self.chk_btn_enqueue = QCheckBox("➕ Add Selection to Queue [Space/Hotkey] (adds highlighted text)")
-        grid2.addWidget(self.chk_btn_enqueue, 1, 0)
-
         self.chk_btn_queue = QCheckBox("📋 Playback Queue Window [Q] (reorder, loop & track items)")
-        grid2.addWidget(self.chk_btn_queue, 1, 1)
+        grid2.addWidget(self.chk_btn_queue, 1, 0)
 
         self.chk_btn_ocr = QCheckBox("📷 OCR Screen Region [O] (drag selection over screen to read)")
-        grid2.addWidget(self.chk_btn_ocr, 2, 0)
+        grid2.addWidget(self.chk_btn_ocr, 1, 1)
 
         self.chk_btn_save = QCheckBox("💾 Save Audio as MP3 (export current speech to file)")
-        grid2.addWidget(self.chk_btn_save, 2, 1)
-
-        self.chk_btn_bookmark = QCheckBox("🔖 Bookmark Quote & Note [B] (saves quote with timestamp)")
-        grid2.addWidget(self.chk_btn_bookmark, 3, 0)
-
-        self.chk_btn_anki = QCheckBox("🗂️ Export to Anki Flashcard [A] (creates vocabulary note)")
-        grid2.addWidget(self.chk_btn_anki, 3, 1)
-
-        self.chk_btn_sleep = QCheckBox("🌙 Sleep / Pomodoro Timer [Z] (15m, 30m, 45m, 60m, end)")
-        grid2.addWidget(self.chk_btn_sleep, 4, 0)
-
-        self.chk_btn_audio_device = QCheckBox("🎧 Audio Output Device [Switch speakers / headphones]")
-        grid2.addWidget(self.chk_btn_audio_device, 4, 1)
+        grid2.addWidget(self.chk_btn_save, 2, 0)
 
         self.chk_btn_settings = QCheckBox("⚙️ Settings Studio Shortcut (opens this settings window)")
-        grid2.addWidget(self.chk_btn_settings, 5, 0)
+        grid2.addWidget(self.chk_btn_settings, 2, 1)
 
         layout.addLayout(grid2)
 
@@ -564,9 +676,6 @@ class TTSSettingsWindow(QDialog):
         self.rb_show_text.toggled.connect(lambda checked: self.cb_view_mode.setCurrentIndex(0 if checked else 1))
         self.rb_hide_text.toggled.connect(lambda checked: self.cb_view_mode.setCurrentIndex(1 if checked else 0))
 
-        self.chk_haptic_feedback = QCheckBox("🔊 Haptic / Audio Click Feedback (subtle 5ms tactile audio tick on button presses)")
-        self.chk_haptic_feedback.setToolTip("Play subtle 5ms micro-click tick via PipeWire/PulseAudio when pressing buttons or jumping")
-        layout.addWidget(self.chk_haptic_feedback)
 
         # Section 2.3: Closed Captions & Subtitles Overlay (CC)
         sec_cc = QLabel("Closed Captions & Subtitles Overlay (CC)")
@@ -606,6 +715,18 @@ class TTSSettingsWindow(QDialog):
         self.ed_subtitles_bg_color = QLineEdit("#0A0C10")
         self.ed_subtitles_bg_color.setPlaceholderText("#0A0C10")
         cc_grid.addWidget(self.ed_subtitles_bg_color, 3, 1)
+
+        cc_grid.addWidget(QLabel("Display Width (% of Screen):"), 4, 0)
+        width_row = QHBoxLayout()
+        self.sl_subtitles_width = QSlider(Qt.Orientation.Horizontal)
+        self.sl_subtitles_width.setRange(40, 95)
+        self.sl_subtitles_width.setValue(80)
+        self.lbl_subtitles_width = QLabel("80%")
+        self.lbl_subtitles_width.setMinimumWidth(40)
+        self.sl_subtitles_width.valueChanged.connect(lambda v: self.lbl_subtitles_width.setText(f"{v}%"))
+        width_row.addWidget(self.sl_subtitles_width, 1)
+        width_row.addWidget(self.lbl_subtitles_width)
+        cc_grid.addLayout(width_row, 4, 1)
 
         layout.addLayout(cc_grid)
 
@@ -749,11 +870,9 @@ class TTSSettingsWindow(QDialog):
         self.hk_inputs = {}
         hotkey_defs = [
             ('transcript', 'Live Transcript', 'T'),
-            ('bookmark', 'Bookmark Note', 'B'),
-            ('anki', 'Anki Export', 'A'),
+            ('subtitles', 'Closed Captions / CC', 'C'),
             ('queue', 'Queue Window', 'Q'),
             ('ocr', 'OCR Region', 'O'),
-            ('sleep', 'Sleep Timer', 'Z'),
             ('more', 'More Tools Toggle', 'M'),
             ('stop', 'Stop Playback', 'S'),
         ]
@@ -893,39 +1012,6 @@ class TTSSettingsWindow(QDialog):
         lex_test_box.addWidget(btn_add_to_lexicon)
         lex_test_box.addWidget(btn_import_lex)
         layout.addLayout(lex_test_box)
-
-        # Obsidian Vault Integration for Bookmarks
-        sec_obs = QLabel('Obsidian Knowledge Base Integration (Bookmark Export)')
-        sec_obs.setProperty('class', 'sectionHeader')
-        layout.addWidget(sec_obs)
-        obs_row = QHBoxLayout()
-        obs_lbl = QLabel('Obsidian Vault Path / Name:')
-        obs_lbl.setStyleSheet('font-size: 11px;')
-        obs_row.addWidget(obs_lbl)
-        self.ed_obs_vault = QLineEdit()
-        self.ed_obs_vault.setPlaceholderText('e.g. ~/Documents/Notes or Vault Name (leave blank to use bookmarks.md only)')
-        obs_row.addWidget(self.ed_obs_vault, 1)
-        layout.addLayout(obs_row)
-
-        # Anki Spaced Repetition Integration
-        sec_anki = QLabel('Anki Spaced Repetition Integration (Flashcards)')
-        sec_anki.setProperty('class', 'sectionHeader')
-        layout.addWidget(sec_anki)
-        anki_row = QHBoxLayout()
-        anki_deck_lbl = QLabel('Anki Deck:')
-        anki_deck_lbl.setStyleSheet('font-size: 11px;')
-        anki_row.addWidget(anki_deck_lbl)
-        self.ed_anki_deck = QLineEdit()
-        self.ed_anki_deck.setPlaceholderText('Default')
-        anki_row.addWidget(self.ed_anki_deck)
-
-        anki_model_lbl = QLabel('Card Model:')
-        anki_model_lbl.setStyleSheet('font-size: 11px;')
-        anki_row.addWidget(anki_model_lbl)
-        self.ed_anki_model = QLineEdit()
-        self.ed_anki_model.setPlaceholderText('Basic')
-        anki_row.addWidget(self.ed_anki_model)
-        layout.addLayout(anki_row)
 
         sec3 = QLabel('Cadence & Punctuation Pauses')
         sec3.setProperty('class', 'sectionHeader')
@@ -1143,9 +1229,12 @@ class TTSSettingsWindow(QDialog):
         if theme_val not in ('auto', 'dark', 'light'):
             theme_val = 'auto'
         self._set_combo_by_data(self.cb_theme, theme_val)
-        self.ed_obs_vault.setText(read_cfg('obsidian_vault', ''))
-        self.ed_anki_deck.setText(read_cfg('anki_deck', 'Default'))
-        self.ed_anki_model.setText(read_cfg('anki_model', 'Basic'))
+        if hasattr(self, 'ed_obs_vault'):
+            self.ed_obs_vault.setText(read_cfg('obsidian_vault', ''))
+        if hasattr(self, 'ed_anki_deck'):
+            self.ed_anki_deck.setText(read_cfg('anki_deck', 'Default'))
+        if hasattr(self, 'ed_anki_model'):
+            self.ed_anki_model.setText(read_cfg('anki_model', 'Basic'))
         self.chk_adaptive_prosody.setChecked(read_bool_cfg('adaptive_prosody', True))
         self.chk_auto_scroll.setChecked(read_bool_cfg('auto_scroll_window', False))
         self.sp_first_chunk.setValue(max(60, min(400, read_int_cfg('first_chunk_max', 140, strip_chars=''))))
@@ -1164,15 +1253,10 @@ class TTSSettingsWindow(QDialog):
         self.chk_btn_more.setChecked(read_bool_cfg('hud_btn_more', True))
         self.chk_btn_transcript.setChecked(read_bool_cfg('hud_btn_transcript', True))
         self.chk_btn_cc.setChecked(read_bool_cfg('hud_btn_cc', True))
-        self.chk_btn_enqueue.setChecked(read_bool_cfg('hud_btn_enqueue', True))
         self.chk_btn_queue.setChecked(read_bool_cfg('hud_btn_queue', True))
         self.chk_btn_ocr.setChecked(read_bool_cfg('hud_btn_ocr', True))
         self.chk_btn_save.setChecked(read_bool_cfg('hud_btn_save', True))
-        self.chk_btn_bookmark.setChecked(read_bool_cfg('hud_btn_bookmark', True))
-        self.chk_btn_anki.setChecked(read_bool_cfg('hud_btn_anki', True))
-        self.chk_btn_sleep.setChecked(read_bool_cfg('hud_btn_sleep', True))
         self.chk_btn_settings.setChecked(read_bool_cfg('hud_btn_settings', True))
-        self.chk_btn_audio_device.setChecked(read_bool_cfg('hud_btn_audio_device', True))
         self.chk_expand_drawer.setChecked(read_bool_cfg('hud_expand_tools_drawer', False))
 
         # Action Button Text & Appearance: Display Name next to icon vs Hide text
@@ -1183,7 +1267,6 @@ class TTSSettingsWindow(QDialog):
         else:
             self.rb_hide_text.setChecked(True)
             self.cb_view_mode.setCurrentIndex(1)
-        self.chk_haptic_feedback.setChecked(read_bool_cfg('hud_haptic_feedback', True))
 
         # Closed Captions & Subtitles Overlay
         self.chk_subtitles_enabled.setChecked(read_bool_cfg('subtitles_enabled', False))
@@ -1202,6 +1285,14 @@ class TTSSettingsWindow(QDialog):
         self.ed_subtitles_bg_color.setText(read_cfg('subtitles_bg_color', '#0A0C10'))
         self.chk_subtitles_karaoke.setChecked(read_bool_cfg('subtitles_karaoke', True))
         self.chk_subtitles_click_through.setChecked(read_bool_cfg('subtitles_click_through', True))
+        try:
+            self.sl_subtitles_width.setValue(max(40, min(95, read_int_cfg('subtitles_width_percent', 80, strip_chars=''))))
+        except Exception:
+            self.sl_subtitles_width.setValue(80)
+        self.lbl_subtitles_width.setText(f"{self.sl_subtitles_width.value()}%")
+
+        # Refresh Audio Output Devices list
+        self._refresh_audio_devices()
 
         # Popup Opacity & Transparency
         try:
@@ -1230,21 +1321,16 @@ class TTSSettingsWindow(QDialog):
 
         # Drawer Display Order
         drawer_labels = {
-            'enqueue': '+ Queue Current',
             'transcript': 'Live Transcript',
             'cc': '💬 Subtitles / CC',
             'queue': 'Queue Manager',
             'ocr': 'OCR Region',
             'save': 'Save Passage',
-            'bookmark': 'Bookmark Note',
-            'anki': 'Anki Flashcard',
-            'sleep': 'Sleep Timer',
-            'audio_device': 'Audio Device',
             'settings': 'Settings Studio',
         }
         order_str = read_cfg('hud_drawer_order', '').strip()
         custom_keys = [k.strip() for k in order_str.split(',') if k.strip() in drawer_labels] if order_str else []
-        default_keys = ['enqueue', 'transcript', 'cc', 'queue', 'ocr', 'save', 'bookmark', 'anki', 'sleep', 'audio_device', 'settings']
+        default_keys = ['transcript', 'cc', 'queue', 'ocr', 'save', 'settings']
         final_keys = custom_keys + [k for k in default_keys if k not in custom_keys]
 
         self.list_drawer_order.clear()
@@ -1297,9 +1383,9 @@ class TTSSettingsWindow(QDialog):
         encrypt_c = 'yes' if self.chk_encrypt_cache.isChecked() else 'no'
         ui_theme = self.cb_theme.currentData() or 'auto'
         pitch_val = f'{self.sl_pitch.value():+d}Hz'
-        obs_vault = self.ed_obs_vault.text().strip()
-        anki_deck = self.ed_anki_deck.text().strip() or 'Default'
-        anki_model = self.ed_anki_model.text().strip() or 'Basic'
+        obs_vault = self.ed_obs_vault.text().strip() if hasattr(self, 'ed_obs_vault') else ''
+        anki_deck = self.ed_anki_deck.text().strip() if hasattr(self, 'ed_anki_deck') else 'Default'
+        anki_model = self.ed_anki_model.text().strip() if hasattr(self, 'ed_anki_model') else 'Basic'
         adaptive_prosody = 'yes' if self.chk_adaptive_prosody.isChecked() else 'no'
         auto_scroll = 'yes' if self.chk_auto_scroll.isChecked() else 'no'
         first_chunk = str(self.sp_first_chunk.value())
@@ -1319,19 +1405,13 @@ class TTSSettingsWindow(QDialog):
         btn_more = 'yes' if self.chk_btn_more.isChecked() else 'no'
         btn_transcript = 'yes' if self.chk_btn_transcript.isChecked() else 'no'
         btn_cc = 'yes' if self.chk_btn_cc.isChecked() else 'no'
-        btn_enqueue = 'yes' if self.chk_btn_enqueue.isChecked() else 'no'
         btn_queue = 'yes' if self.chk_btn_queue.isChecked() else 'no'
         btn_ocr = 'yes' if self.chk_btn_ocr.isChecked() else 'no'
         btn_save = 'yes' if self.chk_btn_save.isChecked() else 'no'
-        btn_bookmark = 'yes' if self.chk_btn_bookmark.isChecked() else 'no'
-        btn_anki = 'yes' if self.chk_btn_anki.isChecked() else 'no'
-        btn_sleep = 'yes' if self.chk_btn_sleep.isChecked() else 'no'
         btn_settings = 'yes' if self.chk_btn_settings.isChecked() else 'no'
-        btn_audio_device = 'yes' if self.chk_btn_audio_device.isChecked() else 'no'
         expand_drawer = 'yes' if self.chk_expand_drawer.isChecked() else 'no'
 
         hud_view_mode = 'comfortable' if self.rb_show_text.isChecked() else 'compact'
-        hud_haptic = 'yes' if self.chk_haptic_feedback.isChecked() else 'no'
 
         sub_en = 'yes' if self.chk_subtitles_enabled.isChecked() else 'no'
         sub_pos = self.cb_subtitles_pos.currentData() or 'bottom_center'
@@ -1341,6 +1421,7 @@ class TTSSettingsWindow(QDialog):
         sub_op = f"{self.sl_subtitles_opacity.value() / 100.0:.2f}"
         sub_kar = 'yes' if self.chk_subtitles_karaoke.isChecked() else 'no'
         sub_ct = 'yes' if self.chk_subtitles_click_through.isChecked() else 'no'
+        sub_width = str(self.sl_subtitles_width.value())
         hud_opacity = f"{self.sl_opacity.value() / 100.0:.2f}"
         hud_idle_fading = 'yes' if self.chk_idle_fading.isChecked() else 'no'
         hud_idle_opacity = f"{self.sl_idle_opacity.value() / 100.0:.2f}"
@@ -1427,21 +1508,16 @@ class TTSSettingsWindow(QDialog):
             'hud_btn_more': btn_more,
             'hud_btn_transcript': btn_transcript,
             'hud_btn_cc': btn_cc,
-            'hud_btn_enqueue': btn_enqueue,
             'hud_btn_queue': btn_queue,
             'hud_btn_ocr': btn_ocr,
             'hud_btn_save': btn_save,
-            'hud_btn_bookmark': btn_bookmark,
-            'hud_btn_anki': btn_anki,
-            'hud_btn_sleep': btn_sleep,
             'hud_btn_settings': btn_settings,
-            'hud_btn_audio_device': btn_audio_device,
             'hud_expand_tools_drawer': expand_drawer,
             'hud_view_mode': hud_view_mode,
-            'hud_haptic_feedback': hud_haptic,
             'subtitles_enabled': sub_en,
             'subtitles_position': sub_pos,
             'subtitles_font_size': sub_fsize,
+            'subtitles_width_percent': sub_width,
             'subtitles_text_color': sub_color,
             'subtitles_bg_color': sub_bg,
             'subtitles_bg_opacity': sub_op,
@@ -1453,8 +1529,7 @@ class TTSSettingsWindow(QDialog):
             'hud_idle_timeout_sec': hud_idle_timeout,
             'jump_backward_sec': jump_back_sec,
             'jump_forward_sec': jump_fwd_sec,
-            'hud_drawer_order': drawer_order_str,
-            'custom_hotkeys': custom_hotkeys_str,
+            'hud_drawer_order': drawer_order_str,            'custom_hotkeys': custom_hotkeys_str,
         })
 
         # Also maintain legacy flat filenames for backward compatibility
