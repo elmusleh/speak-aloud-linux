@@ -118,6 +118,16 @@ def read_str_config(filename: str, default: str = '') -> str:
         return default
 
 
+def read_float_config(filename: str, default: float = 1.0) -> float:
+    """Read a float value from a config file in CONFIG_DIR."""
+    try:
+        with open(os.path.join(CONFIG_DIR, filename), 'r', encoding='utf-8') as f:
+            val = float(f.read().strip())
+        return val
+    except Exception:
+        return default
+
+
 _THEME_CACHE: Dict[str, Any] = {'time': 0.0, 'val': 'dark'}
 
 
@@ -934,6 +944,9 @@ class TTSSettingsStore:
         'rate_ar': '+0%',
         'rate_de': '+0%',
         'global_speed': '1.0',
+        'speed_en': '1.0',
+        'speed_ar': '1.0',
+        'speed_de': '1.0',
         'show_hud': 'yes',
         'replay_at_end': 'yes',
         'filter_markdown': 'yes',
@@ -1044,6 +1057,9 @@ class TTSSettingsStore:
             'rate_ar': _format_rate_str(src.get('rate_ar')),
             'rate_de': _format_rate_str(src.get('rate_de')),
             'global_speed': str(_parse_float_clamped(src.get('global_speed'), 0.5, 3.0, 1.0)),
+            'speed_en': str(_parse_float_clamped(src.get('speed_en'), 0.5, 3.0, 1.0)),
+            'speed_ar': str(_parse_float_clamped(src.get('speed_ar'), 0.5, 3.0, 1.0)),
+            'speed_de': str(_parse_float_clamped(src.get('speed_de'), 0.5, 3.0, 1.0)),
             'show_hud': _norm_yes_no(src.get('show_hud'), True),
             'replay_at_end': _norm_yes_no(src.get('replay_at_end'), True),
             'filter_markdown': _norm_yes_no(src.get('filter_markdown'), True),

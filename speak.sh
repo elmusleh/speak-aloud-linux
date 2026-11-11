@@ -419,12 +419,12 @@ EN_VOICE="${OVERRIDE_EN_VOICE:-$(read_cfg_first "en-US-ChristopherNeural" "$CONF
 AR_VOICE="${OVERRIDE_AR_VOICE:-$(read_cfg_first "ar-SA-HamedNeural" "$CONFIG_DIR/arabic_voice" "$CONFIG_DIR/voice_ar")}"
 DE_VOICE="${OVERRIDE_DE_VOICE:-$(read_cfg_first "de-DE-ConradNeural" "$CONFIG_DIR/german_voice" "$CONFIG_DIR/voice_de")}"
 
-RAW_EN_RATE="${OVERRIDE_EN_RATE:-$(read_cfg_first "+50%" "$CONFIG_DIR/rate" "$CONFIG_DIR/rate_en")}"
-RAW_AR_RATE="${OVERRIDE_AR_RATE:-$(read_cfg_first "+30%" "$CONFIG_DIR/arabic_rate" "$CONFIG_DIR/rate_ar")}"
-RAW_DE_RATE="${OVERRIDE_DE_RATE:-$(read_cfg_first "+30%" "$CONFIG_DIR/german_rate" "$CONFIG_DIR/rate_de")}"
-EN_RATE=$(normalize_rate "$RAW_EN_RATE" "+50%")
-AR_RATE=$(normalize_rate "$RAW_AR_RATE" "+30%")
-DE_RATE=$(normalize_rate "$RAW_DE_RATE" "+30%")
+RAW_EN_RATE="${OVERRIDE_EN_RATE:-$(read_cfg_first "+0%" "$CONFIG_DIR/rate" "$CONFIG_DIR/rate_en")}"
+RAW_AR_RATE="${OVERRIDE_AR_RATE:-$(read_cfg_first "+0%" "$CONFIG_DIR/arabic_rate" "$CONFIG_DIR/rate_ar")}"
+RAW_DE_RATE="${OVERRIDE_DE_RATE:-$(read_cfg_first "+0%" "$CONFIG_DIR/german_rate" "$CONFIG_DIR/rate_de")}"
+EN_RATE=$(normalize_rate "$RAW_EN_RATE" "+0%")
+AR_RATE=$(normalize_rate "$RAW_AR_RATE" "+0%")
+DE_RATE=$(normalize_rate "$RAW_DE_RATE" "+0%")
 TTS_PITCH="${OVERRIDE_PITCH:-$(read_cfg_first "+0Hz" "$CONFIG_DIR/pitch")}"
 if ! [[ "$TTS_PITCH" =~ ^[+-]?[0-9]+(Hz|%)?$ ]]; then
     TTS_PITCH="+0Hz"
@@ -839,7 +839,14 @@ if [ "$TTS_MODE" = "play" ]; then
     echo "PLAYING" > "$TTS_STATUS_FILE"
     rm -f "$MPV_SOCKET"
 
-    INITIAL_SPEED="${OVERRIDE_SPEED:-1.0}"
+    DETECTED_LANG=$(cat "$WORK_DIR/seg_000.lang" 2>/dev/null || echo "en")
+    case "${DETECTED_LANG,,}" in
+        ar|de|en) LANG_KEY="${DETECTED_LANG,,}" ;;
+        *)        LANG_KEY="en" ;;
+    esac
+    LANG_SPEED=$(read_cfg_first "" "$CONFIG_DIR/speed_${LANG_KEY}")
+    GLOBAL_SPEED=$(read_cfg_first "1.0" "$CONFIG_DIR/global_speed")
+    INITIAL_SPEED="${OVERRIDE_SPEED:-${LANG_SPEED:-${GLOBAL_SPEED:-1.0}}}"
     # Validate speed float (0.25 to 3.0)
     if ! awk -v s="$INITIAL_SPEED" 'BEGIN{exit !(s+0 >= 0.25 && s+0 <= 3.0)}' 2>/dev/null; then
         INITIAL_SPEED="1.0"

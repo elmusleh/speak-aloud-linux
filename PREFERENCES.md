@@ -17,5 +17,17 @@ This document records user preferences for `speak-aloud-linux`.
 
 ---
 
-## 3. Maintenance Rule
+## 3. Window Behavior & Stacking Preferences
+- **Always on Top**: Floating player HUD must strictly remain above all application windows across virtual workspaces (using Qt `WindowStaysOnTopHint` and EWMH `_NET_WM_STATE_ABOVE` / `_NET_WM_STATE_STICKY` via `wmctrl`).
+- **More Tools Drawer Stability**: Expanding or collapsing the More Tools drawer (`btn_more`, 3 dots) must never cause the popup to hide or disappear, and collapses neatly to resting position with safe height clamping.
+
+---
+
+## 4. Per-Language Playback Speed Memory
+- **Language-Specific Speed Memory**: Playback speed adjustments (via scroll wheel, click cycle, or menu) are automatically remembered per language (`speed_en`, `speed_ar`, `speed_de`).
+- **Automatic Application**: Future TTS invocations and dynamic language shifts automatically apply the saved speed for that specific language.
+
+---
+
+## 5. Maintenance Rule
 Update this document when new voice profiles or hotkey preferences are defined.

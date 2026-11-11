@@ -118,6 +118,13 @@
 - [x] 6. Created comprehensive UI/UX design architecture plan artifact (`popup_hud_ui_ux_plan.md`)
 - [x] 7. Verified all 67 automated tests passing (`pytest tests/test_tts_suite.py`) and restarted user daemon service
 
+## Phase 16: Always-on-Top Window Stacking, More Tools Stability & Per-Language Speed Memory
+- [x] 1. Enforce floating HUD always-on-top stacking above all application windows using Qt `WindowStaysOnTopHint`, `raise_()`, and EWMH `wmctrl -i -r <win_id> -b add,above,sticky` (`tts_hud.py`)
+- [x] 2. Fix `btn_more` drawer collapse auto-hiding with safe height clamping `max(50, target_h)` and state pinning (`is_pinned`) so background idle ticks never dismiss the popup (`tts_hud.py`)
+- [x] 3. Implement per-language playback speed memory (`speed_en`, `speed_ar`, `speed_de`) in `TTSSettingsStore`, `speak.sh`, and `tts_hud.py` with automatic switching during playback and future TTS
+- [x] 4. Expand test suite with `test_language_specific_playback_speed_persistence` and `test_popup_stays_on_top_and_more_drawer_non_hiding` (all 69 tests passing)
+- [x] 5. Update `CHANGELOG.md`, `PREFERENCES.md`, `SUGGESTIONS.md` ledger (7 new items #46–#52), and `.ai-sync` tracking files
+
 
 
 

@@ -1833,6 +1833,123 @@ def test_compact_hud_minimization_and_transport_controls(tmp_path, monkeypatch):
     player.hide()
 
 
+def test_language_specific_playback_speed_persistence(tmp_path, monkeypatch):
+    """Verify that playback speed is remembered per-language (ar, en, de) and auto-switches."""
+    from tts_hud import MPVTimelineController, FloatingPlayerWindow, QueueManagerWindow, read_float_config
+    import tts_hud
+    import json
+
+    work_dir = tmp_path / 'work'
+    work_dir.mkdir(parents=True, exist_ok=True)
+    cfg_dir = tmp_path / 'cfg'
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr('tts_hud.WORK_DIR', str(work_dir))
+    monkeypatch.setattr('tts_hud.CONFIG_DIR', str(cfg_dir))
+    monkeypatch.setattr('tts_text_processor.CONFIG_DIR', str(cfg_dir))
+    monkeypatch.setattr('tts_hud.MPV_SOCKET', str(tmp_path / 'nonexistent.sock'))
+
+    manifest = {
+        'session_id': 'sess_per_lang_speed',
+        'title': 'Language Speed Test',
+        'chunks': [
+            {'index': 0, 'lang': 'ar', 'rate': '+0%', 'rate_multiplier': 1.0, 'est_duration': 3.0, 'text': 'مرحبا بك'},
+            {'index': 1, 'lang': 'en', 'rate': '+0%', 'rate_multiplier': 1.0, 'text': 'Hello world'},
+        ],
+    }
+    (work_dir / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+    (work_dir / 'seg_000.status').write_text('completed\n', encoding='utf-8')
+    (work_dir / 'seg_001.status').write_text('completed\n', encoding='utf-8')
+
+    ctrl = MPVTimelineController()
+
+    # Set speed for Arabic
+    ctrl.active_lang = 'ar'
+    ctrl.set_speed(1.25, lang='ar')
+    assert ctrl.speed == 1.25
+    assert read_float_config('speed_ar', 0.0) == 1.25
+
+    # Set speed for English
+    ctrl.active_lang = 'en'
+    ctrl.set_speed(1.5, lang='en')
+    assert ctrl.speed == 1.5
+    assert read_float_config('speed_en', 0.0) == 1.5
+    # Arabic speed remains unaffected
+    assert read_float_config('speed_ar', 0.0) == 1.25
+
+    # Simulate segment 0 (Arabic)
+    ctrl.active_segment_index = 0
+    st_ar = ctrl.refresh('PLAYING')
+    assert ctrl.active_lang == 'ar'
+    assert ctrl.speed == 1.25
+    assert st_ar['speed'] == 1.25
+
+    # Simulate segment 1 (English)
+    ctrl.active_segment_index = 1
+    st_en = ctrl.refresh('PLAYING')
+    assert ctrl.active_lang == 'en'
+    assert ctrl.speed == 1.5
+    assert st_en['speed'] == 1.5
+
+
+def test_popup_stays_on_top_and_more_drawer_non_hiding(tmp_path, monkeypatch):
+    """Verify that FloatingPlayerWindow stays on top and clicking btn_more never causes it to disappear."""
+    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtCore import Qt
+    from tts_hud import MPVTimelineController, FloatingPlayerWindow, QueueManagerWindow
+    import tts_hud
+
+    _app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(tts_hud, 'CONFIG_DIR', str(tmp_path))
+    monkeypatch.setattr('tts_text_processor.CONFIG_DIR', str(tmp_path))
+
+    ctrl = MPVTimelineController()
+    qw = QueueManagerWindow()
+    player = FloatingPlayerWindow(ctrl, qw, config_dir=str(tmp_path))
+
+    # Stays on top flag and attributes
+    flags = player.windowFlags()
+    assert bool(flags & Qt.WindowType.WindowStaysOnTopHint) is True
+
+    # _ensure_stays_on_top must run cleanly without throwing
+    wmctrl_calls = []
+    def mock_popen(args, **kwargs):
+        wmctrl_calls.append(args)
+        return None
+    monkeypatch.setattr('subprocess.Popen', mock_popen)
+    player._ensure_stays_on_top()
+    # If wmctrl is present, it must be invoked with add,above,sticky
+    if any('wmctrl' in str(c) for c in wmctrl_calls):
+        assert any('-b' in c and 'add,above,sticky' in c for c in wmctrl_calls)
+
+    player.show()
+    assert player.isVisible() is True
+
+    # 1. Expand drawer via btn_more
+    player._toggle_tools_drawer()
+    assert player.tools_box.isVisible() is True
+    assert player.manually_opened is True
+    assert player.isVisible() is True
+
+    # 2. Idle daemon tick occurs while drawer is open: must NOT hide
+    player.update_from_state('IDLE')
+    assert player.isVisible() is True
+
+    # 3. Collapse drawer via btn_more: must shrink to fit and remain visible, never disappearing!
+    player._toggle_tools_drawer()
+    assert player.tools_box.isVisible() is False
+    assert player.isVisible() is True
+    player.update_from_state('IDLE')
+    assert player.isVisible() is True
+
+    # 4. Explicit close minimizes to tray
+    player._on_close_clicked()
+    assert player.isVisible() is False
+    assert player.manually_opened is False
+
+    player.hide()
+
+
+
 
 
 

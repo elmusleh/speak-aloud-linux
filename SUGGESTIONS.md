@@ -323,11 +323,71 @@ This document tracks all **Post-Implementation Suggestions** generated across de
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: Normalizing `rate_en` to `+0%` in user configuration already resolved the speed compounding issue.
 
+46. **Multi-Desktop Workspace Pinning Auto-Reassert (`_NET_WM_STATE_STICKY` Heartbeat)** — Priority 86% (High value) [Best practices]
+    - **What**: Periodically verify and reassert `_NET_WM_STATE_STICKY` during long-running sessions to ensure the floating player remains present when switching virtual workspaces.
+    - **Why**: Some Linux window managers (like Cinnamon Muffin or XFCE xfwm4) can occasionally drop sticky window state when workspaces are added, removed, or switched rapidly.
+    - **How**: In `tts-daemon.py` or `FloatingPlayerWindow`, check `xprop -id <winId> _NET_WM_STATE` every 10 seconds and re-run `wmctrl -i -r <winId> -b add,sticky` if the state is missing.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: `_ensure_stays_on_top()` is already invoked on every show, hover, and drawer toggle, providing solid stacking without constant background polling.
+
+47. **Per-Language Playback Pitch & Formant Offset Memory** — Priority 82% (High value) [Professionalism]
+    - **What**: Remember customized vocal pitch offsets per language (e.g. `pitch_ar = +2Hz`, `pitch_en = -1Hz`, `pitch_de = +0Hz`) alongside per-language speeds.
+    - **Why**: Arabic and German neural voices often have differing baseline vocal resonances; allowing per-language pitch matching creates a cohesive listening experience across multilingual documents.
+    - **How**: Add `pitch_en`, `pitch_ar`, `pitch_de` keys to `TTSSettingsStore` and read them in `speak.sh` identically to `speed_${LANG_KEY}`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Global pitch setting currently satisfies standard use cases; per-language pitch tuning can be added if users request deeper vocal customization.
+
+48. **EWMH Stacking Layer Self-Healing on Cinnamon Desktop Focus Change** — Priority 79% (High value) [Best practices]
+    - **What**: Listen to D-Bus `org.Cinnamon` active window change signals and proactively raise the floating player HUD if a full-screen or utility window gains focus.
+    - **Why**: Ensures that even when third-party apps attempt aggressive fullscreen grabs or modal popups, the floating player HUD remains prominently on top.
+    - **How**: Connect `org.Cinnamon.LookingGlass` or X11 `_NET_ACTIVE_WINDOW` PropertyNotify event in `tts-daemon.py` and call `player_window._ensure_stays_on_top()`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Current `_ensure_stays_on_top()` on state polling ticks already keeps the window elevated without extra X11 event listeners.
+
+49. **Zero-Delay Visual Drawer Collapse Snapping via Fixed Geometry Bounds** — Priority 75% (High value) [Professionalism]
+    - **What**: Enforce fixed layout geometry hints so that closing the tools drawer snaps cleanly to exactly 72px without any sub-pixel intermediate repaint flashes.
+    - **Why**: Prevents subtle 1-frame layout jitter when toggling the More Tools drawer on multi-monitor setups with fractional display scaling.
+    - **How**: In `_shrink_to_fit()`, explicitly set `self.setFixedHeight(72)` before calling `self.adjustSize()` and resetting fixed height.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: `max(50, target_h)` already clamps height reliably without constraining dynamic theme padding.
+
+50. **Granular Per-Language Speed Override Quick-Menu** — Priority 71% (Nice to have) [Professionalism]
+    - **What**: In the right-click speed menu, display sub-menus showing saved speeds for English, Arabic, and German with one-click individual reset buttons.
+    - **Why**: Allows users to inspect and adjust speeds for all languages simultaneously without having to switch active reading passages.
+    - **How**: In `_show_speed_menu()`, append a "Language Speeds" submenu listing `EN: {speed_en}x`, `AR: {speed_ar}x`, `DE: {speed_de}x`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Speed pill automatically displays and sets the speed for the active language; full manual overview is accessible in Settings Studio.
+
+51. **Local Configuration Integrity Checksum Validation for Per-Language Speeds** — Priority 66% (Nice to have) [Security]
+    - **What**: Verify that numerical speed config values (`speed_en`, `speed_ar`, `speed_de`) loaded from flat files cannot be spoofed with invalid shell commands or negative floats.
+    - **Why**: Protects against configuration tampering or corrupted text files causing unexpected mpv crashes.
+    - **How**: In `speak.sh`, validate `awk -v s="$LANG_SPEED" 'BEGIN{exit !(s+0 >= 0.25 && s+0 <= 3.0)}'` and sanitize values in `tts_text_processor.py`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Both `speak.sh` (line 851) and `TTSSettingsStore.validate()` already enforce `_parse_float_clamped(..., 0.5, 3.0, 1.0)`, preventing invalid injection.
+
+52. **Live Per-Language Speed Indicator Badge on Speed Pill** — Priority 63% (Nice to have) [Professionalism]
+    - **What**: Display a tiny 2-letter language badge (e.g. `EN 1.5x` or `AR 1.25x`) on the Speed Pill when playback is active.
+    - **Why**: Gives users immediate visual confirmation of which language profile speed is currently active and being controlled.
+    - **How**: In `update_state`, update `self.btn_speed.setText(f"{eff_spd:g}x")` to include `f"{curr_lang.upper()} {eff_spd:g}x"` if text width allows.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Tooltip currently provides detailed language breakdown (`[AR rate +0% × player 1.25x]`); keeping the pill compact preserves the streamlined 315px width.
+
 ---
 
 ## Implemented Suggestions Archive
 
 ### Post-Implementation Suggestions (Completed)
+
+#### Phase 16 (Always-on-Top Stacking, More Tools Stability & Per-Language Speed Memory)
+- [x] **Always-on-Top Stacking Across Application Windows (`_ensure_stays_on_top`)** — Priority 93% [Professionalism]
+  - *Implemented in*: `tts_hud.py`, `tests/test_tts_suite.py`
+  - *Details*: Enforced explicit window elevation above all applications using Qt's `WindowStaysOnTopHint`, `raise_()`, and EWMH `wmctrl -i -r <win_id> -b add,above,sticky`. Hooked into `showEvent`, `enterEvent`, `_shrink_to_fit`, `_toggle_tools_drawer`, and daemon state polling.
+- [x] **More Tools Drawer Disappearing Fix (`_toggle_tools_drawer` & `_shrink_to_fit`)** — Priority 90% [Professionalism]
+  - *Implemented in*: `tts_hud.py`, `tests/test_tts_suite.py`
+  - *Details*: Replaced invalid height 0 resize with safe content clamping `max(50, target_h)` and screen geometry bounds checking. Latched `manually_opened = True` and pinned window state during drawer interactions so background polling ticks never auto-hide the popup when idle.
+- [x] **Per-Language Playback Speed Memory (`speed_en`, `speed_ar`, `speed_de`)** — Priority 88% [Best practices]
+  - *Implemented in*: `speak.sh`, `tts_hud.py`, `tts_text_processor.py`, `tests/test_tts_suite.py`
+  - *Details*: Stored speed adjustments per language in flat files (`speed_en`, `speed_ar`, `speed_de`) and `TTSSettingsStore`. In `speak.sh`, future TTS invocations read the detected segment language's saved speed before launching mpv. In `MPVTimelineController.refresh()`, dynamic language switches automatically apply the remembered speed for that language to mpv and the HUD.
 
 #### Phase 15 (HUD Refinement, Non-Closing Skip-to-End, 3-Dots Drawer & Speed Normalization)
 - [x] **Non-Closing Skip to End & Replay Transition (`btn_end`)** — Priority 91% [Professionalism]

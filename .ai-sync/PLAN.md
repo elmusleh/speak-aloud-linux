@@ -104,4 +104,19 @@ Upgrade `/home/steve/dev/tts/speak-aloud-linux` to a leading-standard Linux desk
 6. **Artifact UI/UX Plan**:
    - Author comprehensive UI/UX design architecture plan (`popup_hud_ui_ux_plan.md`).
 
+## Phase 16: Always-on-Top Window Stacking, More Tools Stability & Per-Language Speed Memory
+1. **Always-on-Top Window Stacking**:
+   - Enforce window stays above all application windows across virtual workspaces via Qt `WindowStaysOnTopHint`, `raise_()`, and on X11 `wmctrl -i -r <win_id> -b add,above,sticky`.
+   - Call `_ensure_stays_on_top()` on show, hover, drawer toggle, and periodic polling ticks.
+2. **More Tools Drawer Non-Disappearing Fix**:
+   - Fix `_shrink_to_fit()` with `max(50, target_h)` and screen geometry bounds clamping.
+   - Set `manually_opened = True` and protect `tools_box.isVisible()` in `update_state` so idle daemon ticks never auto-hide the popup when the drawer is opened or collapsed.
+3. **Per-Language Playback Speed Memory**:
+   - Add `speed_en`, `speed_ar`, and `speed_de` schema validation to `TTSSettingsStore`.
+   - Update `speak.sh` to read `$CONFIG_DIR/speed_${LANG_KEY}` based on detected segment language.
+   - Update `MPVTimelineController.set_speed()` and `refresh()` to save and auto-switch speed when language changes.
+4. **Verification**:
+   - Expand `tests/test_tts_suite.py` with `test_language_specific_playback_speed_persistence` and `test_popup_stays_on_top_and_more_drawer_non_hiding` (all 69 tests passing).
+
+
 

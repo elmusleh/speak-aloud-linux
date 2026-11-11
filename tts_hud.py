@@ -1085,6 +1085,9 @@ class MPVTimelineController:
         self.is_at_end: bool = False
         self.speed: float = 1.0
         self.had_active_session: bool = False
+        self.active_lang: str = 'en'
+        self._last_applied_speed_lang: Optional[str] = None
+        self._last_speed_session_id: Optional[str] = None
 
     def mpv_command(self, cmd: list, timeout: float = 0.08) -> Optional[dict]:
         if not os.path.exists(MPV_SOCKET):
@@ -1277,6 +1280,24 @@ class MPVTimelineController:
                 except Exception:
                     active_rate_str = '+0%'
             active_rate_mult = parse_rate_multiplier(active_rate_str)
+
+        curr_lang = active_lang.lower() if active_lang else 'en'
+        prev_lang = getattr(self, '_last_applied_speed_lang', None)
+        curr_sid = getattr(self, 'session_id', '')
+        prev_sid = getattr(self, '_last_speed_session_id', None)
+        if (curr_lang != prev_lang or curr_sid != prev_sid) and curr_sid:
+            self._last_applied_speed_lang = curr_lang
+            self._last_speed_session_id = curr_sid
+            try:
+                lang_spd = read_float_config(f'speed_{curr_lang}', 0.0)
+                if lang_spd <= 0.0:
+                    lang_spd = read_float_config('global_speed', 1.0)
+                if 0.5 <= lang_spd <= 2.5 and abs(lang_spd - self.speed) > 0.02:
+                    self.speed = round(lang_spd, 2)
+                    if os.path.exists(MPV_SOCKET):
+                        self.mpv_set('speed', self.speed)
+            except Exception:
+                pass
 
         effective_speed = round(active_rate_mult * self.speed, 2)
         self.effective_speed = effective_speed
@@ -1486,9 +1507,23 @@ class MPVTimelineController:
             stderr=subprocess.DEVNULL,
         )
 
-    def set_speed(self, new_speed: float) -> None:
+    def set_speed(self, new_speed: float, lang: Optional[str] = None) -> None:
         self.speed = round(max(0.5, min(2.5, new_speed)), 2)
+        target_lang = (lang or getattr(self, 'active_lang', 'en') or 'en').lower()
+        self._last_applied_speed_lang = target_lang
         write_config('global_speed', f'{self.speed}')
+        if target_lang in ('en', 'ar', 'de'):
+            write_config(f'speed_{target_lang}', f'{self.speed}')
+        try:
+            from tts_text_processor import TTSSettingsStore
+            store = TTSSettingsStore(config_dir=CONFIG_DIR)
+            st = store.load()
+            st['global_speed'] = f'{self.speed}'
+            if target_lang in ('en', 'ar', 'de'):
+                st[f'speed_{target_lang}'] = f'{self.speed}'
+            store.save(st)
+        except Exception:
+            pass
         if os.path.exists(MPV_SOCKET):
             self.mpv_set('speed', self.speed)
 
@@ -2481,10 +2516,33 @@ class FloatingPlayerWindow(QWidget):
         if abs(self.windowOpacity() - target_opacity) > 0.01:
             self.setWindowOpacity(target_opacity)
 
+    def _ensure_stays_on_top(self):
+        """Guarantee the floating HUD window remains on top of all windows across virtual workspaces
+        under X11 / Cinnamon (Muffin) using both Qt stacking and EWMH _NET_WM_STATE_ABOVE/_NET_WM_STATE_STICKY."""
+        try:
+            self.raise_()
+        except Exception:
+            pass
+        try:
+            wid = int(self.winId())
+            if wid > 0 and shutil.which('wmctrl'):
+                subprocess.Popen(
+                    ['wmctrl', '-i', '-r', hex(wid), '-b', 'add,above,sticky'],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        except Exception:
+            pass
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._ensure_stays_on_top()
+
     def enterEvent(self, event):
-        """Boost opacity to 100% when hovering over the floating player."""
+        """Boost opacity to 100% when hovering over the floating player and ensure stays on top."""
         self._last_active_time = time.time()
         self.setWindowOpacity(1.0)
+        self._ensure_stays_on_top()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
@@ -2731,11 +2789,17 @@ class FloatingPlayerWindow(QWidget):
         """Force the frameless window to collapse its height back to the exact content size,
         preventing dead blank space when drawers/chunk boxes are closed, and restoring resting position."""
         self.setMinimumHeight(0)
-        self.resize(self.width(), 0)
+        target_h = self.layout().sizeHint().height() if self.layout() else 72
+        self.resize(self.width(), max(50, target_h))
         self.adjustSize()
         anchor_y = getattr(self, '_anchor_y', None)
         if anchor_y is not None:
-            self.move(self.x(), anchor_y)
+            screen = QApplication.screenAt(QPoint(self.x(), anchor_y)) or QApplication.primaryScreen()
+            if screen is not None:
+                s_avail = screen.availableGeometry()
+                clamped_y = max(int(s_avail.top()) + 10, min(anchor_y, int(s_avail.bottom()) - self.height() - 10))
+                self.move(self.x(), clamped_y)
+        self._ensure_stays_on_top()
 
     def update_from_state(self, daemon_state: str):
         try:
@@ -2822,14 +2886,19 @@ class FloatingPlayerWindow(QWidget):
 
         is_active = daemon_state in ('GENERATING', 'RETRYING', 'PLAYING', 'PAUSED') or data['is_playing']
         should_stay_for_replay = replay_pref and data['is_at_end'] and sid != '' and sid != self.user_dismissed_session
+        is_pinned = getattr(self, 'manually_opened', False) or (hasattr(self, 'tools_box') and self.tools_box.isVisible())
 
         if is_active and sid != self.user_dismissed_session and show_pref:
             if not self.isVisible():
                 self.show()
-                self.raise_()
-        elif not is_active and not should_stay_for_replay and not getattr(self, 'manually_opened', False):
+                self._ensure_stays_on_top()
+            else:
+                self._ensure_stays_on_top()
+        elif not is_active and not should_stay_for_replay and not is_pinned:
             if self.isVisible() and not self.queue_window.isVisible():
                 self.hide()
+        elif self.isVisible():
+            self._ensure_stays_on_top()
 
         if not self.isVisible():
             return
@@ -3155,6 +3224,10 @@ class FloatingPlayerWindow(QWidget):
 
     def _on_stop_clicked(self):
         self.manually_opened = False
+        if hasattr(self, 'tools_box'):
+            self.tools_box.setVisible(False)
+            if hasattr(self, 'btn_more'):
+                self.btn_more.setChecked(False)
         self.user_dismissed_session = self.controller.session_id
         self.queue_window.is_playing_from_queue = False
         self.queue_window.save_to_disk()
@@ -3163,6 +3236,10 @@ class FloatingPlayerWindow(QWidget):
 
     def _on_close_clicked(self):
         self.manually_opened = False
+        if hasattr(self, 'tools_box'):
+            self.tools_box.setVisible(False)
+            if hasattr(self, 'btn_more'):
+                self.btn_more.setChecked(False)
         self.user_dismissed_session = self.controller.session_id
         save_ui_position('floating_player', self.x(), self.y())
         self.hide()
@@ -3271,6 +3348,8 @@ class FloatingPlayerWindow(QWidget):
             self.controller.export_mp3(dest)
 
     def _toggle_tools_drawer(self):
+        self._last_active_time = time.time()
+        self.manually_opened = True
         vis = not self.tools_box.isVisible()
         self.tools_box.setVisible(vis)
         self.btn_more.setChecked(vis)
@@ -3281,6 +3360,8 @@ class FloatingPlayerWindow(QWidget):
             self._shrink_to_fit()
         else:
             self.adjustSize()
+        self.show()
+        self._ensure_stays_on_top()
 
     def _step_speed(self, direction: int):
         cur = self.controller.speed

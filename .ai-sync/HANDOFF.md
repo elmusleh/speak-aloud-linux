@@ -1,36 +1,32 @@
 ---
 last_agent: Antigravity
-timestamp: 2026-11-11T10:45:00+01:00
+timestamp: 2026-11-11T11:40:00+01:00
 status: completed
-current_phase: "Phase 15: HUD Refinement, Non-Closing Skip-to-End, 3-Dots Drawer & Speed Normalization"
-current_task: "Refactored btn_end to complete playback without closing the HUD, restored 3-dots icon on btn_more, implemented _shrink_to_fit() with anchor stability, grouped primary controls into a compact cluster, normalized synthesis rate to +0% to eliminate 1.88x compounding, and authored popup_hud_ui_ux_plan.md."
+current_phase: "Phase 16: Always-on-Top Window Stacking, More Tools Stability & Per-Language Speed Memory"
+current_task: "Enforced always-on-top window elevation over all application windows via Qt flags, raise_(), and wmctrl EWMH attributes; resolved btn_more drawer collapse auto-hiding with safe geometry clamping and state pinning; implemented per-language playback speed memory (en, ar, de) with auto-switching in speak.sh and tts_hud.py; verified with 69 passing tests."
 stop_reason: completed
 ---
 ## What Was Completed
 
-1. **Non-Closing Skip to End (`btn_end`, `▶▶|`)**:
-   - Refactored `_on_end_clicked` to call `controller.skip_to_end()` and `update_from_state('IDLE')`.
-   - Pauses mpv playback, seeks to end, moves progress scrubber to 100%, and transitions the Hero button to Replay (`↻`) while keeping the floating window open and visible in its completed state (never dismissing or closing the tool).
+1. **Always-on-Top Stacking Over All Windows (`_ensure_stays_on_top`)**:
+   - Fixed issue where other windows covered the floating player HUD.
+   - Enforced window elevation with Qt `WindowStaysOnTopHint`, `raise_()`, and on Linux X11/Cinnamon (Muffin WM) automatically executed `wmctrl -i -r <win_id> -b add,above,sticky`.
+   - Hooked `_ensure_stays_on_top()` into `showEvent`, `enterEvent`, `_shrink_to_fit`, `_toggle_tools_drawer`, and periodic daemon state polling ticks.
 
-2. **Reverted Expand Drawer Button to 3 Dots (`more-horizontal`)**:
-   - Replaced chevron arrow with clean 3 horizontal dots icon (`more-horizontal`) on `btn_more` across default, light, and dark themes.
+2. **More Tools Drawer Disappearing Fix (`_toggle_tools_drawer` & `_shrink_to_fit`)**:
+   - Resolved issue where clicking `btn_more` to expand or collapse the tools drawer caused the popup to unexpectedly hide or collapse off-screen.
+   - Replaced `resize(w, 0)` with safe content height clamping `max(50, target_h)` and screen geometry bounds checking.
+   - Latched `manually_opened = True` and pinned window state during drawer interactions so background polling ticks never auto-hide the popup when audio is idle/finished.
 
-3. **Dynamic Height Elasticity & Anchor Stability (`_shrink_to_fit`)**:
-   - Implemented `_shrink_to_fit()` forcing the top-level frameless window to collapse back down to minimum content size (~72px) when the chunk progress bar or secondary tools drawer collapses, preventing empty space and restoring the user's intended resting vertical position (`_anchor_y`).
-   - Latch `_anchor_y` in `mouseReleaseEvent` only when collapsed to prevent spatial drift.
+3. **Per-Language Playback Speed Memory (`speed_en`, `speed_ar`, `speed_de`)**:
+   - Added schema validation and storage for `speed_en`, `speed_ar`, and `speed_de` in `TTSSettingsStore`.
+   - In `speak.sh`, reads the detected segment language's saved speed (`speed_${LANG_KEY}`) before launching mpv with `--speed="$INITIAL_SPEED"`.
+   - In `MPVTimelineController.set_speed()`, saves adjustments to the active language's config file and settings store.
+   - In `MPVTimelineController.refresh()`, dynamic language switches automatically apply the remembered speed for that language to mpv and the HUD.
 
-4. **Cohesive Primary Controls Grouping**:
-   - Centered the entire Row 2 control cluster with 3px button spacing and 6px separator gaps, pushing the Speed Pill, 5 transport controls, and 3-dots button together in a compact, unified arrangement.
-
-5. **Speed Normalization to Prevent 1.88x Acceleration**:
-   - Normalized voice synthesis rate to `+0%` (eliminating the `+50%` synthesis rate compounding with `1.25x` player speed) in user settings (`settings.json`, `rate_en`, `rate`).
-   - Locked Speed Pill to strictly reflect real playback speed.
-
-6. **Artifact UI/UX Plan**:
-   - Authored comprehensive UI/UX design architecture plan (`popup_hud_ui_ux_plan.md`).
-
-7. **Automated Verification & Service Status**:
-   - All 67 unit/integration tests passing (`pytest tests/test_tts_suite.py`).
+4. **Automated Verification & Service Status**:
+   - Added unit tests `test_language_specific_playback_speed_persistence` and `test_popup_stays_on_top_and_more_drawer_non_hiding`.
+   - All 69 unit/integration tests passing (`pytest tests/test_tts_suite.py`).
    - ShellCheck clean across all shell scripts (0 warnings).
    - Daemon service `speak-aloud-daemon.service` restarted and active.
 
@@ -40,18 +36,20 @@ None.
 
 ## Next Steps
 
-Review UI/UX architecture plan artifact and post-implementation suggestions.
+Review post-implementation suggestions and UI/UX architecture plan.
 
 ## Files Modified/Created
 
+- `speak-aloud-linux/speak.sh`
 - `speak-aloud-linux/tts_hud.py`
+- `speak-aloud-linux/tts_text_processor.py`
 - `speak-aloud-linux/tests/test_tts_suite.py`
 - `speak-aloud-linux/CHANGELOG.md`
+- `speak-aloud-linux/PREFERENCES.md`
 - `speak-aloud-linux/SUGGESTIONS.md`
 - `.ai-sync/PROGRESS.md`
 - `.ai-sync/PLAN.md`
 - `.ai-sync/HANDOFF.md`
-- `popup_hud_ui_ux_plan.md` (artifact)
 
 ## Blockers
 
