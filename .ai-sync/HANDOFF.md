@@ -1,34 +1,35 @@
 ---
 last_agent: Antigravity
-timestamp: 2026-11-11T10:26:00+01:00
+timestamp: 2026-11-11T10:45:00+01:00
 status: completed
-current_phase: "Phase 14: Popup Opacity Range Expansion & Idle Transparency Fading Toggle"
-current_task: "Expanded popup active opacity slider in Settings Studio to 20%–100%, added 'Enable Idle Transparency Fading' toggle with dynamic control graying out, widened idle timeout up to 60s, synchronized TTSSettingsStore schema and FloatingPlayerWindow opacity logic, and updated test suite."
+current_phase: "Phase 15: HUD Refinement, Non-Closing Skip-to-End, 3-Dots Drawer & Speed Normalization"
+current_task: "Refactored btn_end to complete playback without closing the HUD, restored 3-dots icon on btn_more, implemented _shrink_to_fit() with anchor stability, grouped primary controls into a compact cluster, normalized synthesis rate to +0% to eliminate 1.88x compounding, and authored popup_hud_ui_ux_plan.md."
 stop_reason: completed
 ---
 ## What Was Completed
 
-1. **Widened Active Opacity Range (20% to 100%)**:
-   - Expanded active playback opacity slider (`sl_opacity`) in Settings Studio (`tts-settings.py`) from 80%–100% down to **20%–100%**, giving users full fine-grained control to configure a deep translucent player overlay while listening.
-   - Mouse hover boost (`enterEvent`) still guarantees instant 100% full opacity regardless of configured active opacity.
+1. **Non-Closing Skip to End (`btn_end`, `▶▶|`)**:
+   - Refactored `_on_end_clicked` to call `controller.skip_to_end()` and `update_from_state('IDLE')`.
+   - Pauses mpv playback, seeks to end, moves progress scrubber to 100%, and transitions the Hero button to Replay (`↻`) while keeping the floating window open and visible in its completed state (never dismissing or closing the tool).
 
-2. **Idle Transparency Fading Toggle Checkbox**:
-   - Added `chk_idle_fading` ("Enable Idle Transparency Fading (Fade when inactive)") in Settings Studio.
-   - Allows users to disable idle fading completely, ensuring the floating HUD remains solid at their configured active opacity even after playback finishes or is idle.
-   - When unchecked, the Idle & Finished Transparency slider (`sl_idle_opacity`) and Idle Fade Timeout spinbox (`sp_idle_timeout`) are automatically grayed out and disabled.
+2. **Reverted Expand Drawer Button to 3 Dots (`more-horizontal`)**:
+   - Replaced chevron arrow with clean 3 horizontal dots icon (`more-horizontal`) on `btn_more` across default, light, and dark themes.
 
-3. **Extended Timeout Limit & Schema Clamping**:
-   - Widened idle fade timeout range from 1–30s to **1–60s**.
-   - Added `hud_idle_fading_enabled` (`'yes'`/`'no'`) to `TTSSettingsStore.DEFAULT_SETTINGS` and validation normalization in `tts_text_processor.py`.
-   - Clamped `hud_opacity` lower bound from 0.50 down to **0.20**, and `hud_idle_timeout_sec` upper bound from 30 up to **60**.
-   - Synced persistence across atomic JSON storage and flat config files in `~/.config/tts_settings`.
+3. **Dynamic Height Elasticity & Anchor Stability (`_shrink_to_fit`)**:
+   - Implemented `_shrink_to_fit()` forcing the top-level frameless window to collapse back down to minimum content size (~72px) when the chunk progress bar or secondary tools drawer collapses, preventing empty space and restoring the user's intended resting vertical position (`_anchor_y`).
+   - Latch `_anchor_y` in `mouseReleaseEvent` only when collapsed to prevent spatial drift.
 
-4. **Floating HUD Fading Bypass**:
-   - Updated `FloatingPlayerWindow.apply_button_settings` in `tts_hud.py` to read `hud_idle_fading_enabled` and clamp `hud_opacity` to min 0.20 and `hud_idle_timeout_sec` to max 60.
-   - Updated `_sync_window_opacity` to check `idle_fading_on`: when `False`, it bypasses fading and stays solid at `hud_opacity`.
+4. **Cohesive Primary Controls Grouping**:
+   - Centered the entire Row 2 control cluster with 3px button spacing and 6px separator gaps, pushing the Speed Pill, 5 transport controls, and 3-dots button together in a compact, unified arrangement.
 
-5. **Automated Verification & Service Status**:
-   - Updated `tests/test_tts_suite.py` asserting widened clamps (0.20 active, 60s timeout) and testing that opacity remains at `hud_opacity` when `hud_idle_fading_enabled = False`.
+5. **Speed Normalization to Prevent 1.88x Acceleration**:
+   - Normalized voice synthesis rate to `+0%` (eliminating the `+50%` synthesis rate compounding with `1.25x` player speed) in user settings (`settings.json`, `rate_en`, `rate`).
+   - Locked Speed Pill to strictly reflect real playback speed.
+
+6. **Artifact UI/UX Plan**:
+   - Authored comprehensive UI/UX design architecture plan (`popup_hud_ui_ux_plan.md`).
+
+7. **Automated Verification & Service Status**:
    - All 67 unit/integration tests passing (`pytest tests/test_tts_suite.py`).
    - ShellCheck clean across all shell scripts (0 warnings).
    - Daemon service `speak-aloud-daemon.service` restarted and active.
@@ -39,19 +40,18 @@ None.
 
 ## Next Steps
 
-Review post-implementation suggestions in reply and `SUGGESTIONS.md`.
+Review UI/UX architecture plan artifact and post-implementation suggestions.
 
 ## Files Modified/Created
 
-- `speak-aloud-linux/tts-settings.py`
 - `speak-aloud-linux/tts_hud.py`
-- `speak-aloud-linux/tts_text_processor.py`
 - `speak-aloud-linux/tests/test_tts_suite.py`
 - `speak-aloud-linux/CHANGELOG.md`
 - `speak-aloud-linux/SUGGESTIONS.md`
 - `.ai-sync/PROGRESS.md`
 - `.ai-sync/PLAN.md`
 - `.ai-sync/HANDOFF.md`
+- `popup_hud_ui_ux_plan.md` (artifact)
 
 ## Blockers
 

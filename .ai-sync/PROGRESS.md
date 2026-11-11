@@ -109,14 +109,15 @@
 - [x] 5. Added <kbd>Home</kbd> and <kbd>End</kbd> keyboard shortcuts for instant restart and skip to end/next track (`tts_hud.py`)
 - [x] 6. Added automated unit test `test_compact_hud_minimization_and_transport_controls` bringing the test suite to 67/67 passing tests (`tests/test_tts_suite.py`)
 
-## Phase 14: Popup Opacity Range Expansion & Idle Transparency Fading Toggle
-- [x] 1. Widened active playback opacity slider in Settings Studio from 80%–100% to 20%–100% (`tts-settings.py`)
-- [x] 2. Added "Enable Idle Transparency Fading" toggle checkbox in Settings Studio allowing users to disable idle fading completely (`tts-settings.py`)
-- [x] 3. Dynamically gray out and disable the idle opacity slider and timeout spinbox when idle fading is turned off (`tts-settings.py`)
-- [x] 4. Widened idle fade timeout range from 1–30s to 1–60s (`tts-settings.py`, `tts_text_processor.py`, `tts_hud.py`)
-- [x] 5. Updated `TTSSettingsStore` schema and validation for `hud_idle_fading_enabled`, `hud_opacity` clamp (0.20–1.00), and `hud_idle_timeout_sec` clamp (1–60) (`tts_text_processor.py`)
-- [x] 6. Updated `FloatingPlayerWindow._sync_window_opacity` to honor `hud_idle_fading_enabled` and keep window solid at configured opacity when fading is disabled (`tts_hud.py`)
-- [x] 7. Updated automated tests in `tests/test_tts_suite.py` asserting widened bounds and idle fading bypass (67/67 tests passing)
+## Phase 15: HUD Refinement, Non-Closing Skip-to-End, 3-Dots Drawer & Speed Normalization
+- [x] 1. Made `btn_end` (`▶▶|`) complete playback and enter Replay state without closing the window (`tts_hud.py`, `tests/test_tts_suite.py`)
+- [x] 2. Reverted `btn_more` to the 3-dots icon (`more-horizontal`) (`tts_hud.py`)
+- [x] 3. Implemented `_shrink_to_fit()` and anchor locking to prevent empty space and spatial drift when drawers or chunk progress collapse (`tts_hud.py`)
+- [x] 4. Reorganized Row 2 controls into a cohesive, centered compact cluster (`tts_hud.py`)
+- [x] 5. Stopped playback speed escalation to 1.88x by normalizing voice synthesis rate to +0% baseline and locking speed display (`tts_hud.py`, `settings.json`, `rate_en`)
+- [x] 6. Created comprehensive UI/UX design architecture plan artifact (`popup_hud_ui_ux_plan.md`)
+- [x] 7. Verified all 67 automated tests passing (`pytest tests/test_tts_suite.py`) and restarted user daemon service
+
 
 
 

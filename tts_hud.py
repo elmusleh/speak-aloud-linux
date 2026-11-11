@@ -1447,8 +1447,25 @@ class MPVTimelineController:
             self.seek_global(0.0)
 
     def skip_to_end(self) -> None:
-        """Skip to the end of playback and stop."""
-        self.stop()
+        """Skip to the end of playback as completed without closing or stopping the tool."""
+        if os.path.exists(MPV_SOCKET):
+            self.mpv_set('pause', True)
+            if self.total_chunks > 0:
+                last_seg = max(0, self.total_chunks - 1)
+                self.mpv_set('playlist-pos', last_seg)
+                last_dur = self.chunk_durations[last_seg] if last_seg < len(self.chunk_durations) else 0.0
+                self.mpv_command(['seek', max(0.0, last_dur - 0.05), 'absolute'])
+        self.is_at_end = True
+        self.is_playing = False
+        self.is_paused = True
+        self.active_segment_index = max(0, self.total_chunks - 1)
+        if self.total_duration > 0:
+            self.current_time = self.total_duration
+        try:
+            with open(STATUS_FILE, 'w', encoding='utf-8') as f:
+                f.write('IDLE')
+        except OSError:
+            pass
 
     def jump_backward(self, delta: float = 10.0) -> None:
         self.seek_global(max(0.0, self.current_time - delta))
@@ -2028,9 +2045,11 @@ class FloatingPlayerWindow(QWidget):
         # ── Row 2: Transport Controls (Speed | Start | -25 | Play/Pause/Replay | +5 | End | Expand) ──
         controls_row = QHBoxLayout()
         controls_row.setContentsMargins(0, 0, 0, 0)
-        controls_row.setSpacing(4)
+        controls_row.setSpacing(3)
 
-        # Speed Pill Button (0.75x .. 2.0x) - Far left
+        controls_row.addStretch(1)
+
+        # Speed Pill Button (0.75x .. 2.0x) - Left of controls
         self.btn_speed = QPushButton(f'{self.controller.speed:g}x')
         self.btn_speed.setObjectName('speedPill')
         self.btn_speed.setToolTip('Playback Speed (click to cycle, scroll to adjust, right-click for menu)')
@@ -2040,8 +2059,7 @@ class FloatingPlayerWindow(QWidget):
         self.btn_speed.customContextMenuRequested.connect(self._show_speed_menu)
         self.btn_speed.wheelEvent = self._on_speed_wheel
         controls_row.addWidget(self.btn_speed)
-
-        controls_row.addStretch(1)
+        controls_row.addSpacing(6)
 
         # 1. Start from beginning / Previous track (⏮)
         self.btn_start = QPushButton()
@@ -2091,14 +2109,15 @@ class FloatingPlayerWindow(QWidget):
 
         # Backward compatibility alias for btn_stop
         self.btn_stop = self.btn_end
+        controls_row.addSpacing(6)
 
-        controls_row.addStretch(1)
-
-        # Expand More Tools drawer button (→)
-        self.btn_more = self._make_util_btn('chevron-right', 'Expand Options & Extra Features (Hotkey: M)')
+        # Expand More Tools drawer button (•••)
+        self.btn_more = self._make_util_btn('more-horizontal', 'More Options & Extra Features (Hotkey: M)')
         self.btn_more.setCheckable(True)
         self.btn_more.clicked.connect(self._toggle_tools_drawer)
         controls_row.addWidget(self.btn_more)
+
+        controls_row.addStretch(1)
 
         deck_layout.addLayout(controls_row)
 
@@ -2665,9 +2684,7 @@ class FloatingPlayerWindow(QWidget):
         elif hasattr(self, 'btn_stop'):
             self.btn_stop.setIcon(lucide_icon('square', stop_color, 15))
         if hasattr(self, 'btn_more'):
-            is_vis = getattr(self, 'tools_box', None) and self.tools_box.isVisible()
-            icon_name = 'chevron-down' if is_vis else 'chevron-right'
-            self.btn_more.setIcon(lucide_icon(icon_name, icon_color, 14))
+            self.btn_more.setIcon(lucide_icon('more-horizontal', icon_color, 14))
 
         # Re-polish any active transcript rows to match theme
         if hasattr(self, '_transcript_rows'):
@@ -2707,7 +2724,18 @@ class FloatingPlayerWindow(QWidget):
                 s_avail = screen.availableGeometry()
                 target_x = max(int(s_avail.left()) + 10, min(px, int(s_avail.right()) - self.width() - 10))
                 target_y = max(int(s_avail.top()) + 10, min(py, int(s_avail.bottom()) - 150))
+        self._anchor_y = target_y
         self.move(target_x, target_y)
+
+    def _shrink_to_fit(self):
+        """Force the frameless window to collapse its height back to the exact content size,
+        preventing dead blank space when drawers/chunk boxes are closed, and restoring resting position."""
+        self.setMinimumHeight(0)
+        self.resize(self.width(), 0)
+        self.adjustSize()
+        anchor_y = getattr(self, '_anchor_y', None)
+        if anchor_y is not None:
+            self.move(self.x(), anchor_y)
 
     def update_from_state(self, daemon_state: str):
         try:
@@ -2938,11 +2966,11 @@ class FloatingPlayerWindow(QWidget):
             if self._chunks_completed_at > 0 and (time.time() - self._chunks_completed_at) > 1.8:
                 if self.chunk_box.isVisible():
                     self.chunk_box.setVisible(False)
-                    self.adjustSize()
+                    self._shrink_to_fit()
             elif tot_c <= 1 and not data['is_loading']:
                 if self.chunk_box.isVisible():
                     self.chunk_box.setVisible(False)
-                    self.adjustSize()
+                    self._shrink_to_fit()
 
         # Sync Interactive Transcript Drawer if visible
         if self.transcript_box.isVisible():
@@ -3121,7 +3149,9 @@ class FloatingPlayerWindow(QWidget):
             elif self.queue_window.loop_enabled and len(self.queue_window.queue_items) > 0:
                 self._play_queue_item(0)
                 return
-        self._on_stop_clicked()
+        # Move progress to complete as if audio is finished and listened to, without closing the tool
+        self.controller.skip_to_end()
+        self.update_from_state('IDLE')
 
     def _on_stop_clicked(self):
         self.manually_opened = False
@@ -3147,15 +3177,13 @@ class FloatingPlayerWindow(QWidget):
         else:
             next_speed = self.SPEED_STEPS[0]
         self.controller.set_speed(next_speed)
-        eff = round(next_speed * getattr(self.controller, 'active_rate_mult', 1.0), 2)
-        self.btn_speed.setText(f"{eff:g}x")
+        self.btn_speed.setText(f"{next_speed:g}x")
 
     def _show_speed_menu(self, pos: QPoint):
         is_light = getattr(self, '_current_theme', '') == 'light'
         bg_color = '#FFFFFF' if is_light else '#1E212B'
         text_color = '#1E293B' if is_light else '#F3F4F6'
         border_color = 'rgba(0, 0, 0, 0.12)' if is_light else 'rgba(255, 255, 255, 0.12)'
-        sub_color = '#64748B' if is_light else '#9CA3AF'
 
         menu = QMenu(self)
         menu.setStyleSheet(f"""
@@ -3182,22 +3210,18 @@ class FloatingPlayerWindow(QWidget):
                 margin: 4px 8px;
             }}
         """)
-        active_mult = getattr(self.controller, 'active_rate_mult', 1.0)
-        active_lang = getattr(self.controller, 'active_lang', 'en').upper()
-        active_rate = getattr(self.controller, 'active_rate', '+0%')
 
-        hdr = menu.addAction(f"Speaking Speed [{active_lang} {active_rate}]")
+        hdr = menu.addAction("Playback Speed")
         hdr.setEnabled(False)
         menu.addSeparator()
 
         for s in [0.75, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0]:
-            eff = round(s * active_mult, 2)
             chk = '  ✓' if abs(s - self.controller.speed) < 0.03 else ''
-            label = f"Player {s:g}x → Effective {eff:g}x{chk}"
+            label = f"{s:g}x{chk}"
             act = menu.addAction(label)
-            act.triggered.connect(lambda _, spd=s, eff_s=eff: (
+            act.triggered.connect(lambda _, spd=s: (
                 self.controller.set_speed(spd),
-                self.btn_speed.setText(f"{eff_s:g}x")
+                self.btn_speed.setText(f"{spd:g}x")
             ))
 
         menu.addSeparator()
@@ -3250,11 +3274,13 @@ class FloatingPlayerWindow(QWidget):
         vis = not self.tools_box.isVisible()
         self.tools_box.setVisible(vis)
         self.btn_more.setChecked(vis)
-        icon_name = 'chevron-down' if vis else 'chevron-right'
         color = '#475569' if getattr(self, '_current_theme', '') == 'light' else '#9CA3AF'
-        self.btn_more.setIcon(lucide_icon(icon_name, color, 14))
+        self.btn_more.setIcon(lucide_icon('more-horizontal', color, 14))
         self._user_toggled_drawer = True
-        self.adjustSize()
+        if not vis:
+            self._shrink_to_fit()
+        else:
+            self.adjustSize()
 
     def _step_speed(self, direction: int):
         cur = self.controller.speed
@@ -3267,8 +3293,7 @@ class FloatingPlayerWindow(QWidget):
         new_idx = max(0, min(len(self.SPEED_STEPS) - 1, idx + direction))
         next_speed = self.SPEED_STEPS[new_idx]
         self.controller.set_speed(next_speed)
-        eff = round(next_speed * getattr(self.controller, 'active_rate_mult', 1.0), 2)
-        self.btn_speed.setText(f"{eff:g}x")
+        self.btn_speed.setText(f"{next_speed:g}x")
 
     def _toggle_transcript(self):
         vis = not self.transcript_box.isVisible()
@@ -3280,7 +3305,9 @@ class FloatingPlayerWindow(QWidget):
                 self.controller.chunks_meta,
                 self.controller.active_segment_index,
             )
-        self.adjustSize()
+            self.adjustSize()
+        else:
+            self._shrink_to_fit()
 
     def _on_bookmark_clicked(self):
         bdir = os.path.expanduser('~/.local/share/speak-aloud')
@@ -3645,5 +3672,12 @@ class FloatingPlayerWindow(QWidget):
         if self._dragging:
             self._dragging = False
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+            is_expanded = (
+                (hasattr(self, 'tools_box') and self.tools_box.isVisible())
+                or (hasattr(self, 'chunk_box') and self.chunk_box.isVisible())
+                or (hasattr(self, 'transcript_box') and self.transcript_box.isVisible())
+            )
+            if not is_expanded:
+                self._anchor_y = self.y()
             save_ui_position('floating_player', self.x(), self.y())
             event.accept()

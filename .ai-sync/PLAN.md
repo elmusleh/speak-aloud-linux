@@ -90,3 +90,18 @@ Upgrade `/home/steve/dev/tts/speak-aloud-linux` to a leading-standard Linux desk
 4. **Verification**:
    - Update `tests/test_tts_suite.py` asserting widened clamps and solid opacity retention when idle fading is off. All 67 tests passing.
 
+## Phase 15: HUD Refinement, Non-Closing Skip-to-End, 3-Dots Drawer & Speed Normalization
+1. **Non-Closing Skip to End**:
+   - Update `controller.skip_to_end()` and `_on_end_clicked` to pause mpv, set scrubber to 100%, and flip Hero button to Replay without closing the tool.
+2. **Revert Drawer Expander to 3 Dots**:
+   - Set `btn_more` icon to `more-horizontal` across all themes.
+3. **Dynamic Height Elasticity & Anchor Stability**:
+   - Implement `_shrink_to_fit()` forcing window height collapse and restoring resting `_anchor_y` position when chunk progress or drawer closes.
+4. **Compact Primary Controls Grouping**:
+   - Center Row 2 transport cluster with 3px spacing and 6px logical separators.
+5. **Speed Normalization**:
+   - Normalize synthesis rate to +0% to eliminate double-acceleration to 1.88x.
+6. **Artifact UI/UX Plan**:
+   - Author comprehensive UI/UX design architecture plan (`popup_hud_ui_ux_plan.md`).
+
+

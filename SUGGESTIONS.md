@@ -274,11 +274,77 @@ This document tracks all **Post-Implementation Suggestions** generated across de
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: The current numeric slider labels and immediate live HUD update already provide accurate feedback.
 
+39. **Haptic / Audio Click Feedback on HUD Buttons** — Priority 81% (High value) [Professionalism]
+    - **What**: Add optional subtle tactile micro-click audio feedback when clicking transport buttons or jumping.
+    - **Why**: Provides immediate sensory confirmation that an input registered without needing to keep visual focus on the popup.
+    - **How**: Play a 5ms soft system tick via libcanberra (`ca_context_play`) or PipeWire event on button click.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Awaiting user prioritization; visual button pressed states currently confirm clicks reliably.
+
+40. **Smooth Animated Drawer Unfurl / Collapse (`QTimeLine` Height Interpolator)** — Priority 77% (High value) [Professionalism]
+    - **What**: Animate the height expansion and collapse of the secondary tools drawer and chunk progress bar over 180ms instead of an instantaneous jump.
+    - **Why**: Smooth motion softens layout shifts and aligns with modern desktop polish (macOS/GNOME).
+    - **How**: Use `QTimeLine` or `QVariantAnimation` to animate `self.setFixedHeight` between collapsed height (72px) and expanded drawer height (118px).
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Instant collapse via `_shrink_to_fit()` eliminates transition latency and guarantees zero CPU overhead on battery.
+
+41. **Automatic Sticky Screen-Edge Docking on Minimization** — Priority 74% (High value) [Best practices]
+    - **What**: Add an option where minimizing the player slides it into a 4px peeking dock handle on the screen edge rather than hiding to the traybar.
+    - **Why**: Makes unhiding the player instantaneous with a simple mouse-over edge gesture without hunting for the traybar icon.
+    - **How**: Position the window at `avail.right() - 4` with `WA_AlwaysShowToolWindow` and expand on `enterEvent`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: System tray minimization (`btn_close`) is standard on Linux desktops and frees the entire desktop surface.
+
+42. **Multi-Track Queue Drag-and-Drop Reordering in HUD Drawer** — Priority 71% (Nice to have) [Professionalism]
+    - **What**: Allow reordering upcoming queue items by dragging and dropping them directly inside the compact HUD queue drawer.
+    - **Why**: Users can reprioritize their listening list on the fly without opening the full Queue Manager window.
+    - **How**: Enable `setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)` on the mini queue list widget.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Queue Manager window already provides reordering buttons (`chevron-up`/`chevron-down`); mini drawer is designed for quick inspection.
+
+43. **Automatic Speech Rate Presets for Document Complexity** — Priority 68% (Nice to have) [Best practices]
+    - **What**: Automatically recommend or switch to slower speech rate (e.g. 1.0x) for code/academic text and faster rate (1.5x) for narrative fiction/news.
+    - **Why**: Reduces listening strain on dense technical material while speeding through light articles.
+    - **How**: Compute Flesch-Kincaid readability score in `tts_text_processor.py` and suggest adaptive rate adjustment.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Needs user testing across diverse content types; manual speed pill control provides immediate user autonomy.
+
+44. **Timeline Scrubber Thumbnail / Sentence Peek Tooltip** — Priority 65% (Nice to have) [Professionalism]
+    - **What**: Show a floating sentence snippet tooltip above the scrubber slider thumb as you hover or drag along the timeline.
+    - **Why**: Allows users to seek to exact sections or paragraphs visually before releasing the mouse button.
+    - **How**: Map hover position ratio to segment text in `ClickJumpSlider.mouseMoveEvent` and display `QToolTip.showText`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Scrubber micro-tooltip currently shows accurate `MM:SS` timestamp preview; sentence peek can be added if users request deeper text preview.
+
+45. **One-Click Speed Lock / Anti-Drift Guardian** — Priority 60% (Nice to have) [Security]
+    - **What**: Add a speed lock toggle in Settings Studio that strictly enforces player speed across all languages and rejects any per-language rate overrides.
+    - **Why**: Completely guarantees that speech playback will always remain at the exact speed multiplier chosen by the user.
+    - **How**: When `speed_lock = yes`, override `active_rate_mult = 1.0` and force Edge TTS synthesis rate to `+0%`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Normalizing `rate_en` to `+0%` in user configuration already resolved the speed compounding issue.
+
 ---
 
 ## Implemented Suggestions Archive
 
 ### Post-Implementation Suggestions (Completed)
+
+#### Phase 15 (HUD Refinement, Non-Closing Skip-to-End, 3-Dots Drawer & Speed Normalization)
+- [x] **Non-Closing Skip to End & Replay Transition (`btn_end`)** — Priority 91% [Professionalism]
+  - *Implemented in*: `tts_hud.py`, `tests/test_tts_suite.py`
+  - *Details*: Replaced tool closure in `_on_end_clicked` with `controller.skip_to_end()`, pausing audio, moving timeline scrubber to 100%, and flipping the hero button to Replay (`↻`) while keeping the floating player HUD open and visible.
+- [x] **Revert Expand Drawer Button to 3 Dots (`more-horizontal`)** — Priority 86% [Professionalism]
+  - *Implemented in*: `tts_hud.py`
+  - *Details*: Replaced arrow icon with clean 3 horizontal dots icon (`more-horizontal`) for `btn_more` across default, light, and dark themes.
+- [x] **Dynamic Height Elasticity & Spatial Anchor Stability (`_shrink_to_fit`)** — Priority 88% [Best practices]
+  - *Implemented in*: `tts_hud.py`
+  - *Details*: Added `_shrink_to_fit()` forcing the top-level frameless window to collapse back down to minimum content size (~72px) when chunk progress or secondary tools drawer collapses, while locking and restoring resting `_anchor_y` coordinates.
+- [x] **Compact Primary Controls Grouping** — Priority 84% [Professionalism]
+  - *Implemented in*: `tts_hud.py`
+  - *Details*: Streamlined `controls_row` spacing to 3px and grouped speed pill, 5 transport buttons, and 3-dots drawer cohesively in the center of the HUD.
+- [x] **Speed Normalization to Halt 1.88x Acceleration** — Priority 89% [Professionalism]
+  - *Implemented in*: `tts_hud.py`, `~/.config/tts_settings/settings.json`, `~/.config/tts_settings/rate_en`
+  - *Details*: Set voice rate baseline to `+0%` to stop synthesis rate from compounding with mpv playback speed, ensuring playback strictly matches user-selected speeds.
 
 #### Phase 14 (Popup Opacity & Transparency Control Expansion)
 - [x] **Extended Active Opacity Range & Idle Transparency Fading Toggle** — Priority 88% [Professionalism]

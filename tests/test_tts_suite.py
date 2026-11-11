@@ -1799,25 +1799,29 @@ def test_compact_hud_minimization_and_transport_controls(tmp_path, monkeypatch):
     player._on_start_clicked()
     assert restarted is True
 
-    # 5. Test End button: skips to end and stops
-    stopped = False
-    def mock_stop():
-        nonlocal stopped
-        stopped = True
-    monkeypatch.setattr(player, '_on_stop_clicked', mock_stop)
+    # 5. Test End button: skips to end as completed without closing
+    skipped = False
+    def mock_skip():
+        nonlocal skipped
+        skipped = True
+        ctrl.is_at_end = True
+        ctrl.current_time = ctrl.total_duration
+    monkeypatch.setattr(ctrl, 'skip_to_end', mock_skip)
     player._on_end_clicked()
-    assert stopped is True
+    assert skipped is True
+    assert player.isVisible() is True
 
     # 6. Test Keyboard shortcuts: Home and End
     restarted = False
-    stopped = False
+    skipped = False
     ev_home = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Home, Qt.KeyboardModifier.NoModifier)
     player.keyPressEvent(ev_home)
     assert restarted is True
 
     ev_end = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_End, Qt.KeyboardModifier.NoModifier)
     player.keyPressEvent(ev_end)
-    assert stopped is True
+    assert skipped is True
+    assert player.isVisible() is True
 
     # 7. Test Expand drawer toggling
     assert player.tools_box.isVisible() is False

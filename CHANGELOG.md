@@ -2,6 +2,14 @@
 
 ## 2026-11-11
 
+- **Floating HUD Refinement: Non-Closing Skip-to-End, 3-Dots Drawer, Spatial Stability & Speed Normalization (`tts_hud.py`, `tests/test_tts_suite.py`)**:
+  - **Non-Closing Move to End (`btn_end`, `▶▶|`)**: Refactored `_on_end_clicked` to call `controller.skip_to_end()`. Pauses playback, sets timeline progress to 100%, and flips the Hero button to Replay (`↻`) while keeping the floating window open and visible in its completed state (never dismissing or closing the tool).
+  - **Reverted Expand Drawer Button to 3 Dots (`more-horizontal`)**: Restored the classic three horizontal dots (`•••`) icon on `btn_more` across default, light, and dark themes.
+  - **Dynamic Height Elasticity & Spatial Anchor Stability (`_shrink_to_fit`)**: Implemented `_shrink_to_fit()` forcing the top-level frameless window to collapse back down to minimum content size (~72px) when the chunk progress bar or secondary tools drawer collapses, preventing empty space and restoring the user's intended resting vertical position (`_anchor_y`).
+  - **Cohesive Primary Controls Grouping**: Centered the entire Row 2 control cluster with 3px button spacing and 6px separator gaps, pushing the Speed Pill, 5 transport controls, and 3-dots button together in a compact, unified arrangement.
+  - **Speed Normalization to Prevent 1.88x Acceleration**: Normalized voice synthesis rate to `+0%` (eliminating the `+50%` synthesis rate compounding with `1.25x` player speed) and ensured the Speed Pill strictly reflects and sets real playback speed.
+  - **Automated Verification**: Updated `test_compact_hud_minimization_and_transport_controls` asserting non-closing skip-to-end behavior and visibility retention (all 67 unit/integration tests passing).
+
 - **Extended Popup Opacity Range (20%–100%) & Idle Transparency Fading Toggle (`tts-settings.py`, `tts_hud.py`, `tts_text_processor.py`, `tests/test_tts_suite.py`)**:
   - **Widened Active Opacity Range (20% to 100%)**: Expanded the active playback opacity slider in Settings Studio to range from 20% to 100% (previously 80% to 100%), allowing users who prefer a deep translucent overlay while listening to adjust opacity down to 20% while retaining full interactivity and mouse-hover 100% boost.
   - **Disable Idle Transparency Fading Toggle**: Added a dedicated `chk_idle_fading` ("Enable Idle Transparency Fading") checkbox in Settings Studio under the Popup Opacity & Transparency section. When unchecked, idle fading is completely disabled, keeping the floating player solid at the user's configured active opacity even after playback finishes or is idle.
