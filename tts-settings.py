@@ -1409,6 +1409,7 @@ class TTSSettingsWindow(QDialog):
         btn_ocr = 'yes' if self.chk_btn_ocr.isChecked() else 'no'
         btn_save = 'yes' if self.chk_btn_save.isChecked() else 'no'
         btn_settings = 'yes' if self.chk_btn_settings.isChecked() else 'no'
+        btn_audio_device = 'yes' if (hasattr(self, 'chk_btn_audio_device') and self.chk_btn_audio_device.isChecked()) else 'yes'
         expand_drawer = 'yes' if self.chk_expand_drawer.isChecked() else 'no'
 
         hud_view_mode = 'comfortable' if self.rb_show_text.isChecked() else 'compact'

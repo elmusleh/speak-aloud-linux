@@ -2,6 +2,8 @@
 
 ## 2026-11-11
 
+- **Fix: Settings Studio crash on Save (`tts-settings.py`)**: `_save_all()` referenced an undefined `btn_audio_device`; defined it so saving no longer raises `NameError`.
+
 - **Streamlined Tools Drawer, Audio Output Device in Settings & Subtitles Overlay Polish (`tts_hud.py`, `tts-settings.py`, `tests/test_tts_suite.py`)**:
   - **Haptic Audio Sound Completely Eliminated**: Removed audio tick feedback entirely (`play_haptic_click()` rendered as a safe no-op, preventing distracting click/tick sound playback on button clicks or jumping, and removed `chk_haptic_feedback` setting).
   - **Export to Anki Flashcards Completely Removed**: Deleted `tts_anki.py`, removed `btn_anki`, `_on_anki_clicked()`, hotkey <kbd>A</kbd>, and Anki settings controls.
