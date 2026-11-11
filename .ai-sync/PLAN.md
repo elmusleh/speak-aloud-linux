@@ -118,5 +118,23 @@ Upgrade `/home/steve/dev/tts/speak-aloud-linux` to a leading-standard Linux desk
 4. **Verification**:
    - Expand `tests/test_tts_suite.py` with `test_language_specific_playback_speed_persistence` and `test_popup_stays_on_top_and_more_drawer_non_hiding` (all 69 tests passing).
 
+## Phase 17: Haptics, Smooth Animated Drawer, Decoupled Transcript, Closed Captions Overlay & Comfortable View
+1. **Tactile Haptic Audio Feedback**:
+   - Implement `play_haptic_click()` helper using `paplay`/`pw-play` on `/usr/share/sounds/freedesktop/stereo/onboard-key-feedback.oga`.
+   - Add `hud_haptic_feedback: 'yes'` schema key and Settings Studio toggle.
+2. **Smooth Animated Drawer Unfurl / Collapse**:
+   - Implement `_animate_drawer(self, expand: bool)` using `QVariantAnimation` (180ms `OutCubic`) between 72px and 118px+.
+3. **Decoupled Live Transcript Companion Window**:
+   - Extract transcript into independent `LiveTranscriptWindow` (380px wide) with drag header, live filter, and jump-to-segment, keeping main HUD compact.
+4. **Closed Captions (`CC`) / Movie Subtitles Overlay**:
+   - Build floating `SubtitlesWindow` with word-level karaoke highlighting, bottom-center positioning, customizable styling, and click-through mode.
+5. **Settings Studio & Popup Buttons Dead-End Elimination**:
+   - Minimal preset keeps More and Settings accessible; add deck `contextMenuEvent` for instant Settings Studio access; default preset set to Enable All.
+6. **Dual View Modes (Compact vs Comfortable)**:
+   - Implement Compact (icon-only + tooltips) vs Comfortable (icon + text labels) view modes with hotkey <kbd>V</kbd>.
+7. **Verification**:
+   - Add 5 new unit tests in `tests/test_tts_suite.py` (all 74 tests passing).
+
+
 
 

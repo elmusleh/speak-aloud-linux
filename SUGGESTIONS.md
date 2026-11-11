@@ -278,15 +278,15 @@ This document tracks all **Post-Implementation Suggestions** generated across de
     - **What**: Add optional subtle tactile micro-click audio feedback when clicking transport buttons or jumping.
     - **Why**: Provides immediate sensory confirmation that an input registered without needing to keep visual focus on the popup.
     - **How**: Play a 5ms soft system tick via libcanberra (`ca_context_play`) or PipeWire event on button click.
-    - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: Awaiting user prioritization; visual button pressed states currently confirm clicks reliably.
+    - **Status**: ✅ Implemented (Phase 17)
+    - **Reason Deferred**: None; implemented in Phase 17 via `play_haptic_click()` helper.
 
 40. **Smooth Animated Drawer Unfurl / Collapse (`QTimeLine` Height Interpolator)** — Priority 77% (High value) [Professionalism]
     - **What**: Animate the height expansion and collapse of the secondary tools drawer and chunk progress bar over 180ms instead of an instantaneous jump.
     - **Why**: Smooth motion softens layout shifts and aligns with modern desktop polish (macOS/GNOME).
     - **How**: Use `QTimeLine` or `QVariantAnimation` to animate `self.setFixedHeight` between collapsed height (72px) and expanded drawer height (118px).
-    - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: Instant collapse via `_shrink_to_fit()` eliminates transition latency and guarantees zero CPU overhead on battery.
+    - **Status**: ✅ Implemented (Phase 17)
+    - **Reason Deferred**: None; implemented in Phase 17 via `_animate_drawer()` with `QVariantAnimation` (180ms `OutCubic`).
 
 41. **Automatic Sticky Screen-Edge Docking on Minimization** — Priority 74% (High value) [Best practices]
     - **What**: Add an option where minimizing the player slides it into a 4px peeking dock handle on the screen edge rather than hiding to the traybar.
@@ -372,11 +372,91 @@ This document tracks all **Post-Implementation Suggestions** generated across de
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: Tooltip currently provides detailed language breakdown (`[AR rate +0% × player 1.25x]`); keeping the pill compact preserves the streamlined 315px width.
 
+53. **Subtitles (`CC`) Custom Font Family & Text Shadow Customizer** — Priority 85% (High value) [Professionalism]
+    - **What**: Allow selecting a custom font family (e.g. Inter, Roboto, DejaVu Sans, Fira Code) and configuring text drop shadow or outline stroke thickness for the Closed Captions overlay.
+    - **Why**: High-contrast shadows or outlines ensure subtitle text remains razor-sharp and legible regardless of bright or busy background wallpaper or video content underneath.
+    - **How**: Add `subtitles_font_family` and `subtitles_outline_px` keys to `TTSSettingsStore`, render in `SubtitlesWindow` stylesheet with `text-shadow: 0 1px 4px rgba(0,0,0,0.9), 0 0 2px #000;`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Awaiting user styling preferences; default high-contrast white-on-black overlay with semi-translucent background provides strong baseline readability.
+
+54. **Live Transcript Full-Text Export with Spoken Timestamp Alignments (SRT / VTT)** — Priority 82% (High value) [Best practices]
+    - **What**: Add a one-click button in the Live Transcript window to export the active spoken session directly as standard `.srt` or `.vtt` subtitle files.
+    - **Why**: Enables users to repurpose synthesized speech and aligned word boundaries for video editing, lecture dubbing, or accessible presentations without manual transcription.
+    - **How**: Map `controller.chunks_meta` and word timings into timestamped SRT subtitle blocks (`00:00:01,000 --> 00:00:04,500`) and save via file dialog or copy to clipboard.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Standard Markdown and CSV export is currently supported via Spoken History in Settings Studio; dedicated SRT/VTT time-coded export can be added when requested.
+
+55. **Subtitles Click-Through Mode Hotkey Toggle (<kbd>Ctrl+C</kbd>) with Visual Border Cue** — Priority 79% (High value) [Professionalism]
+    - **What**: Allow toggling subtitle click-through mode on the fly via hotkey, displaying a subtle 1px dashed accent border when interactive and borderless when click-through is engaged.
+    - **Why**: When click-through is enabled, users can interact with underlying applications; the dashed border provides clear visual confirmation of whether the subtitle window is currently capturing mouse clicks for repositioning.
+    - **How**: In `SubtitlesWindow`, toggle `Qt.WidgetAttribute.WA_TransparentForMouseEvents` dynamically and update stylesheet border on <kbd>Ctrl+C</kbd>.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Subtitles click-through is currently configured cleanly in Settings Studio; in-flight hotkey toggling can be introduced in a future iteration.
+
+56. **Configurable Haptic Feedback Audio Volume & Sound Profile Selector** — Priority 76% (High value) [Professionalism]
+    - **What**: Provide an audio volume slider and sound profile picker (e.g. Subtle Tick, Soft Pop, Mechanical Click, System Beep) for the HUD haptic button feedback.
+    - **Why**: Different headphones, speakers, and room environments require softer or louder clicks so feedback is reassuring without being jarring or bleeding into microphone input.
+    - **How**: Pass `--volume=<percentage>` to `paplay` / `pw-play` or select between sound files in `/usr/share/sounds/freedesktop/stereo/` (`audio-volume-change.oga`, `message-new-instant.oga`, etc.) via `TTSSettingsStore`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Soft system tick (`onboard-key-feedback.oga`) provides a gentle, unobtrusive default; fine volume adjustment can be added if users request custom tick profiles.
+
+57. **Live Transcript Auto-Scroll Lock / Follow-Along Pause on Manual User Scroll** — Priority 73% (High value) [Best practices]
+    - **What**: Automatically pause transcript auto-scrolling when the user scrolls up to read earlier sentences, and resume follow-along scrolling when scrolled back to the bottom.
+    - **Why**: Prevents the reading position from violently snapping back down while the user is trying to inspect, select, or copy a previously spoken sentence.
+    - **How**: Connect `QScrollBar.valueChanged` on the transcript scroll area; detect when slider is within 10px of maximum to re-engage auto-scroll lock.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Current auto-scroll ensures the spoken line is always in view; scroll-lock pause can be added for deeper long-form transcript inspection.
+
+58. **Closed Captions Window Draggable Snapping to Screen Edges & Centering Guides** — Priority 70% (Nice to have) [Professionalism]
+    - **What**: Add magnetic snapping when dragging the subtitle overlay within 24px of screen edges or screen horizontal center.
+    - **Why**: Makes positioning subtitles neat and symmetrical on ultra-wide or multi-monitor setups without tedious pixel-by-pixel alignment.
+    - **How**: In `SubtitlesWindow.mouseMoveEvent`, calculate distance to screen horizontal center (`(screen.width() - win.width()) // 2`) and snap geometry when within threshold.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Subtitles overlay defaults automatically to clean bottom-center geometry with preset coordinates; free dragging already functions smoothly.
+
+59. **Deck Context Menu Preset Quick-Switcher** — Priority 67% (Nice to have) [Best practices]
+    - **What**: Add a submenu to the deck right-click context menu allowing instant switching between layout presets (Enable All, Minimal, Transport Only, Power User).
+    - **Why**: Users can switch between a distraction-free minimal player and a full-featured power tool with two clicks right on the floating deck without launching the full Settings Studio.
+    - **How**: In `FloatingPlayerWindow.contextMenuEvent`, populate a `Presets` submenu with actions connected to `_apply_button_preset()`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Context menu already provides direct access to Settings Studio and individual toggle actions; preset switching can be added as a sub-menu.
+
+60. **Subtitles Live Word Timing Interpolation for Cloud Voices Without Token Timestamps** — Priority 80% (High value) [Professionalism]
+    - **What**: Estimate word-by-word karaoke highlights proportionally based on character length and syllable count when a TTS engine does not provide native word boundary events.
+    - **Why**: Ensures smooth, engaging karaoke highlighting works consistently across all engines and local Piper fallback models, not just Edge TTS neural streams.
+    - **How**: Calculate syllable/character duration weights for each word in the segment, generating synthetic timeline bounds across the known segment duration.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Edge TTS neural voices already supply exact boundary tokens via WebSocket metadata; interpolation is only required for legacy engines.
+
+61. **Secure Subtitles Text Redaction Filter for Sensitive Strings (Passwords / Tokens)** — Priority 77% (High value) [Security]
+    - **What**: Automatically detect and mask API keys, auth tokens, passwords, and credit card patterns (e.g. `sk-[a-zA-Z0-9]{20,}`, `Bearer [a-zA-Z0-9_\-\.]+`) with `••••••••` in the Closed Captions and Live Transcript displays.
+    - **Why**: When screen sharing, streaming, or working in public spaces, sensitive credentials accidentally selected and spoken aloud are not exposed visually on screen in subtitles.
+    - **How**: Run regex masking on chunk text before passing to `SubtitlesWindow.update_playback()` and `LiveTranscriptWindow.update_playback()`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Spoken text is usually user-initiated reading material; privacy regex redaction can be added as an optional security toggle.
+
 ---
 
 ## Implemented Suggestions Archive
 
 ### Post-Implementation Suggestions (Completed)
+
+#### Phase 17 (Haptics, Smooth Animated Drawer, Decoupled Transcript, Closed Captions Overlay & Comfortable View)
+- [x] **Haptic / Audio Click Feedback on HUD Buttons** — Priority 81% [Professionalism]
+  - *Implemented in*: `tts_hud.py`, `tts-settings.py`, `tts_text_processor.py`, `tests/test_tts_suite.py`
+  - *Details*: Added tactile audio feedback via `play_haptic_click()` using `paplay`/`pw-play` on `/usr/share/sounds/freedesktop/stereo/onboard-key-feedback.oga`. Configurable via `hud_haptic_feedback: 'yes'` in Settings Studio.
+- [x] **Smooth Animated Drawer Unfurl / Collapse (`QVariantAnimation`)** — Priority 77% [Professionalism]
+  - *Implemented in*: `tts_hud.py`, `tests/test_tts_suite.py`
+  - *Details*: Replaced instant height snapping with smooth 180ms `OutCubic` height animation between collapsed (72px) and expanded (118px+) drawer height.
+- [x] **Decoupled Action Windows (Independent Live Transcript Companion)** — Priority 88% [Professionalism]
+  - *Implemented in*: `tts_hud.py`, `tests/test_tts_suite.py`
+  - *Details*: Extracted embedded transcript deck into `LiveTranscriptWindow` (independent 380px companion window) with draggable header, search filtering, and clickable jump-to-segment, keeping the main HUD strictly compact.
+- [x] **Closed Captions (`CC`) / Movie Subtitles Overlay Window** — Priority 90% [Professionalism]
+  - *Implemented in*: `tts_hud.py`, `tts-settings.py`, `tts_text_processor.py`, `tests/test_tts_suite.py`
+  - *Details*: Floating video-style subtitle overlay (`SubtitlesWindow`) displaying spoken text with real-time word-level karaoke highlighting (vivid current word, dimmed past words). Default middle-bottom position with customizable text/bg colors, font size, opacity, and click-through mode.
+- [x] **Settings Studio & Popup Buttons Dead-End Elimination & View Modes** — Priority 92% [Best practices]
+  - *Implemented in*: `tts-settings.py`, `tts_hud.py`, `tests/test_tts_suite.py`
+  - *Details*: In "Minimal" preset, always preserved `chk_btn_more: True` and `chk_btn_settings: True`; added deck right-click `contextMenuEvent` for instant access to Settings Studio. Added Compact (icon-only + tooltips) vs Comfortable (icon + text labels) view modes with hotkey <kbd>V</kbd>. Default look set to "Enable All".
 
 #### Phase 16 (Always-on-Top Stacking, More Tools Stability & Per-Language Speed Memory)
 - [x] **Always-on-Top Stacking Across Application Windows (`_ensure_stays_on_top`)** — Priority 93% [Professionalism]

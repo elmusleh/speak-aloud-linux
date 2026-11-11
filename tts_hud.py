@@ -18,17 +18,20 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from PyQt6.QtCore import (
     QByteArray,
+    QEasingCurve,
     QPoint,
     QRectF,
     QSize,
     Qt,
     QTimer,
+    QVariantAnimation,
     pyqtSignal,
 )
 from PyQt6.QtGui import (
     QColor,
     QCursor,
     QFont,
+    QGuiApplication,
     QIcon,
     QPainter,
     QPainterPath,
@@ -40,8 +43,10 @@ from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMenu,
     QPushButton,
     QScrollArea,
@@ -165,9 +170,59 @@ LUCIDE_SVGS: Dict[str, str] = {
         '<circle cx="19" cy="12" r="1.5" fill="{color}" stroke="{color}" stroke-width="1.5"/>'
         '<circle cx="5" cy="12" r="1.5" fill="{color}" stroke="{color}" stroke-width="1.5"/>'
     ),
+    'subtitles': (
+        '<path d="M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M7 15h4M15 15h2M7 11h2M13 11h4" stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
+    ),
+    'layers': (
+        '<polygon points="12 2 2 7 12 12 22 7 12 2" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<polyline points="2 17 12 22 22 17" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<polyline points="2 12 12 17 22 12" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    ),
+    'moon': (
+        '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    ),
+    'headphones': (
+        '<path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    ),
 }
 
 _ICON_CACHE: Dict[Tuple[str, str, int], QIcon] = {}
+
+
+def play_haptic_click() -> None:
+    """Play a subtle 5ms tactile audio feedback tick on HUD button press or transport action."""
+    try:
+        from tts_text_processor import read_bool_config
+        if not read_bool_config('hud_haptic_feedback', True):
+            return
+    except Exception:
+        pass
+    sound_path = '/usr/share/sounds/freedesktop/stereo/onboard-key-feedback.oga'
+    if not os.path.exists(sound_path):
+        sound_path = '/usr/share/sounds/freedesktop/stereo/bell.oga'
+    if os.path.exists(sound_path):
+        try:
+            if shutil.which('paplay'):
+                subprocess.Popen(
+                    ['paplay', '--volume=25000', sound_path],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            elif shutil.which('pw-play'):
+                subprocess.Popen(
+                    ['pw-play', '--volume=0.30', sound_path],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            elif shutil.which('canberra-gtk-play'):
+                subprocess.Popen(
+                    ['canberra-gtk-play', '-f', sound_path],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        except Exception:
+            pass
 
 
 def lucide_pixmap(name: str, color: str = '#F3F4F6', size: int = 18) -> QPixmap:
@@ -313,6 +368,28 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             QPushButton.utilBtn:checked {
                 background-color: rgba(99, 102, 241, 0.15);
                 border-color: #6366F1;
+            }
+            QPushButton.utilBtnComfortable {
+                background-color: #F1F5F9;
+                border: 1px solid rgba(0, 0, 0, 0.10);
+                border-radius: 6px;
+                min-width: 50px;
+                min-height: 24px;
+                max-height: 24px;
+                padding: 1px 7px;
+                font-size: 11px;
+                font-weight: 600;
+                color: #334155;
+            }
+            QPushButton.utilBtnComfortable:hover {
+                background-color: #E2E8F0;
+                border-color: #6366F1;
+                color: #1E293B;
+            }
+            QPushButton.utilBtnComfortable:checked {
+                background-color: rgba(99, 102, 241, 0.18);
+                border-color: #6366F1;
+                color: #4338CA;
             }
             #queueBanner {
                 background-color: rgba(99, 102, 241, 0.10);
@@ -613,6 +690,28 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             background-color: rgba(99, 102, 241, 0.25);
             border-color: #6366F1;
         }
+        QPushButton.utilBtnComfortable {
+            background-color: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.10);
+            border-radius: 6px;
+            min-width: 50px;
+            min-height: 24px;
+            max-height: 24px;
+            padding: 1px 7px;
+            font-size: 11px;
+            font-weight: 600;
+            color: #E2E8F0;
+        }
+        QPushButton.utilBtnComfortable:hover {
+            background-color: rgba(255, 255, 255, 0.12);
+            border-color: #818CF8;
+            color: #FFFFFF;
+        }
+        QPushButton.utilBtnComfortable:checked {
+            background-color: rgba(99, 102, 241, 0.35);
+            border-color: #6366F1;
+            color: #FFFFFF;
+        }
         #queueBanner {
             background-color: rgba(99, 102, 241, 0.12);
             color: #A5B4FC;
@@ -845,6 +944,187 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             background-color: #6366F1;
             color: #FFFFFF;
         }
+    """
+
+
+def get_transcript_stylesheet(theme: str = 'dark') -> str:
+    """Return dark or light stylesheet for LiveTranscriptWindow companion window."""
+    if theme == 'light':
+        return """
+            #transcriptCard {
+                background-color: #FFFFFF;
+                border: 1px solid rgba(0, 0, 0, 0.14);
+                border-radius: 12px;
+            }
+            #transcriptHeader {
+                background-color: #F8FAFC;
+                border-top-left-radius: 11px;
+                border-top-right-radius: 11px;
+                border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+            }
+            #transcriptHeaderTitle {
+                color: #1E293B;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            #transcriptCountBadge {
+                background-color: rgba(99, 102, 241, 0.15);
+                color: #4338CA;
+                font-size: 11px;
+                font-weight: 600;
+                padding: 1px 7px;
+                border-radius: 9px;
+            }
+            #transcriptSearch {
+                background-color: #F1F5F9;
+                border: 1px solid rgba(0, 0, 0, 0.10);
+                border-radius: 6px;
+                color: #1E293B;
+                font-size: 11px;
+                padding: 3px 8px;
+            }
+            #transcriptSearch:focus {
+                border-color: #6366F1;
+                background-color: #FFFFFF;
+            }
+            QPushButton.transcriptMiniBtn {
+                background-color: #F1F5F9;
+                border: 1px solid rgba(0, 0, 0, 0.08);
+                border-radius: 5px;
+                min-width: 24px;
+                max-width: 24px;
+                min-height: 24px;
+                max-height: 24px;
+                padding: 0px;
+            }
+            QPushButton.transcriptMiniBtn:hover {
+                background-color: #E2E8F0;
+                border-color: rgba(0, 0, 0, 0.15);
+            }
+            #transcriptScroll, #transcriptListWidget {
+                background: transparent;
+                border: none;
+            }
+            QFrame.transcriptRow {
+                background-color: #F8FAFC;
+                border: 1px solid rgba(0, 0, 0, 0.07);
+                border-radius: 6px;
+            }
+            QFrame.transcriptRow:hover {
+                background-color: #F1F5F9;
+                border-color: rgba(99, 102, 241, 0.35);
+            }
+            QFrame.transcriptRowActive {
+                background-color: rgba(99, 102, 241, 0.10);
+                border: 1.5px solid #6366F1;
+                border-radius: 6px;
+            }
+            QLabel.transcriptText {
+                color: #334155;
+                font-size: 11px;
+            }
+            QLabel.transcriptTextActive {
+                color: #0F172A;
+                font-size: 11px;
+                font-weight: 600;
+            }
+        """
+    return """
+        #transcriptCard {
+            background-color: #16181E;
+            border: 1px solid rgba(255, 255, 255, 0.10);
+            border-radius: 12px;
+        }
+        #transcriptHeader {
+            background-color: #1A1D26;
+            border-top-left-radius: 11px;
+            border-top-right-radius: 11px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        #transcriptHeaderTitle {
+            color: #F3F4F6;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        #transcriptCountBadge {
+            background-color: rgba(99, 102, 241, 0.20);
+            color: #A5B4FC;
+            font-size: 11px;
+            font-weight: 600;
+            padding: 1px 7px;
+            border-radius: 9px;
+        }
+        #transcriptSearch {
+            background-color: #1E212B;
+            border: 1px solid rgba(255, 255, 255, 0.10);
+            border-radius: 6px;
+            color: #F3F4F6;
+            font-size: 11px;
+            padding: 3px 8px;
+        }
+        #transcriptSearch:focus {
+            border-color: #6366F1;
+            background-color: #181A22;
+        }
+        QPushButton.transcriptMiniBtn {
+            background-color: #1E212B;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 5px;
+            min-width: 24px;
+            max-width: 24px;
+            min-height: 24px;
+            max-height: 24px;
+            padding: 0px;
+        }
+        QPushButton.transcriptMiniBtn:hover {
+            background-color: rgba(255, 255, 255, 0.12);
+            border-color: rgba(255, 255, 255, 0.18);
+        }
+        #transcriptScroll, #transcriptListWidget {
+            background: transparent;
+            border: none;
+        }
+        QFrame.transcriptRow {
+            background-color: #181B24;
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            border-radius: 6px;
+        }
+        QFrame.transcriptRow:hover {
+            background-color: #222634;
+            border-color: rgba(99, 102, 241, 0.45);
+        }
+        QFrame.transcriptRowActive {
+            background-color: rgba(99, 102, 241, 0.20);
+            border: 1.5px solid #6366F1;
+            border-radius: 6px;
+        }
+        QLabel.transcriptText {
+            color: #D1D5DB;
+            font-size: 11px;
+        }
+        QLabel.transcriptTextActive {
+            color: #FFFFFF;
+            font-size: 11px;
+            font-weight: 600;
+        }
+    """
+
+
+def get_subtitles_stylesheet(bg_rgba: str = 'rgba(10, 12, 16, 0.88)', text_color: str = '#FFFFFF', font_size_pt: int = 16) -> str:
+    """Return CSS for SubtitlesWindow / ClosedCaptionsOverlay."""
+    return f"""
+        #subtitlesCard {{
+            background-color: {bg_rgba};
+            border: 1.5px solid rgba(255, 255, 255, 0.18);
+            border-radius: 12px;
+        }}
+        #subtitlesText {{
+            color: {text_color};
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            font-size: {font_size_pt}pt;
+            font-weight: 600;
+            line-height: 1.45;
+        }}
     """
 
 
@@ -1962,6 +2242,480 @@ class QueueManagerWindow(QWidget):
             event.accept()
 
 
+
+# ── Closed Captions / Subtitles Overlay (SubtitlesWindow) ─────────────────────
+
+class SubtitlesWindow(QWidget):
+    """
+    Floating, translucent, movie-style subtitle / Closed Captions (CC) overlay
+    with real-time word-level karaoke tracking.
+    """
+    def __init__(self, controller: MPVTimelineController, config_dir: Optional[str] = None):
+        super().__init__(None)
+        self.controller = controller
+        self.config_dir = config_dir or CONFIG_DIR
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+
+        self._segment_words: Dict[int, List[Dict[str, Any]]] = {}
+        self._current_session_id: str = ''
+        self._active_idx: int = -1
+        self._active_text: str = ''
+        self._last_word_idx: int = -2
+        self.position_mode: str = 'bottom_center'
+        self.karaoke_enabled: bool = True
+
+        self._build_ui()
+        self.load_settings()
+
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 6, 12, 6)
+
+        self.card = QFrame(self)
+        self.card.setObjectName('subtitlesCard')
+        card_layout = QVBoxLayout(self.card)
+        card_layout.setContentsMargins(18, 10, 18, 10)
+
+        self.lbl_text = QLabel('')
+        self.lbl_text.setObjectName('subtitlesText')
+        self.lbl_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_text.setWordWrap(True)
+        card_layout.addWidget(self.lbl_text)
+
+        layout.addWidget(self.card)
+
+    def load_settings(self):
+        try:
+            store = TTSSettingsStore(self.config_dir)
+            st = store.load()
+        except Exception:
+            st = {}
+
+        click_through = st.get('subtitles_click_through', 'yes') == 'yes'
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, click_through)
+
+        self.position_mode = st.get('subtitles_position', 'bottom_center').lower()
+        self.karaoke_enabled = st.get('subtitles_karaoke', 'yes') == 'yes'
+        try:
+            font_size = int(st.get('subtitles_font_size', '16'))
+        except Exception:
+            font_size = 16
+        text_color = st.get('subtitles_text_color', '#FFFFFF')
+        bg_color = st.get('subtitles_bg_color', '#0A0C10')
+        try:
+            bg_opacity = float(st.get('subtitles_bg_opacity', '0.85'))
+        except Exception:
+            bg_opacity = 0.85
+
+        hex_clean = bg_color.lstrip('#')
+        if len(hex_clean) == 6:
+            r = int(hex_clean[0:2], 16)
+            g = int(hex_clean[2:4], 16)
+            b = int(hex_clean[4:6], 16)
+            bg_rgba = f"rgba({r}, {g}, {b}, {bg_opacity:.2f})"
+        else:
+            bg_rgba = f"rgba(10, 12, 16, {bg_opacity:.2f})"
+
+        self.setStyleSheet(get_subtitles_stylesheet(bg_rgba=bg_rgba, text_color=text_color, font_size_pt=font_size))
+        self.reposition()
+
+    def reposition(self):
+        screen = QGuiApplication.primaryScreen()
+        if not screen:
+            return
+        geo = screen.availableGeometry()
+
+        max_w = min(850, geo.width() - 80)
+        self.setMinimumWidth(320)
+        self.setMaximumWidth(max_w)
+        self.adjustSize()
+
+        w = self.width()
+        h = self.height()
+
+        if self.position_mode == 'top_center':
+            x = geo.left() + (geo.width() - w) // 2
+            y = geo.top() + 45
+        elif self.position_mode == 'bottom_left':
+            x = geo.left() + 40
+            y = geo.bottom() - h - 65
+        elif self.position_mode == 'bottom_right':
+            x = geo.right() - w - 40
+            y = geo.bottom() - h - 65
+        elif self.position_mode == 'top_left':
+            x = geo.left() + 40
+            y = geo.top() + 45
+        elif self.position_mode == 'top_right':
+            x = geo.right() - w - 40
+            y = geo.top() + 45
+        else:  # 'bottom_center' (default)
+            x = geo.left() + (geo.width() - w) // 2
+            y = geo.bottom() - h - 65
+
+        self.move(x, y)
+
+    def sync_audio(
+        self,
+        session_id: str,
+        chunks_meta: List[dict],
+        active_idx: int,
+        current_time: float,
+        chunk_durations: List[float],
+    ):
+        if not self.isVisible():
+            return
+        if session_id != self._current_session_id:
+            self._current_session_id = session_id
+            if not self._segment_words:
+                self._segment_words.clear()
+            self._active_idx = -1
+            self._active_text = ''
+            self._last_word_idx = -2
+
+        if not chunks_meta or active_idx < 0 or active_idx >= len(chunks_meta):
+            self.lbl_text.setText('')
+            return
+
+        raw_text = str(chunks_meta[active_idx].get('text', '')).strip()
+
+        # Check words json for karaoke
+        if active_idx not in self._segment_words:
+            pad = f'{active_idx:03d}'
+            wpath = os.path.join(WORK_DIR, f'seg_{pad}.words.json')
+            if os.path.isfile(wpath):
+                try:
+                    with open(wpath, 'r', encoding='utf-8') as wf:
+                        self._segment_words[active_idx] = json.load(wf)
+                except Exception:
+                    self._segment_words[active_idx] = []
+            else:
+                self._segment_words[active_idx] = []
+
+        words = self._segment_words.get(active_idx, [])
+        if not words or not self.karaoke_enabled:
+            if self._active_idx != active_idx or self._active_text != raw_text:
+                self._active_idx = active_idx
+                self._active_text = raw_text
+                self.lbl_text.setText(f"<span>{html.escape(raw_text)}</span>")
+                self.reposition()
+            return
+
+        # Calculate offset in current segment
+        seg_start = 0.0
+        for i in range(active_idx):
+            if i < len(chunk_durations):
+                seg_start += chunk_durations[i]
+        sec_in_seg = max(0.0, current_time - seg_start)
+
+        active_w_idx = -1
+        for widx, w in enumerate(words):
+            if w.get('start', 0.0) <= sec_in_seg <= w.get('end', 0.0):
+                active_w_idx = widx
+                break
+        if active_w_idx == -1 and words and sec_in_seg >= words[-1].get('end', 0.0):
+            active_w_idx = len(words) - 1
+
+        if active_w_idx == self._last_word_idx and self._active_idx == active_idx:
+            return
+
+        self._last_word_idx = active_w_idx
+        self._active_idx = active_idx
+
+        parts = []
+        for widx, w in enumerate(words):
+            w_esc = html.escape(str(w.get('word', '')))
+            if widx < active_w_idx:
+                parts.append(f"<span style='color: rgba(255, 255, 255, 0.55);'>{w_esc}</span>")
+            elif widx == active_w_idx:
+                parts.append(
+                    f"<span style='background-color: #4F46E5; color: #FFFFFF; font-weight: 700; "
+                    f"border-radius: 4px; padding: 2px 6px;'>{w_esc}</span>"
+                )
+            else:
+                parts.append(f"<span style='color: #FFFFFF;'>{w_esc}</span>")
+
+        self.lbl_text.setText(' '.join(parts))
+        self.reposition()
+
+
+# ── Live Interactive Transcript Companion Window (LiveTranscriptWindow) ───────
+
+class LiveTranscriptWindow(QWidget):
+    """
+    Independent floating companion window for Live Interactive Transcript and word karaoke.
+    Keeps the main player popup compact while providing full interactive sentence seeking and search.
+    """
+    def __init__(self, controller: MPVTimelineController, config_dir: Optional[str] = None):
+        super().__init__(None)
+        self.controller = controller
+        self.config_dir = config_dir or CONFIG_DIR
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setFixedWidth(380)
+        self.setMinimumHeight(240)
+        self.setMaximumHeight(440)
+
+        self._dragging = False
+        self._drag_offset = QPoint(0, 0)
+        self._current_theme: str = ''
+        self._transcript_session_id: str = ''
+        self._transcript_active_idx: int = -1
+        self._transcript_rows: List[QFrame] = []
+        self._segment_words: Dict[int, List[Dict[str, Any]]] = {}
+        self._search_query: str = ''
+
+        self._build_ui()
+        self._restore_position()
+
+    def _build_ui(self):
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(8, 8, 8, 8)
+
+        self.card = QFrame(self)
+        self.card.setObjectName('transcriptCard')
+        card_layout = QVBoxLayout(self.card)
+        card_layout.setContentsMargins(0, 0, 0, 0)
+        card_layout.setSpacing(0)
+
+        # Header (Draggable)
+        self.header = QFrame(self.card)
+        self.header.setObjectName('transcriptHeader')
+        self.header.setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
+        h_layout = QHBoxLayout(self.header)
+        h_layout.setContentsMargins(12, 8, 8, 8)
+        h_layout.setSpacing(6)
+
+        self.header_icon_lbl = QLabel()
+        self.header_icon_lbl.setPixmap(lucide_pixmap('scroll-text', '#818CF8', 16))
+        h_layout.addWidget(self.header_icon_lbl)
+
+        title_lbl = QLabel('Live Transcript')
+        title_lbl.setObjectName('transcriptHeaderTitle')
+        h_layout.addWidget(title_lbl)
+
+        self.count_badge = QLabel('0')
+        self.count_badge.setObjectName('transcriptCountBadge')
+        h_layout.addWidget(self.count_badge)
+        h_layout.addStretch(1)
+
+        self.search_edit = QLineEdit(self.header)
+        self.search_edit.setObjectName('transcriptSearch')
+        self.search_edit.setPlaceholderText('Filter transcript…')
+        self.search_edit.setFixedWidth(120)
+        self.search_edit.textChanged.connect(self._on_search_changed)
+        h_layout.addWidget(self.search_edit)
+
+        self.btn_close = QPushButton(self.header)
+        self.btn_close.setProperty('class', 'transcriptMiniBtn')
+        self.btn_close.setIcon(lucide_icon('x', '#9CA3AF', 14))
+        self.btn_close.setToolTip('Close Live Transcript')
+        self.btn_close.clicked.connect(self.hide)
+        h_layout.addWidget(self.btn_close)
+
+        card_layout.addWidget(self.header)
+
+        # Scroll Area with Rows
+        self.transcript_scroll = QScrollArea(self.card)
+        self.transcript_scroll.setObjectName('transcriptScroll')
+        self.transcript_scroll.setWidgetResizable(True)
+        self.transcript_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        self.transcript_list_widget = QWidget()
+        self.transcript_list_widget.setObjectName('transcriptListWidget')
+        self.transcript_list_layout = QVBoxLayout(self.transcript_list_widget)
+        self.transcript_list_layout.setContentsMargins(6, 6, 6, 6)
+        self.transcript_list_layout.setSpacing(5)
+        self.transcript_scroll.setWidget(self.transcript_list_widget)
+
+        card_layout.addWidget(self.transcript_scroll)
+        outer.addWidget(self.card)
+        self.apply_theme()
+
+    def _restore_position(self):
+        pos = load_ui_positions().get('live_transcript')
+        if pos and isinstance(pos.get('x'), int) and isinstance(pos.get('y'), int):
+            self.move(pos['x'], pos['y'])
+            self._clamp_to_screens()
+        else:
+            screen = QGuiApplication.primaryScreen()
+            if screen:
+                geo = screen.availableGeometry()
+                self.move(geo.left() + 50, geo.bottom() - 320)
+
+    def _clamp_to_screens(self):
+        screens = QGuiApplication.screens()
+        if not screens:
+            return
+        geo = self.frameGeometry()
+        on_screen = any(s.availableGeometry().intersects(geo) for s in screens)
+        if not on_screen:
+            primary = QGuiApplication.primaryScreen()
+            if primary:
+                pgeo = primary.availableGeometry()
+                self.move(pgeo.left() + 50, pgeo.bottom() - 320)
+
+    def apply_theme(self, theme: str = 'dark'):
+        self._current_theme = theme
+        self.setStyleSheet(get_transcript_stylesheet(theme))
+        color = '#4F46E5' if theme == 'light' else '#818CF8'
+        self.header_icon_lbl.setPixmap(lucide_pixmap('scroll-text', color, 16))
+
+    def _on_search_changed(self, text: str):
+        self._search_query = text.strip().lower()
+        self._filter_rows()
+
+    def _filter_rows(self):
+        for idx, row in enumerate(self._transcript_rows):
+            lbl = row.findChild(QLabel)
+            if lbl:
+                t = (lbl.toolTip() or lbl.text()).lower()
+                row.setVisible(self._search_query in t if self._search_query else True)
+
+    def _sync_transcript(self, session_id: str, chunks_meta: List[dict], active_idx: int):
+        if session_id != self._transcript_session_id or len(self._transcript_rows) != len(chunks_meta):
+            self._transcript_session_id = session_id
+            self._transcript_active_idx = -1
+            self._transcript_rows.clear()
+            self._segment_words.clear()
+            while self.transcript_list_layout.count():
+                child = self.transcript_list_layout.takeAt(0)
+                if child.widget():
+                    child.widget().deleteLater()
+
+            self.count_badge.setText(str(len(chunks_meta)))
+            for idx, cmeta in enumerate(chunks_meta):
+                row = QFrame()
+                row.setProperty('class', 'transcriptRow')
+                row.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+                rl = QHBoxLayout(row)
+                rl.setContentsMargins(8, 6, 8, 6)
+                rl.setSpacing(6)
+
+                lang_tag = str(cmeta.get('lang', 'en')).upper()
+                txt = str(cmeta.get('text', '')).strip()
+                snippet = txt if len(txt) <= 95 else txt[:92].rstrip() + '…'
+                lbl = QLabel(f'{idx + 1}. [{lang_tag}] {snippet}')
+                lbl.setObjectName(f'transcriptLbl_{idx}')
+                lbl.setProperty('class', 'transcriptText')
+                lbl.setWordWrap(True)
+                lbl.setToolTip(txt)
+                rl.addWidget(lbl, 1)
+
+                row.mousePressEvent = lambda e, i=idx: (
+                    (play_haptic_click(), self.controller.jump_to_segment(i)) if e.button() == Qt.MouseButton.LeftButton else None
+                )
+                self.transcript_list_layout.addWidget(row)
+                self._transcript_rows.append(row)
+            self.transcript_list_layout.addStretch(1)
+            self._filter_rows()
+
+        # Update row active state styling when segment index changes
+        if active_idx != self._transcript_active_idx and 0 <= active_idx < len(self._transcript_rows):
+            prev_idx = self._transcript_active_idx
+            self._transcript_active_idx = active_idx
+            if 0 <= prev_idx < len(self._transcript_rows) and prev_idx < len(chunks_meta):
+                prev_row = self._transcript_rows[prev_idx]
+                prev_row.setProperty('class', 'transcriptRow')
+                prev_row.style().unpolish(prev_row)
+                prev_row.style().polish(prev_row)
+                prev_lbl = prev_row.findChild(QLabel)
+                if prev_lbl is not None:
+                    prev_lang = str(chunks_meta[prev_idx].get('lang', 'en')).upper()
+                    prev_txt = str(chunks_meta[prev_idx].get('text', '')).strip()
+                    prev_snip = prev_txt if len(prev_txt) <= 95 else prev_txt[:92].rstrip() + '…'
+                    prev_lbl.setText(f'{prev_idx + 1}. [{prev_lang}] {prev_snip}')
+                    prev_lbl.setProperty('class', 'transcriptText')
+                    prev_lbl.style().unpolish(prev_lbl)
+                    prev_lbl.style().polish(prev_lbl)
+
+            act_row = self._transcript_rows[active_idx]
+            act_row.setProperty('class', 'transcriptRowActive')
+            act_row.style().unpolish(act_row)
+            act_row.style().polish(act_row)
+            act_lbl = act_row.findChild(QLabel)
+            if act_lbl is not None:
+                act_lbl.setProperty('class', 'transcriptTextActive')
+                act_lbl.style().unpolish(act_lbl)
+                act_lbl.style().polish(act_lbl)
+            self.transcript_scroll.ensureWidgetVisible(self._transcript_rows[active_idx], 0, 24)
+
+        # Dynamic word-level karaoke tracking within the active segment
+        if 0 <= active_idx < len(self._transcript_rows) and active_idx < len(chunks_meta):
+            if active_idx not in self._segment_words:
+                pad = f'{active_idx:03d}'
+                wpath = os.path.join(WORK_DIR, f'seg_{pad}.words.json')
+                if os.path.isfile(wpath):
+                    try:
+                        with open(wpath, 'r', encoding='utf-8') as wf:
+                            self._segment_words[active_idx] = json.load(wf)
+                    except Exception:
+                        self._segment_words[active_idx] = []
+                else:
+                    self._segment_words[active_idx] = []
+
+            words = self._segment_words.get(active_idx, [])
+            if words:
+                seg_start = 0.0
+                for i in range(active_idx):
+                    if i < len(self.controller.chunk_durations):
+                        seg_start += self.controller.chunk_durations[i]
+                sec_in_seg = max(0.0, self.controller.current_time - seg_start)
+
+                active_w_idx = -1
+                for widx, w in enumerate(words):
+                    if w.get('start', 0.0) <= sec_in_seg <= w.get('end', 0.0):
+                        active_w_idx = widx
+                        break
+
+                act_lbl = self._transcript_rows[active_idx].findChild(QLabel)
+                if act_lbl is not None and active_w_idx >= 0:
+                    lang_tag = str(chunks_meta[active_idx].get('lang', 'en')).upper()
+                    is_light = self._current_theme == 'light'
+                    hdr_color = '#4338CA' if is_light else '#818CF8'
+                    past_color = '#64748B' if is_light else '#9CA3AF'
+                    future_color = '#1E293B' if is_light else '#F3F4F6'
+                    parts = [f"<span style='color: {hdr_color}; font-weight: 600;'>{active_idx + 1}. [{lang_tag}]</span>"]
+                    for widx, w in enumerate(words):
+                        w_esc = html.escape(str(w.get('word', '')))
+                        if widx < active_w_idx:
+                            parts.append(f"<span style='color: {past_color};'>{w_esc}</span>")
+                        elif widx == active_w_idx:
+                            parts.append(f"<span style='background-color: #4F46E5; color: #FFFFFF; font-weight: 700; border-radius: 3px; padding: 1px 4px;'>{w_esc}</span>")
+                        else:
+                            parts.append(f"<span style='color: {future_color};'>{w_esc}</span>")
+                    act_lbl.setText(' '.join(parts))
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.header.underMouse():
+            self._dragging = True
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self.header.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
+            event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self._dragging:
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+
+    def mouseReleaseEvent(self, event):
+        if self._dragging:
+            self._dragging = False
+            self.header.setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
+            save_ui_position('live_transcript', self.x(), self.y())
+            event.accept()
+
+
 # ── Floating On-Screen Player HUD (FloatingPlayerUI + ChunkedProgressUI) ──────
 
 class FloatingPlayerWindow(QWidget):
@@ -1987,8 +2741,6 @@ class FloatingPlayerWindow(QWidget):
         self._chunks_completed_at: float = 0.0
         self._transcript_session_id: str = ''
         self._transcript_active_idx: int = -1
-        self._transcript_rows: List[QFrame] = []
-        self._segment_words: Dict[int, List[Dict[str, Any]]] = {}
         self._current_theme: str = ''
         self.manually_opened: bool = False
         self.sleep_timer_seconds: int = 0
@@ -1997,6 +2749,12 @@ class FloatingPlayerWindow(QWidget):
         self._last_active_time: float = time.time()
         self._last_daemon_state: str = 'IDLE'
         self._last_state_data: Dict[str, Any] = {}
+        self._drawer_anim: Optional[QVariantAnimation] = None
+
+        # Decoupled independent companion windows (preserves compact HUD height)
+        self.transcript_window = LiveTranscriptWindow(self.controller, config_dir=self.config_dir)
+        self.transcript_box = self.transcript_window  # Alias for backward compatibility
+        self.subtitles_window = SubtitlesWindow(self.controller, config_dir=self.config_dir)
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -2164,58 +2922,64 @@ class FloatingPlayerWindow(QWidget):
         self.tools_layout.setSpacing(6)
 
         # Add Selection to Queue (+)
-        self.btn_enqueue = self._make_util_btn('plus', 'Add highlighted selection to Queue')
-        self.btn_enqueue.clicked.connect(self.queue_window.enqueue_current_selection)
+        self.btn_enqueue = self._make_util_btn('plus', 'Add highlighted selection to Queue (Hotkey: +)', label_text='Queue')
+        self.btn_enqueue.clicked.connect(lambda: (play_haptic_click(), self.queue_window.enqueue_current_selection()))
         self.tools_layout.addWidget(self.btn_enqueue)
 
         # Toggle Live Interactive Transcript (scroll-text)
-        self.btn_transcript = self._make_util_btn('scroll-text', 'Show / Hide Live Transcript (Hotkey: T)')
+        self.btn_transcript = self._make_util_btn('scroll-text', 'Show / Hide Live Transcript (Hotkey: T)', label_text='Transcript')
         self.btn_transcript.setCheckable(True)
         self.btn_transcript.clicked.connect(self._toggle_transcript)
         self.tools_layout.addWidget(self.btn_transcript)
 
+        # Toggle Subtitles / Closed Captions (subtitles)
+        self.btn_cc = self._make_util_btn('subtitles', 'Closed Captions / Subtitles Overlay (Hotkey: C)', label_text='Subtitles')
+        self.btn_cc.setCheckable(True)
+        self.btn_cc.clicked.connect(self._toggle_subtitles)
+        self.tools_layout.addWidget(self.btn_cc)
+
         # Toggle Queue Window (list-music)
-        self.btn_queue = self._make_util_btn('list-music', 'Show / Hide Playback Queue (Hotkey: Q)')
+        self.btn_queue = self._make_util_btn('list-music', 'Show / Hide Playback Queue (Hotkey: Q)', label_text='Playlist')
         self.btn_queue.setCheckable(True)
         self.btn_queue.clicked.connect(self._toggle_queue_window)
         self.tools_layout.addWidget(self.btn_queue)
 
         # OCR Screen Region Speak (scan)
-        self.btn_ocr = self._make_util_btn('scan', 'Read Screen Region via OCR (Hotkey: O)')
-        self.btn_ocr.clicked.connect(self._on_ocr_clicked)
+        self.btn_ocr = self._make_util_btn('scan', 'Read Screen Region via OCR (Hotkey: O)', label_text='OCR')
+        self.btn_ocr.clicked.connect(lambda: (play_haptic_click(), self._on_ocr_clicked()))
         self.tools_layout.addWidget(self.btn_ocr)
 
         # Save Audio as MP3 (download)
-        self.btn_save = self._make_util_btn('download', 'Save spoken audio as MP3')
-        self.btn_save.clicked.connect(self._on_save_mp3)
+        self.btn_save = self._make_util_btn('download', 'Save spoken audio as MP3', label_text='Save')
+        self.btn_save.clicked.connect(lambda: (play_haptic_click(), self._on_save_mp3()))
         self.tools_layout.addWidget(self.btn_save)
 
         # Bookmark Passage (bookmark)
-        self.btn_bookmark = self._make_util_btn('bookmark', 'Bookmark current passage & timestamp (Hotkey: B)')
-        self.btn_bookmark.clicked.connect(self._on_bookmark_clicked)
+        self.btn_bookmark = self._make_util_btn('bookmark', 'Bookmark current passage & timestamp (Hotkey: B)', label_text='Bookmark')
+        self.btn_bookmark.clicked.connect(lambda: (play_haptic_click(), self._on_bookmark_clicked()))
         self.tools_layout.addWidget(self.btn_bookmark)
 
         # Export to Anki Flashcard (layers)
-        self.btn_anki = self._make_util_btn('layers', 'Export passage to Anki Flashcard (Hotkey: A)')
-        self.btn_anki.clicked.connect(self._on_anki_clicked)
+        self.btn_anki = self._make_util_btn('layers', 'Export passage to Anki Flashcard (Hotkey: A)', label_text='Anki')
+        self.btn_anki.clicked.connect(lambda: (play_haptic_click(), self._on_anki_clicked()))
         self.tools_layout.addWidget(self.btn_anki)
 
         # Sleep / Pomodoro Timer (moon)
-        self.btn_sleep = self._make_util_btn('moon', 'Sleep Timer: Off (Click / Z to cycle: 15m, 30m, 45m, 60m, End)')
+        self.btn_sleep = self._make_util_btn('moon', 'Sleep Timer: Off (Click / Z to cycle: 15m, 30m, 45m, 60m, End)', label_text='Sleep')
         self.btn_sleep.setCheckable(True)
-        self.btn_sleep.clicked.connect(self._cycle_sleep_timer)
+        self.btn_sleep.clicked.connect(lambda: (play_haptic_click(), self._cycle_sleep_timer()))
         self.btn_sleep.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.btn_sleep.customContextMenuRequested.connect(self._show_sleep_context_menu)
         self.tools_layout.addWidget(self.btn_sleep)
 
         # Audio Output Device Selector (headphones)
-        self.btn_audio_device = self._make_util_btn('headphones', 'Audio Output Device (Switch speakers / headphones)')
-        self.btn_audio_device.clicked.connect(self._show_audio_devices_menu)
+        self.btn_audio_device = self._make_util_btn('headphones', 'Audio Output Device (Switch speakers / headphones)', label_text='Audio')
+        self.btn_audio_device.clicked.connect(lambda: (play_haptic_click(), self._show_audio_devices_menu()))
         self.tools_layout.addWidget(self.btn_audio_device)
 
         # Open Settings (sliders)
-        self.btn_settings = self._make_util_btn('sliders', 'Open TTS Settings')
-        self.btn_settings.clicked.connect(self._on_open_settings)
+        self.btn_settings = self._make_util_btn('sliders', 'Open TTS Settings Studio', label_text='Settings')
+        self.btn_settings.clicked.connect(lambda: (play_haptic_click(), self._on_open_settings()))
         self.tools_layout.addWidget(self.btn_settings)
 
         self.tools_box.setVisible(False)
@@ -2257,41 +3021,6 @@ class FloatingPlayerWindow(QWidget):
 
         self.chunk_box.setVisible(False)
         deck_layout.addWidget(self.chunk_box)
-
-        # ── Row 6: Collapsible Interactive Transcript Drawer ──────────────────
-        self.transcript_box = QFrame(self.deck)
-        self.transcript_box.setObjectName('transcriptBox')
-        tb_layout = QVBoxLayout(self.transcript_box)
-        tb_layout.setContentsMargins(8, 8, 8, 8)
-        tb_layout.setSpacing(6)
-
-        tb_hdr = QHBoxLayout()
-        tb_hdr.setContentsMargins(2, 0, 2, 0)
-        self.lbl_transcript_hdr = QLabel('Live Transcript (click sentence to jump)')
-        self.lbl_transcript_hdr.setObjectName('transcriptHeader')
-        tb_hdr.addWidget(self.lbl_transcript_hdr)
-        tb_hdr.addStretch(1)
-        self.lbl_hotkey_hint = QLabel('Space · ←/→ · [/]')
-        self.lbl_hotkey_hint.setObjectName('hotkeyHint')
-        tb_hdr.addWidget(self.lbl_hotkey_hint)
-        tb_layout.addLayout(tb_hdr)
-
-        self.transcript_scroll = QScrollArea(self.transcript_box)
-        self.transcript_scroll.setObjectName('transcriptScroll')
-        self.transcript_scroll.setWidgetResizable(True)
-        self.transcript_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.transcript_scroll.setFixedHeight(130)
-
-        self.transcript_list_widget = QWidget()
-        self.transcript_list_widget.setObjectName('transcriptListWidget')
-        self.transcript_list_layout = QVBoxLayout(self.transcript_list_widget)
-        self.transcript_list_layout.setContentsMargins(2, 2, 2, 2)
-        self.transcript_list_layout.setSpacing(4)
-        self.transcript_scroll.setWidget(self.transcript_list_widget)
-        tb_layout.addWidget(self.transcript_scroll)
-
-        self.transcript_box.setVisible(False)
-        deck_layout.addWidget(self.transcript_box)
 
         outer.addWidget(self.deck)
         self.apply_theme()
@@ -2346,6 +3075,7 @@ class FloatingPlayerWindow(QWidget):
         drawer_buttons_map = {
             'enqueue': getattr(self, 'btn_enqueue', None),
             'transcript': getattr(self, 'btn_transcript', None),
+            'cc': getattr(self, 'btn_cc', None),
             'queue': getattr(self, 'btn_queue', None),
             'ocr': getattr(self, 'btn_ocr', None),
             'save': getattr(self, 'btn_save', None),
@@ -2359,7 +3089,7 @@ class FloatingPlayerWindow(QWidget):
         # Dynamic reordering of drawer buttons if custom order configured
         order_str = st.get('hud_drawer_order', '').strip()
         custom_order = [k.strip() for k in order_str.split(',') if k.strip() in drawer_buttons_map] if order_str else []
-        default_order = ['enqueue', 'transcript', 'queue', 'ocr', 'save', 'bookmark', 'anki', 'sleep', 'audio_device', 'settings']
+        default_order = ['enqueue', 'transcript', 'cc', 'queue', 'ocr', 'save', 'bookmark', 'anki', 'sleep', 'audio_device', 'settings']
         final_order = custom_order + [k for k in default_order if k not in custom_order]
 
         if hasattr(self, 'tools_layout') and hasattr(self, 'tools_box'):
@@ -2372,6 +3102,7 @@ class FloatingPlayerWindow(QWidget):
         drawer_buttons = [
             (drawer_buttons_map['enqueue'], st.get('hud_btn_enqueue', 'yes') == 'yes'),
             (drawer_buttons_map['transcript'], st.get('hud_btn_transcript', 'yes') == 'yes'),
+            (drawer_buttons_map['cc'], st.get('hud_btn_cc', 'yes') == 'yes'),
             (drawer_buttons_map['queue'], st.get('hud_btn_queue', 'yes') == 'yes'),
             (drawer_buttons_map['ocr'], st.get('hud_btn_ocr', 'yes') == 'yes'),
             (drawer_buttons_map['save'], st.get('hud_btn_save', 'yes') == 'yes'),
@@ -2387,6 +3118,47 @@ class FloatingPlayerWindow(QWidget):
                 btn.setVisible(is_vis)
                 if is_vis:
                     visible_drawer_count += 1
+
+        # View Mode: Compact (icon-only + tooltips) vs Comfortable (icon + label)
+        view_mode = st.get('hud_view_mode', getattr(self, 'hud_view_mode', 'compact')).lower()
+        self.hud_view_mode = view_mode
+        is_comfortable = (view_mode == 'comfortable')
+        if is_comfortable:
+            self.setMinimumWidth(380)
+            self.setMaximumWidth(480)
+        else:
+            self.setMinimumWidth(315)
+            self.setFixedWidth(315)
+
+        for btn in (
+            getattr(self, 'btn_enqueue', None),
+            getattr(self, 'btn_transcript', None),
+            getattr(self, 'btn_cc', None),
+            getattr(self, 'btn_queue', None),
+            getattr(self, 'btn_ocr', None),
+            getattr(self, 'btn_save', None),
+            getattr(self, 'btn_bookmark', None),
+            getattr(self, 'btn_anki', None),
+            getattr(self, 'btn_sleep', None),
+            getattr(self, 'btn_audio_device', None),
+            getattr(self, 'btn_settings', None),
+        ):
+            if btn is not None:
+                if is_comfortable:
+                    btn.setProperty('class', 'utilBtnComfortable')
+                    btn.setText(getattr(btn, '_label_text', ''))
+                else:
+                    btn.setProperty('class', 'utilBtn')
+                    btn.setText('')
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+
+        if hasattr(self, 'transcript_window') and hasattr(self, 'btn_transcript'):
+            self.btn_transcript.setChecked(self.transcript_window.isVisible())
+        if hasattr(self, 'subtitles_window') and hasattr(self, 'btn_cc'):
+            self.btn_cc.setChecked(self.subtitles_window.isVisible())
+        if hasattr(self, 'subtitles_window'):
+            self.subtitles_window.load_settings()
 
         # More Tools Drawer Toggle (•••)
         show_more_cfg = (st.get('hud_btn_more', 'yes') == 'yes')
@@ -2716,6 +3488,7 @@ class FloatingPlayerWindow(QWidget):
             getattr(self, 'btn_more', None),
             getattr(self, 'btn_enqueue', None),
             getattr(self, 'btn_transcript', None),
+            getattr(self, 'btn_cc', None),
             getattr(self, 'btn_queue', None),
             getattr(self, 'btn_ocr', None),
             getattr(self, 'btn_save', None),
@@ -2744,20 +3517,12 @@ class FloatingPlayerWindow(QWidget):
         if hasattr(self, 'btn_more'):
             self.btn_more.setIcon(lucide_icon('more-horizontal', icon_color, 14))
 
-        # Re-polish any active transcript rows to match theme
-        if hasattr(self, '_transcript_rows'):
-            for row in self._transcript_rows:
-                try:
-                    row.style().unpolish(row)
-                    row.style().polish(row)
-                    lbl = row.findChild(QLabel)
-                    if lbl is not None:
-                        lbl.style().unpolish(lbl)
-                        lbl.style().polish(lbl)
-                except Exception:
-                    pass
+        if hasattr(self, 'transcript_window'):
+            self.transcript_window.apply_theme(target)
+        if hasattr(self, 'subtitles_window'):
+            self.subtitles_window.load_settings()
 
-    def _make_util_btn(self, icon_name: str, tooltip: str) -> QPushButton:
+    def _make_util_btn(self, icon_name: str, tooltip: str, label_text: str = '') -> QPushButton:
         btn = QPushButton()
         btn.setProperty('class', 'utilBtn')
         btn.setProperty('iconName', icon_name)
@@ -2766,6 +3531,9 @@ class FloatingPlayerWindow(QWidget):
         btn.setIconSize(QSize(14, 14))
         btn.setToolTip(tooltip)
         btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        btn._icon_name = icon_name
+        btn._tooltip_text = tooltip
+        btn._label_text = label_text
         return btn
 
     def _restore_position(self):
@@ -3041,121 +3809,45 @@ class FloatingPlayerWindow(QWidget):
                     self.chunk_box.setVisible(False)
                     self._shrink_to_fit()
 
-        # Sync Interactive Transcript Drawer if visible
-        if self.transcript_box.isVisible():
-            self._sync_transcript(sid, data.get('chunks_meta', []), data.get('active_segment_index', 0))
+        # Sync Interactive Transcript Window if visible
+        if hasattr(self, 'transcript_window') and self.transcript_window.isVisible():
+            self.transcript_window._sync_transcript(sid, data.get('chunks_meta', []), data.get('active_segment_index', 0))
+
+        # Sync Subtitles Overlay if enabled/visible
+        if hasattr(self, 'subtitles_window'):
+            if read_bool_config('subtitles_enabled', False) and is_active and sid != self.user_dismissed_session:
+                if not self.subtitles_window.isVisible():
+                    self.subtitles_window.show()
+            if self.subtitles_window.isVisible():
+                self.subtitles_window.sync_audio(
+                    sid,
+                    data.get('chunks_meta', []),
+                    data.get('active_segment_index', 0),
+                    self.controller.current_time,
+                    self.controller.chunk_durations,
+                )
+
+    @property
+    def _transcript_rows(self) -> List[QFrame]:
+        return self.transcript_window._transcript_rows
+
+    @_transcript_rows.setter
+    def _transcript_rows(self, val: List[QFrame]):
+        self.transcript_window._transcript_rows = val
+
+    @property
+    def _segment_words(self) -> Dict[int, List[Dict[str, Any]]]:
+        if hasattr(self, 'transcript_window'):
+            return self.transcript_window._segment_words
+        return {}
+
+    @_segment_words.setter
+    def _segment_words(self, val: Dict[int, List[Dict[str, Any]]]):
+        if hasattr(self, 'transcript_window'):
+            self.transcript_window._segment_words = val
 
     def _sync_transcript(self, session_id: str, chunks_meta: List[dict], active_idx: int):
-        if session_id != self._transcript_session_id or len(self._transcript_rows) != len(chunks_meta):
-            self._transcript_session_id = session_id
-            self._transcript_active_idx = -1
-            self._transcript_rows.clear()
-            self._segment_words.clear()
-            while self.transcript_list_layout.count():
-                child = self.transcript_list_layout.takeAt(0)
-                if child.widget():
-                    child.widget().deleteLater()
-
-            for idx, cmeta in enumerate(chunks_meta):
-                row = QFrame()
-                row.setProperty('class', 'transcriptRow')
-                row.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-                rl = QHBoxLayout(row)
-                rl.setContentsMargins(7, 5, 7, 5)
-                rl.setSpacing(6)
-
-                lang_tag = str(cmeta.get('lang', 'en')).upper()
-                txt = str(cmeta.get('text', '')).strip()
-                snippet = txt if len(txt) <= 85 else txt[:82].rstrip() + '…'
-                lbl = QLabel(f'{idx + 1}. [{lang_tag}] {snippet}')
-                lbl.setObjectName(f'transcriptLbl_{idx}')
-                lbl.setProperty('class', 'transcriptText')
-                lbl.setWordWrap(True)
-                lbl.setToolTip(txt)
-                rl.addWidget(lbl, 1)
-
-                row.mousePressEvent = lambda e, i=idx: (
-                    self.controller.jump_to_segment(i) if e.button() == Qt.MouseButton.LeftButton else None
-                )
-                self.transcript_list_layout.addWidget(row)
-                self._transcript_rows.append(row)
-            self.transcript_list_layout.addStretch(1)
-
-        # Update row active state styling when segment index changes
-        if active_idx != self._transcript_active_idx and 0 <= active_idx < len(self._transcript_rows):
-            prev_idx = self._transcript_active_idx
-            self._transcript_active_idx = active_idx
-            if 0 <= prev_idx < len(self._transcript_rows) and prev_idx < len(chunks_meta):
-                prev_row = self._transcript_rows[prev_idx]
-                prev_row.setProperty('class', 'transcriptRow')
-                prev_row.style().unpolish(prev_row)
-                prev_row.style().polish(prev_row)
-                prev_lbl = prev_row.findChild(QLabel)
-                if prev_lbl is not None:
-                    prev_lang = str(chunks_meta[prev_idx].get('lang', 'en')).upper()
-                    prev_txt = str(chunks_meta[prev_idx].get('text', '')).strip()
-                    prev_snip = prev_txt if len(prev_txt) <= 85 else prev_txt[:82].rstrip() + '…'
-                    prev_lbl.setText(f'{prev_idx + 1}. [{prev_lang}] {prev_snip}')
-                    prev_lbl.setProperty('class', 'transcriptText')
-                    prev_lbl.style().unpolish(prev_lbl)
-                    prev_lbl.style().polish(prev_lbl)
-
-            act_row = self._transcript_rows[active_idx]
-            act_row.setProperty('class', 'transcriptRowActive')
-            act_row.style().unpolish(act_row)
-            act_row.style().polish(act_row)
-            act_lbl = act_row.findChild(QLabel)
-            if act_lbl is not None:
-                act_lbl.setProperty('class', 'transcriptTextActive')
-                act_lbl.style().unpolish(act_lbl)
-                act_lbl.style().polish(act_lbl)
-            self.transcript_scroll.ensureWidgetVisible(self._transcript_rows[active_idx], 0, 24)
-
-        # Dynamic word-level karaoke tracking within the active segment
-        if 0 <= active_idx < len(self._transcript_rows) and active_idx < len(chunks_meta):
-            if active_idx not in self._segment_words:
-                pad = f'{active_idx:03d}'
-                wpath = os.path.join(WORK_DIR, f'seg_{pad}.words.json')
-                if os.path.isfile(wpath):
-                    try:
-                        with open(wpath, 'r', encoding='utf-8') as wf:
-                            self._segment_words[active_idx] = json.load(wf)
-                    except Exception:
-                        self._segment_words[active_idx] = []
-                else:
-                    self._segment_words[active_idx] = []
-
-            words = self._segment_words.get(active_idx, [])
-            if words:
-                seg_start = 0.0
-                for i in range(active_idx):
-                    if i < len(self.controller.chunk_durations):
-                        seg_start += self.controller.chunk_durations[i]
-                sec_in_seg = max(0.0, self.controller.current_time - seg_start)
-
-                active_w_idx = -1
-                for widx, w in enumerate(words):
-                    if w.get('start', 0.0) <= sec_in_seg <= w.get('end', 0.0):
-                        active_w_idx = widx
-                        break
-
-                act_lbl = self._transcript_rows[active_idx].findChild(QLabel)
-                if act_lbl is not None and active_w_idx >= 0:
-                    lang_tag = str(chunks_meta[active_idx].get('lang', 'en')).upper()
-                    is_light = getattr(self, '_current_theme', '') == 'light'
-                    hdr_color = '#4338CA' if is_light else '#818CF8'
-                    past_color = '#64748B' if is_light else '#9CA3AF'
-                    future_color = '#1E293B' if is_light else '#F3F4F6'
-                    parts = [f"<span style='color: {hdr_color}; font-weight: 600;'>{active_idx + 1}. [{lang_tag}]</span>"]
-                    for widx, w in enumerate(words):
-                        w_esc = html.escape(str(w.get('word', '')))
-                        if widx < active_w_idx:
-                            parts.append(f"<span style='color: {past_color};'>{w_esc}</span>")
-                        elif widx == active_w_idx:
-                            parts.append(f"<span style='background-color: #4F46E5; color: #FFFFFF; font-weight: 700; border-radius: 3px; padding: 1px 4px;'>{w_esc}</span>")
-                        else:
-                            parts.append(f"<span style='color: {future_color};'>{w_esc}</span>")
-                    act_lbl.setText(' '.join(parts))
+        self.transcript_window._sync_transcript(session_id, chunks_meta, active_idx)
 
     def _sync_chunk_pills(self, statuses: List[str]):
         while self.chunk_pills_layout.count():
@@ -3197,12 +3889,14 @@ class FloatingPlayerWindow(QWidget):
     def _on_hero_clicked(self):
         if self.controller.is_loading:
             return
+        play_haptic_click()
         if self.controller.is_at_end:
             self.controller.replay()
         else:
             self.controller.toggle_pause()
 
     def _on_start_clicked(self):
+        play_haptic_click()
         if getattr(self.queue_window, 'is_playing_from_queue', False):
             if self.controller.current_time <= 2.5 and self.queue_window.current_index > 0:
                 self._play_queue_item(self.queue_window.current_index - 1)
@@ -3210,6 +3904,7 @@ class FloatingPlayerWindow(QWidget):
         self.controller.restart_playback()
 
     def _on_end_clicked(self):
+        play_haptic_click()
         if getattr(self.queue_window, 'is_playing_from_queue', False):
             next_idx = self.queue_window.current_index + 1
             if next_idx < len(self.queue_window.queue_items):
@@ -3223,6 +3918,7 @@ class FloatingPlayerWindow(QWidget):
         self.update_from_state('IDLE')
 
     def _on_stop_clicked(self):
+        play_haptic_click()
         self.manually_opened = False
         if hasattr(self, 'tools_box'):
             self.tools_box.setVisible(False)
@@ -3235,6 +3931,7 @@ class FloatingPlayerWindow(QWidget):
         self.hide()
 
     def _on_close_clicked(self):
+        play_haptic_click()
         self.manually_opened = False
         if hasattr(self, 'tools_box'):
             self.tools_box.setVisible(False)
@@ -3245,6 +3942,7 @@ class FloatingPlayerWindow(QWidget):
         self.hide()
 
     def _cycle_speed(self):
+        play_haptic_click()
         cur = self.controller.speed
         next_speed = 1.0
         for s in self.SPEED_STEPS:
@@ -3307,6 +4005,7 @@ class FloatingPlayerWindow(QWidget):
         menu.exec(self.btn_speed.mapToGlobal(pos))
 
     def _toggle_queue_window(self):
+        play_haptic_click()
         if self.queue_window.isVisible():
             self.queue_window.hide()
             self.btn_queue.setChecked(False)
@@ -3347,19 +4046,58 @@ class FloatingPlayerWindow(QWidget):
                 dest += '.mp3'
             self.controller.export_mp3(dest)
 
+    def _animate_drawer(self, expand: bool):
+        if not hasattr(self, '_drawer_anim') or self._drawer_anim is None:
+            self._drawer_anim = QVariantAnimation(self)
+            self._drawer_anim.setDuration(180)
+            self._drawer_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._drawer_anim.valueChanged.connect(self._on_drawer_anim_step)
+            self._drawer_anim.finished.connect(self._on_drawer_anim_finished)
+
+        self._drawer_anim.stop()
+        start_h = self.height()
+        if expand:
+            self.tools_box.setVisible(True)
+            self.adjustSize()
+            end_h = self.sizeHint().height()
+        else:
+            self.tools_box.setVisible(False)
+            self.adjustSize()
+            end_h = self.sizeHint().height()
+
+        self._anim_expanding = expand
+        self._drawer_anim.setStartValue(start_h)
+        self._drawer_anim.setEndValue(end_h)
+        self._drawer_anim.start()
+
+    def _on_drawer_anim_step(self, val):
+        try:
+            self.setFixedHeight(int(val))
+        except Exception:
+            pass
+
+    def _on_drawer_anim_finished(self):
+        try:
+            self.setMinimumHeight(0)
+            self.setMaximumHeight(16777215)
+            if not getattr(self, '_anim_expanding', True):
+                self.tools_box.setVisible(False)
+                self._shrink_to_fit()
+            else:
+                self.adjustSize()
+        except Exception:
+            pass
+
     def _toggle_tools_drawer(self):
+        play_haptic_click()
         self._last_active_time = time.time()
         self.manually_opened = True
         vis = not self.tools_box.isVisible()
-        self.tools_box.setVisible(vis)
         self.btn_more.setChecked(vis)
         color = '#475569' if getattr(self, '_current_theme', '') == 'light' else '#9CA3AF'
         self.btn_more.setIcon(lucide_icon('more-horizontal', color, 14))
         self._user_toggled_drawer = True
-        if not vis:
-            self._shrink_to_fit()
-        else:
-            self.adjustSize()
+        self._animate_drawer(vis)
         self.show()
         self._ensure_stays_on_top()
 
@@ -3377,18 +4115,81 @@ class FloatingPlayerWindow(QWidget):
         self.btn_speed.setText(f"{next_speed:g}x")
 
     def _toggle_transcript(self):
-        vis = not self.transcript_box.isVisible()
-        self.transcript_box.setVisible(vis)
+        play_haptic_click()
+        vis = not self.transcript_window.isVisible()
+        self.transcript_window.setVisible(vis)
         self.btn_transcript.setChecked(vis)
         if vis:
-            self._sync_transcript(
+            self.transcript_window._sync_transcript(
                 self.controller.session_id,
                 self.controller.chunks_meta,
                 self.controller.active_segment_index,
             )
-            self.adjustSize()
+            self.transcript_window.show()
+            self.transcript_window.raise_()
         else:
-            self._shrink_to_fit()
+            self.transcript_window.hide()
+
+    def _toggle_subtitles(self):
+        play_haptic_click()
+        vis = not self.subtitles_window.isVisible()
+        self.subtitles_window.setVisible(vis)
+        if hasattr(self, 'btn_cc'):
+            self.btn_cc.setChecked(vis)
+        if vis:
+            self.subtitles_window.load_settings()
+            self.subtitles_window.reposition()
+            self.subtitles_window.sync_audio(
+                self.controller.session_id,
+                self.controller.chunks_meta,
+                self.controller.active_segment_index,
+                self.controller.current_time,
+                self.controller.chunk_durations,
+            )
+            self.subtitles_window.show()
+            self.subtitles_window.raise_()
+        else:
+            self.subtitles_window.hide()
+
+    def _toggle_view_mode(self):
+        play_haptic_click()
+        try:
+            cur = getattr(self, 'hud_view_mode', 'compact').lower()
+            nxt = 'comfortable' if cur == 'compact' else 'compact'
+            self.hud_view_mode = nxt
+            store = TTSSettingsStore(getattr(self, 'config_dir', CONFIG_DIR))
+            saved = store.save({'hud_view_mode': nxt})
+            self.apply_button_settings(saved)
+        except Exception:
+            self.apply_button_settings({'hud_view_mode': nxt})
+
+    def contextMenuEvent(self, event):
+        play_haptic_click()
+        menu = QMenu(self)
+
+        act_settings = menu.addAction("⚙️  TTS Settings Studio…")
+        act_settings.triggered.connect(self._on_open_settings)
+
+        menu.addSeparator()
+
+        act_cc = menu.addAction("💬  Toggle Subtitles / CC Overlay (C)")
+        act_cc.triggered.connect(self._toggle_subtitles)
+
+        act_trans = menu.addAction("📜  Toggle Live Transcript Window (T)")
+        act_trans.triggered.connect(self._toggle_transcript)
+
+        act_queue = menu.addAction("📋  Toggle Playback Queue Window (Q)")
+        act_queue.triggered.connect(self._toggle_queue_window)
+
+        act_mode = menu.addAction("🗖  Toggle View Mode: Compact / Comfortable (V)")
+        act_mode.triggered.connect(self._toggle_view_mode)
+
+        menu.addSeparator()
+
+        act_min = menu.addAction("✕  Minimize to Traybar (Esc)")
+        act_min.triggered.connect(self._on_close_clicked)
+
+        menu.exec(event.globalPos())
 
     def _on_bookmark_clicked(self):
         bdir = os.path.expanduser('~/.local/share/speak-aloud')
@@ -3635,6 +4436,7 @@ class FloatingPlayerWindow(QWidget):
 
         hk = getattr(self, '_custom_hotkeys', {}) or {}
         hk_t = hk.get('transcript', 'T').upper()
+        hk_c = hk.get('subtitles', 'C').upper()
         hk_m = hk.get('more', 'M').upper()
         hk_q = hk.get('queue', 'Q').upper()
         hk_b = hk.get('bookmark', 'B').upper()
@@ -3682,6 +4484,15 @@ class FloatingPlayerWindow(QWidget):
                 self._toggle_transcript()
                 event.accept()
                 return
+        if key == Qt.Key.Key_C or (key_txt and key_txt == hk_c):
+            if hasattr(self, 'btn_cc') and not self.btn_cc.isHidden():
+                self._toggle_subtitles()
+                event.accept()
+                return
+        if key == Qt.Key.Key_V:
+            self._toggle_view_mode()
+            event.accept()
+            return
         if key == Qt.Key.Key_M or (key_txt and key_txt == hk_m):
             if hasattr(self, 'btn_more') and not self.btn_more.isHidden():
                 self._toggle_tools_drawer()

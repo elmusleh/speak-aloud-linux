@@ -1144,13 +1144,14 @@ def test_popup_buttons_schema_and_presets(tmp_path, monkeypatch):
     tts_settings_mod = importlib.import_module('tts-settings')
     win = tts_settings_mod.TTSSettingsWindow()
 
-    # Minimal Preset
+    # Minimal Preset - keeps settings access & drawer toggle to prevent dead-ends
     win._apply_button_preset('minimal')
     assert win.chk_btn_speed.isChecked() is True
     assert win.chk_btn_stop.isChecked() is True
     assert win.chk_btn_ocr.isChecked() is False
     assert win.chk_btn_anki.isChecked() is False
-    assert win.chk_btn_more.isChecked() is False
+    assert win.chk_btn_more.isChecked() is True
+    assert win.chk_btn_settings.isChecked() is True
 
     # Reader Preset
     win._apply_button_preset('reader')
@@ -1208,6 +1209,7 @@ def test_floating_player_button_visibility_apply(tmp_path, monkeypatch):
         'hud_btn_more': 'yes',
         'hud_btn_enqueue': 'no',
         'hud_btn_transcript': 'no',
+        'hud_btn_cc': 'no',
         'hud_btn_queue': 'no',
         'hud_btn_ocr': 'no',
         'hud_btn_save': 'no',
@@ -1945,6 +1947,212 @@ def test_popup_stays_on_top_and_more_drawer_non_hiding(tmp_path, monkeypatch):
     player._on_close_clicked()
     assert player.isVisible() is False
     assert player.manually_opened is False
+
+    player.hide()
+
+
+def test_haptic_feedback_and_drawer_animation(tmp_path, monkeypatch):
+    """Verify haptic audio tick execution and smooth drawer QVariantAnimation."""
+    from PyQt6.QtWidgets import QApplication
+    from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow, play_haptic_click
+    import tts_hud
+
+    _app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(tts_hud, 'CONFIG_DIR', str(tmp_path))
+
+    played_cmds = []
+    def mock_popen(args, **kwargs):
+        played_cmds.append(args)
+        return None
+    monkeypatch.setattr('subprocess.Popen', mock_popen)
+
+    # 1. Haptic click invocation
+    play_haptic_click()
+    assert len(played_cmds) > 0
+
+    # 2. Drawer animation
+    ctrl = MPVTimelineController()
+    qw = QueueManagerWindow()
+    player = FloatingPlayerWindow(ctrl, qw, config_dir=str(tmp_path))
+    player.show()
+
+    # Expand animation
+    player._animate_drawer(True)
+    assert player._anim_expanding is True
+    assert player._drawer_anim is not None
+    assert player._drawer_anim.duration() == 180
+
+    # Collapse animation
+    player._animate_drawer(False)
+    assert player._anim_expanding is False
+    assert player.tools_box.isVisible() is False
+    player.hide()
+
+
+def test_subtitles_overlay_and_karaoke(tmp_path, monkeypatch):
+    """Verify SubtitlesWindow closed captions overlay, bottom-center positioning, and word karaoke tracking."""
+    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QKeyEvent
+    from tts_hud import SubtitlesWindow, MPVTimelineController, FloatingPlayerWindow, QueueManagerWindow
+    import tts_hud
+
+    _app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(tts_hud, 'CONFIG_DIR', str(tmp_path))
+
+    ctrl = MPVTimelineController()
+    sub_win = SubtitlesWindow(ctrl, config_dir=str(tmp_path))
+    assert sub_win.position_mode == 'bottom_center'
+    assert bool(sub_win.windowFlags() & Qt.WindowType.WindowStaysOnTopHint) is True
+
+    # Check click-through attribute
+    assert sub_win.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents) is True
+
+    # Sync audio with mock chunks & words
+    chunks = [{'lang': 'en', 'text': 'Subtitle sentence for movie.'}]
+    words = [
+        {'word': 'Subtitle', 'start': 0.0, 'end': 0.5},
+        {'word': 'sentence', 'start': 0.51, 'end': 1.0},
+        {'word': 'for', 'start': 1.01, 'end': 1.3},
+        {'word': 'movie.', 'start': 1.31, 'end': 1.8},
+    ]
+    sub_win.show()
+    sub_win._segment_words[0] = words
+    sub_win.sync_audio('sub_session', chunks, 0, current_time=0.7, chunk_durations=[2.0])
+
+    # 'sentence' must be highlighted
+    text_rendered = sub_win.lbl_text.text()
+    assert 'sentence' in text_rendered
+    assert '#4F46E5' in text_rendered
+
+    # Toggle via hotkey 'C' on FloatingPlayerWindow
+    qw = QueueManagerWindow()
+    player = FloatingPlayerWindow(ctrl, qw, config_dir=str(tmp_path))
+    player.show()
+    assert player.subtitles_window.isVisible() is False
+
+    ev_c = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_C, Qt.KeyboardModifier.NoModifier, 'c')
+    player.keyPressEvent(ev_c)
+    assert player.subtitles_window.isVisible() is True
+
+    player.keyPressEvent(ev_c)
+    assert player.subtitles_window.isVisible() is False
+    player.hide()
+    sub_win.hide()
+
+
+def test_live_transcript_companion_window(tmp_path, monkeypatch):
+    """Verify LiveTranscriptWindow opens as independent companion without expanding HUD height."""
+    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QKeyEvent
+    from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
+    import tts_hud
+
+    _app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(tts_hud, 'CONFIG_DIR', str(tmp_path))
+
+    ctrl = MPVTimelineController()
+    qw = QueueManagerWindow()
+    player = FloatingPlayerWindow(ctrl, qw, config_dir=str(tmp_path))
+    player.show()
+
+    initial_hud_h = player.height()
+    assert player.transcript_window.isVisible() is False
+
+    # Press 'T' to open transcript companion window
+    ev_t = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_T, Qt.KeyboardModifier.NoModifier, 't')
+    player.keyPressEvent(ev_t)
+    assert player.transcript_window.isVisible() is True
+    # Player HUD height must remain compact!
+    assert abs(player.height() - initial_hud_h) < 15
+
+    # Filter rows via search_edit
+    chunks = [
+        {'lang': 'en', 'text': 'Apple banana cherry'},
+        {'lang': 'en', 'text': 'Dog elephant fox'},
+    ]
+    player.transcript_window._sync_transcript('sess1', chunks, 0)
+    assert len(player.transcript_window._transcript_rows) == 2
+    assert player.transcript_window.count_badge.text() == '2'
+
+    player.transcript_window.search_edit.setText('dog')
+    assert player.transcript_window._transcript_rows[0].isVisible() is False
+    assert player.transcript_window._transcript_rows[1].isVisible() is True
+
+    player.keyPressEvent(ev_t)
+    assert player.transcript_window.isVisible() is False
+    player.hide()
+
+
+def test_hud_view_mode_compact_vs_comfortable(tmp_path, monkeypatch):
+    """Verify compact (icon-only + tooltips) vs comfortable (icon + label) view modes and hotkey V."""
+    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QKeyEvent
+    from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
+    import tts_hud
+
+    _app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(tts_hud, 'CONFIG_DIR', str(tmp_path))
+
+    ctrl = MPVTimelineController()
+    qw = QueueManagerWindow()
+    player = FloatingPlayerWindow(ctrl, qw, config_dir=str(tmp_path))
+    player.show()
+
+    # 1. Compact View Mode (default)
+    player.apply_button_settings({'hud_view_mode': 'compact'})
+    assert player.width() == 315
+    assert player.btn_enqueue.text() == ''
+    assert 'Queue' in player.btn_enqueue.toolTip()
+    assert 'Subtitles' in player.btn_cc.toolTip()
+
+    # 2. Comfortable View Mode
+    player.apply_button_settings({'hud_view_mode': 'comfortable'})
+    assert player.minimumWidth() >= 380
+    assert player.btn_enqueue.text() == 'Queue'
+    assert player.btn_cc.text() == 'Subtitles'
+    assert player.btn_settings.text() == 'Settings'
+
+    # 3. Hotkey 'V' cycles modes
+    ev_v = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_V, Qt.KeyboardModifier.NoModifier, 'v')
+    player.keyPressEvent(ev_v)
+    assert player.btn_enqueue.text() == ''  # Switched back to compact
+
+    player.hide()
+
+
+def test_minimal_preset_and_deck_context_menu_prevents_dead_end(tmp_path, monkeypatch):
+    """Verify Minimal preset retains Settings Studio access and deck contextMenuEvent eliminates GUI dead-ends."""
+    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QContextMenuEvent
+    import importlib
+    _app = QApplication.instance() or QApplication([])
+    from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
+    tts_settings_mod = importlib.import_module('tts-settings')
+
+    win = tts_settings_mod.TTSSettingsWindow()
+    win._apply_button_preset('minimal')
+    # Must preserve access to drawer and settings shortcut!
+    assert win.chk_btn_more.isChecked() is True
+    assert win.chk_btn_settings.isChecked() is True
+
+    ctrl = MPVTimelineController()
+    qw = QueueManagerWindow()
+    player = FloatingPlayerWindow(ctrl, qw, config_dir=str(tmp_path))
+    player.show()
+
+    # Test that deck context menu opens cleanly without exceptions
+    ev_ctx = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(20, 20))
+    executed = False
+    def mock_exec(*args, **kwargs):
+        nonlocal executed
+        executed = True
+    monkeypatch.setattr('PyQt6.QtWidgets.QMenu.exec', mock_exec)
+    player.contextMenuEvent(ev_ctx)
+    assert executed is True
 
     player.hide()
 

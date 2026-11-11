@@ -125,6 +125,15 @@
 - [x] 4. Expand test suite with `test_language_specific_playback_speed_persistence` and `test_popup_stays_on_top_and_more_drawer_non_hiding` (all 69 tests passing)
 - [x] 5. Update `CHANGELOG.md`, `PREFERENCES.md`, `SUGGESTIONS.md` ledger (7 new items #46–#52), and `.ai-sync` tracking files
 
+## Phase 17: Haptics, Smooth Animated Drawer, Decoupled Transcript, Closed Captions Overlay & Comfortable View
+- [x] 1. Add tactile haptic click audio feedback on transport controls, hotkeys, and drawer actions via `play_haptic_click()` with `paplay`/`pw-play` (`tts_hud.py`, `tts-settings.py`)
+- [x] 2. Add smooth animated drawer unfurl/collapse via 180ms `OutCubic` `QVariantAnimation` (`tts_hud.py`)
+- [x] 3. Decouple companion actions: extract Live Interactive Transcript to independent companion window (`LiveTranscriptWindow`) avoiding HUD deck height bloat (`tts_hud.py`)
+- [x] 4. Build floating Closed Captions (`CC`) / Movie Subtitles overlay (`SubtitlesWindow`) with real-time word-level karaoke highlighting, bottom-center positioning, customizable styling, and click-through mode (`tts_hud.py`, `tts-settings.py`)
+- [x] 5. Eliminate GUI dead-ends: preserve More and Settings buttons in Minimal preset; add right-click deck `contextMenuEvent` for instant Settings Studio access; default preset set to Enable All (`tts-settings.py`, `tts_hud.py`)
+- [x] 6. Add Dual View Modes: Compact (icon-only + tooltips) vs Comfortable (icon + text labels) toggleable via hotkey <kbd>V</kbd> (`tts_hud.py`, `tts-settings.py`)
+- [x] 7. Automated verification: added 5 new unit tests bringing suite to 74 passing tests (`tests/test_tts_suite.py`)
+
 
 
 

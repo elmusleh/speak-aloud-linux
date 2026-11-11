@@ -373,8 +373,9 @@ class TTSSettingsWindow(QDialog):
             self.chk_show_progress.setChecked(True)
             self.chk_show_chunks.setChecked(False)
             self.chk_btn_close.setChecked(True)
-            self.chk_btn_more.setChecked(False)
+            self.chk_btn_more.setChecked(True)  # Keep drawer toggle accessible to prevent GUI dead-ends
             self.chk_btn_transcript.setChecked(False)
+            self.chk_btn_cc.setChecked(False)
             self.chk_btn_enqueue.setChecked(False)
             self.chk_btn_queue.setChecked(False)
             self.chk_btn_ocr.setChecked(False)
@@ -382,10 +383,10 @@ class TTSSettingsWindow(QDialog):
             self.chk_btn_bookmark.setChecked(False)
             self.chk_btn_anki.setChecked(False)
             self.chk_btn_sleep.setChecked(False)
-            self.chk_btn_settings.setChecked(False)
+            self.chk_btn_settings.setChecked(True)  # Keep settings shortcut accessible to prevent dead-ends
             self.chk_btn_audio_device.setChecked(False)
             self.chk_expand_drawer.setChecked(False)
-            self._set_status("Applied 'Minimal' preset (essential playback controls only).")
+            self._set_status("Applied 'Minimal' preset (essential playback controls + settings access).")
         elif preset == "reader":
             self.chk_btn_speed.setChecked(True)
             self.chk_btn_mode_tag.setChecked(True)
@@ -397,6 +398,7 @@ class TTSSettingsWindow(QDialog):
             self.chk_btn_close.setChecked(True)
             self.chk_btn_more.setChecked(True)
             self.chk_btn_transcript.setChecked(True)
+            self.chk_btn_cc.setChecked(True)
             self.chk_btn_enqueue.setChecked(False)
             self.chk_btn_queue.setChecked(False)
             self.chk_btn_ocr.setChecked(False)
@@ -404,10 +406,10 @@ class TTSSettingsWindow(QDialog):
             self.chk_btn_bookmark.setChecked(True)
             self.chk_btn_anki.setChecked(False)
             self.chk_btn_sleep.setChecked(True)
-            self.chk_btn_settings.setChecked(False)
+            self.chk_btn_settings.setChecked(True)  # Keep settings shortcut accessible
             self.chk_btn_audio_device.setChecked(False)
             self.chk_expand_drawer.setChecked(False)
-            self._set_status("Applied 'Reader / Study' preset (speed, seek, transcript, notes & sleep).")
+            self._set_status("Applied 'Reader / Study' preset (speed, seek, transcript, subtitles, notes & sleep).")
         elif preset == "productivity":
             self.chk_btn_speed.setChecked(True)
             self.chk_btn_mode_tag.setChecked(True)
@@ -419,6 +421,7 @@ class TTSSettingsWindow(QDialog):
             self.chk_btn_close.setChecked(True)
             self.chk_btn_more.setChecked(True)
             self.chk_btn_transcript.setChecked(True)
+            self.chk_btn_cc.setChecked(True)
             self.chk_btn_enqueue.setChecked(True)
             self.chk_btn_queue.setChecked(True)
             self.chk_btn_ocr.setChecked(True)
@@ -441,6 +444,7 @@ class TTSSettingsWindow(QDialog):
             self.chk_btn_close.setChecked(True)
             self.chk_btn_more.setChecked(True)
             self.chk_btn_transcript.setChecked(True)
+            self.chk_btn_cc.setChecked(True)
             self.chk_btn_enqueue.setChecked(True)
             self.chk_btn_queue.setChecked(True)
             self.chk_btn_ocr.setChecked(True)
@@ -564,37 +568,117 @@ class TTSSettingsWindow(QDialog):
         grid2 = QGridLayout()
         grid2.setSpacing(8)
 
-        self.chk_btn_transcript = QCheckBox("📜 Live Transcript Drawer [T] (highlighting & word karaoke)")
+        self.chk_btn_transcript = QCheckBox("📜 Live Transcript Window [T] (companion window with word karaoke)")
         grid2.addWidget(self.chk_btn_transcript, 0, 0)
 
+        self.chk_btn_cc = QCheckBox("💬 Closed Captions Subtitles [C] (on-screen movie subtitle overlay)")
+        grid2.addWidget(self.chk_btn_cc, 0, 1)
+
         self.chk_btn_enqueue = QCheckBox("➕ Add Selection to Queue [Space/Hotkey] (adds highlighted text)")
-        grid2.addWidget(self.chk_btn_enqueue, 0, 1)
+        grid2.addWidget(self.chk_btn_enqueue, 1, 0)
 
         self.chk_btn_queue = QCheckBox("📋 Playback Queue Window [Q] (reorder, loop & track items)")
-        grid2.addWidget(self.chk_btn_queue, 1, 0)
+        grid2.addWidget(self.chk_btn_queue, 1, 1)
 
         self.chk_btn_ocr = QCheckBox("📷 OCR Screen Region [O] (drag selection over screen to read)")
-        grid2.addWidget(self.chk_btn_ocr, 1, 1)
+        grid2.addWidget(self.chk_btn_ocr, 2, 0)
 
         self.chk_btn_save = QCheckBox("💾 Save Audio as MP3 (export current speech to file)")
-        grid2.addWidget(self.chk_btn_save, 2, 0)
+        grid2.addWidget(self.chk_btn_save, 2, 1)
 
         self.chk_btn_bookmark = QCheckBox("🔖 Bookmark Quote & Note [B] (saves quote with timestamp)")
-        grid2.addWidget(self.chk_btn_bookmark, 2, 1)
+        grid2.addWidget(self.chk_btn_bookmark, 3, 0)
 
         self.chk_btn_anki = QCheckBox("🗂️ Export to Anki Flashcard [A] (creates vocabulary note)")
-        grid2.addWidget(self.chk_btn_anki, 3, 0)
+        grid2.addWidget(self.chk_btn_anki, 3, 1)
 
         self.chk_btn_sleep = QCheckBox("🌙 Sleep / Pomodoro Timer [Z] (15m, 30m, 45m, 60m, end)")
-        grid2.addWidget(self.chk_btn_sleep, 3, 1)
-
-        self.chk_btn_settings = QCheckBox("⚙️ Settings Studio Shortcut (opens this settings window)")
-        grid2.addWidget(self.chk_btn_settings, 4, 0)
+        grid2.addWidget(self.chk_btn_sleep, 4, 0)
 
         self.chk_btn_audio_device = QCheckBox("🎧 Audio Output Device [Switch speakers / headphones]")
         grid2.addWidget(self.chk_btn_audio_device, 4, 1)
 
+        self.chk_btn_settings = QCheckBox("⚙️ Settings Studio Shortcut (opens this settings window)")
+        grid2.addWidget(self.chk_btn_settings, 5, 0)
+
         layout.addLayout(grid2)
+
+        # Section 2.2: Popup Layout & View Mode
+        sec_view = QLabel("Popup View Mode & Audio Feedback")
+        sec_view.setProperty("class", "sectionHeader")
+        layout.addWidget(sec_view)
+
+        view_row = QHBoxLayout()
+        view_row.addWidget(QLabel("Action Buttons Appearance:"))
+        self.cb_view_mode = QComboBox()
+        self.cb_view_mode.addItem("Compact (Icon-only buttons with rich tooltips)", "compact")
+        self.cb_view_mode.addItem("Comfortable (Wide pill buttons with icon + label)", "comfortable")
+        self.cb_view_mode.setToolTip("Choose between clean compact icon buttons or comfortable labeled buttons")
+        view_row.addWidget(self.cb_view_mode, 1)
+        layout.addLayout(view_row)
+
+        self.chk_haptic_feedback = QCheckBox("🔊 Haptic / Audio Click Feedback (subtle 5ms tactile audio tick on button presses)")
+        self.chk_haptic_feedback.setToolTip("Play subtle 5ms micro-click tick via PipeWire/PulseAudio when pressing buttons or jumping")
+        layout.addWidget(self.chk_haptic_feedback)
+
+        # Section 2.3: Closed Captions & Subtitles Overlay (CC)
+        sec_cc = QLabel("Closed Captions & Subtitles Overlay (CC)")
+        sec_cc.setProperty("class", "sectionHeader")
+        layout.addWidget(sec_cc)
+
+        self.chk_subtitles_enabled = QCheckBox("Show Closed Captions Subtitle Overlay automatically when listening")
+        self.chk_subtitles_enabled.setToolTip("Display movie-style subtitles overlay with word-level karaoke tracking")
+        layout.addWidget(self.chk_subtitles_enabled)
+
+        cc_grid = QGridLayout()
+        cc_grid.setSpacing(8)
+
+        cc_grid.addWidget(QLabel("Overlay Position:"), 0, 0)
+        self.cb_subtitles_pos = QComboBox()
+        self.cb_subtitles_pos.addItem("Bottom Center (Default)", "bottom_center")
+        self.cb_subtitles_pos.addItem("Top Center", "top_center")
+        self.cb_subtitles_pos.addItem("Bottom Left", "bottom_left")
+        self.cb_subtitles_pos.addItem("Bottom Right", "bottom_right")
+        self.cb_subtitles_pos.addItem("Top Left", "top_left")
+        self.cb_subtitles_pos.addItem("Top Right", "top_right")
+        cc_grid.addWidget(self.cb_subtitles_pos, 0, 1)
+
+        cc_grid.addWidget(QLabel("Font Size:"), 1, 0)
+        self.sp_subtitles_font_size = QSpinBox()
+        self.sp_subtitles_font_size.setRange(12, 32)
+        self.sp_subtitles_font_size.setValue(16)
+        self.sp_subtitles_font_size.setSuffix(" pt")
+        cc_grid.addWidget(self.sp_subtitles_font_size, 1, 1)
+
+        cc_grid.addWidget(QLabel("Text Color:"), 2, 0)
+        self.ed_subtitles_text_color = QLineEdit("#FFFFFF")
+        self.ed_subtitles_text_color.setPlaceholderText("#FFFFFF")
+        cc_grid.addWidget(self.ed_subtitles_text_color, 2, 1)
+
+        cc_grid.addWidget(QLabel("Background Color:"), 3, 0)
+        self.ed_subtitles_bg_color = QLineEdit("#0A0C10")
+        self.ed_subtitles_bg_color.setPlaceholderText("#0A0C10")
+        cc_grid.addWidget(self.ed_subtitles_bg_color, 3, 1)
+
+        layout.addLayout(cc_grid)
+
+        cc_op_row = QHBoxLayout()
+        cc_op_row.addWidget(QLabel("Background Opacity:"))
+        self.sl_subtitles_opacity = QSlider(Qt.Orientation.Horizontal)
+        self.sl_subtitles_opacity.setRange(10, 100)
+        self.sl_subtitles_opacity.setValue(85)
+        self.lbl_subtitles_opacity = QLabel("85%")
+        self.lbl_subtitles_opacity.setMinimumWidth(40)
+        self.sl_subtitles_opacity.valueChanged.connect(lambda v: self.lbl_subtitles_opacity.setText(f"{v}%"))
+        cc_op_row.addWidget(self.sl_subtitles_opacity, 1)
+        cc_op_row.addWidget(self.lbl_subtitles_opacity)
+        layout.addLayout(cc_op_row)
+
+        self.chk_subtitles_karaoke = QCheckBox("Word-by-Word Karaoke Highlighting (vivid marker on currently spoken word)")
+        layout.addWidget(self.chk_subtitles_karaoke)
+
+        self.chk_subtitles_click_through = QCheckBox("Click-Through Mode (mouse clicks pass through subtitles to underlying windows)")
+        layout.addWidget(self.chk_subtitles_click_through)
 
         # Section 2.5: Playback Jump Intervals
         sec_jump = QLabel("Playback Jump Intervals")
@@ -1132,6 +1216,7 @@ class TTSSettingsWindow(QDialog):
         self.chk_btn_close.setChecked(read_bool_cfg('hud_btn_close', True))
         self.chk_btn_more.setChecked(read_bool_cfg('hud_btn_more', True))
         self.chk_btn_transcript.setChecked(read_bool_cfg('hud_btn_transcript', True))
+        self.chk_btn_cc.setChecked(read_bool_cfg('hud_btn_cc', True))
         self.chk_btn_enqueue.setChecked(read_bool_cfg('hud_btn_enqueue', True))
         self.chk_btn_queue.setChecked(read_bool_cfg('hud_btn_queue', True))
         self.chk_btn_ocr.setChecked(read_bool_cfg('hud_btn_ocr', True))
@@ -1142,6 +1227,31 @@ class TTSSettingsWindow(QDialog):
         self.chk_btn_settings.setChecked(read_bool_cfg('hud_btn_settings', True))
         self.chk_btn_audio_device.setChecked(read_bool_cfg('hud_btn_audio_device', True))
         self.chk_expand_drawer.setChecked(read_bool_cfg('hud_expand_tools_drawer', False))
+
+        # View Mode & Haptic Feedback
+        vm = read_cfg('hud_view_mode', 'compact').lower()
+        idx_vm = self.cb_view_mode.findData(vm)
+        if idx_vm >= 0:
+            self.cb_view_mode.setCurrentIndex(idx_vm)
+        self.chk_haptic_feedback.setChecked(read_bool_cfg('hud_haptic_feedback', True))
+
+        # Closed Captions & Subtitles Overlay
+        self.chk_subtitles_enabled.setChecked(read_bool_cfg('subtitles_enabled', False))
+        sub_pos = read_cfg('subtitles_position', 'bottom_center').lower()
+        idx_pos = self.cb_subtitles_pos.findData(sub_pos)
+        if idx_pos >= 0:
+            self.cb_subtitles_pos.setCurrentIndex(idx_pos)
+        self.sp_subtitles_font_size.setValue(read_int_cfg('subtitles_font_size', 16, strip_chars=''))
+        try:
+            sub_op_val = float(read_cfg('subtitles_bg_opacity', '0.85'))
+            self.sl_subtitles_opacity.setValue(max(10, min(100, int(round(sub_op_val * 100)))))
+        except Exception:
+            self.sl_subtitles_opacity.setValue(85)
+        self.lbl_subtitles_opacity.setText(f"{self.sl_subtitles_opacity.value()}%")
+        self.ed_subtitles_text_color.setText(read_cfg('subtitles_text_color', '#FFFFFF'))
+        self.ed_subtitles_bg_color.setText(read_cfg('subtitles_bg_color', '#0A0C10'))
+        self.chk_subtitles_karaoke.setChecked(read_bool_cfg('subtitles_karaoke', True))
+        self.chk_subtitles_click_through.setChecked(read_bool_cfg('subtitles_click_through', True))
 
         # Popup Opacity & Transparency
         try:
@@ -1172,6 +1282,7 @@ class TTSSettingsWindow(QDialog):
         drawer_labels = {
             'enqueue': '+ Queue Current',
             'transcript': 'Live Transcript',
+            'cc': '💬 Subtitles / CC',
             'queue': 'Queue Manager',
             'ocr': 'OCR Region',
             'save': 'Save Passage',
@@ -1183,7 +1294,7 @@ class TTSSettingsWindow(QDialog):
         }
         order_str = read_cfg('hud_drawer_order', '').strip()
         custom_keys = [k.strip() for k in order_str.split(',') if k.strip() in drawer_labels] if order_str else []
-        default_keys = ['enqueue', 'transcript', 'queue', 'ocr', 'save', 'bookmark', 'anki', 'sleep', 'audio_device', 'settings']
+        default_keys = ['enqueue', 'transcript', 'cc', 'queue', 'ocr', 'save', 'bookmark', 'anki', 'sleep', 'audio_device', 'settings']
         final_keys = custom_keys + [k for k in default_keys if k not in custom_keys]
 
         self.list_drawer_order.clear()
@@ -1257,6 +1368,7 @@ class TTSSettingsWindow(QDialog):
         btn_close = 'yes' if self.chk_btn_close.isChecked() else 'no'
         btn_more = 'yes' if self.chk_btn_more.isChecked() else 'no'
         btn_transcript = 'yes' if self.chk_btn_transcript.isChecked() else 'no'
+        btn_cc = 'yes' if self.chk_btn_cc.isChecked() else 'no'
         btn_enqueue = 'yes' if self.chk_btn_enqueue.isChecked() else 'no'
         btn_queue = 'yes' if self.chk_btn_queue.isChecked() else 'no'
         btn_ocr = 'yes' if self.chk_btn_ocr.isChecked() else 'no'
@@ -1267,6 +1379,18 @@ class TTSSettingsWindow(QDialog):
         btn_settings = 'yes' if self.chk_btn_settings.isChecked() else 'no'
         btn_audio_device = 'yes' if self.chk_btn_audio_device.isChecked() else 'no'
         expand_drawer = 'yes' if self.chk_expand_drawer.isChecked() else 'no'
+
+        hud_view_mode = self.cb_view_mode.currentData() or 'compact'
+        hud_haptic = 'yes' if self.chk_haptic_feedback.isChecked() else 'no'
+
+        sub_en = 'yes' if self.chk_subtitles_enabled.isChecked() else 'no'
+        sub_pos = self.cb_subtitles_pos.currentData() or 'bottom_center'
+        sub_fsize = str(self.sp_subtitles_font_size.value())
+        sub_color = self.ed_subtitles_text_color.text().strip() or '#FFFFFF'
+        sub_bg = self.ed_subtitles_bg_color.text().strip() or '#0A0C10'
+        sub_op = f"{self.sl_subtitles_opacity.value() / 100.0:.2f}"
+        sub_kar = 'yes' if self.chk_subtitles_karaoke.isChecked() else 'no'
+        sub_ct = 'yes' if self.chk_subtitles_click_through.isChecked() else 'no'
         hud_opacity = f"{self.sl_opacity.value() / 100.0:.2f}"
         hud_idle_fading = 'yes' if self.chk_idle_fading.isChecked() else 'no'
         hud_idle_opacity = f"{self.sl_idle_opacity.value() / 100.0:.2f}"
@@ -1352,6 +1476,7 @@ class TTSSettingsWindow(QDialog):
             'hud_btn_close': btn_close,
             'hud_btn_more': btn_more,
             'hud_btn_transcript': btn_transcript,
+            'hud_btn_cc': btn_cc,
             'hud_btn_enqueue': btn_enqueue,
             'hud_btn_queue': btn_queue,
             'hud_btn_ocr': btn_ocr,
@@ -1362,6 +1487,16 @@ class TTSSettingsWindow(QDialog):
             'hud_btn_settings': btn_settings,
             'hud_btn_audio_device': btn_audio_device,
             'hud_expand_tools_drawer': expand_drawer,
+            'hud_view_mode': hud_view_mode,
+            'hud_haptic_feedback': hud_haptic,
+            'subtitles_enabled': sub_en,
+            'subtitles_position': sub_pos,
+            'subtitles_font_size': sub_fsize,
+            'subtitles_text_color': sub_color,
+            'subtitles_bg_color': sub_bg,
+            'subtitles_bg_opacity': sub_op,
+            'subtitles_karaoke': sub_kar,
+            'subtitles_click_through': sub_ct,
             'hud_opacity': hud_opacity,
             'hud_idle_fading_enabled': hud_idle_fading,
             'hud_idle_opacity': hud_idle_opacity,

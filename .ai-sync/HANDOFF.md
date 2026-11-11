@@ -1,32 +1,39 @@
 ---
 last_agent: Antigravity
-timestamp: 2026-11-11T11:40:00+01:00
+timestamp: 2026-11-11T12:25:00+01:00
 status: completed
-current_phase: "Phase 16: Always-on-Top Window Stacking, More Tools Stability & Per-Language Speed Memory"
-current_task: "Enforced always-on-top window elevation over all application windows via Qt flags, raise_(), and wmctrl EWMH attributes; resolved btn_more drawer collapse auto-hiding with safe geometry clamping and state pinning; implemented per-language playback speed memory (en, ar, de) with auto-switching in speak.sh and tts_hud.py; verified with 69 passing tests."
+current_phase: "Phase 17: Haptic Feedback, Smooth Animated Drawer, Decoupled Action Windows, Subtitles Overlay & Comfortable View"
+current_task: "Implemented tactile haptic click audio feedback, smooth animated drawer unfurl/collapse, decoupled live transcript companion window, closed captions overlay window with word-level karaoke, eliminated Settings dead-ends with deck context menu and safe Minimal preset, added Compact vs Comfortable view modes, and verified all 74 unit tests passing."
 stop_reason: completed
 ---
 ## What Was Completed
 
-1. **Always-on-Top Stacking Over All Windows (`_ensure_stays_on_top`)**:
-   - Fixed issue where other windows covered the floating player HUD.
-   - Enforced window elevation with Qt `WindowStaysOnTopHint`, `raise_()`, and on Linux X11/Cinnamon (Muffin WM) automatically executed `wmctrl -i -r <win_id> -b add,above,sticky`.
-   - Hooked `_ensure_stays_on_top()` into `showEvent`, `enterEvent`, `_shrink_to_fit`, `_toggle_tools_drawer`, and periodic daemon state polling ticks.
+1. **Haptic / Audio Click Feedback on HUD Buttons**:
+   - Added subtle 5ms sensory audio tick on button click, jump, speed adjustment, and hotkey actions.
+   - Uses `play_haptic_click()` helper with `paplay`/`pw-play`/`canberra-gtk-play` on `/usr/share/sounds/freedesktop/stereo/onboard-key-feedback.oga`.
+   - Configurable in Settings Studio via `hud_haptic_feedback: 'yes'`.
 
-2. **More Tools Drawer Disappearing Fix (`_toggle_tools_drawer` & `_shrink_to_fit`)**:
-   - Resolved issue where clicking `btn_more` to expand or collapse the tools drawer caused the popup to unexpectedly hide or collapse off-screen.
-   - Replaced `resize(w, 0)` with safe content height clamping `max(50, target_h)` and screen geometry bounds checking.
-   - Latched `manually_opened = True` and pinned window state during drawer interactions so background polling ticks never auto-hide the popup when audio is idle/finished.
+2. **Smooth Animated Drawer Unfurl / Collapse (`QVariantAnimation`)**:
+   - Replaced instant height snapping with smooth 180ms `OutCubic` height interpolation between collapsed (72px) and expanded (118px+) drawer states.
+   - Smoothly handles layout reflow and prevents child widget overlap or flickering.
 
-3. **Per-Language Playback Speed Memory (`speed_en`, `speed_ar`, `speed_de`)**:
-   - Added schema validation and storage for `speed_en`, `speed_ar`, and `speed_de` in `TTSSettingsStore`.
-   - In `speak.sh`, reads the detected segment language's saved speed (`speed_${LANG_KEY}`) before launching mpv with `--speed="$INITIAL_SPEED"`.
-   - In `MPVTimelineController.set_speed()`, saves adjustments to the active language's config file and settings store.
-   - In `MPVTimelineController.refresh()`, dynamic language switches automatically apply the remembered speed for that language to mpv and the HUD.
+3. **Decoupled Action Windows (No HUD Height Expansion)**:
+   - Extracted embedded transcript deck into an independent companion window (`LiveTranscriptWindow`, 380px wide).
+   - Features draggable header, live search filtering, sentence jump-to-seek, and active line tracking without expanding the primary player HUD deck (~72px).
 
-4. **Automated Verification & Service Status**:
-   - Added unit tests `test_language_specific_playback_speed_persistence` and `test_popup_stays_on_top_and_more_drawer_non_hiding`.
-   - All 69 unit/integration tests passing (`pytest tests/test_tts_suite.py`).
+4. **Closed Captions (`CC`) / Movie Subtitles Overlay**:
+   - Built a floating video-style subtitle overlay (`SubtitlesWindow`) displaying spoken text with real-time word-level karaoke highlighting (vivid highlight on current spoken word, dimmed past words).
+   - Defaults to middle-bottom positioning (`bottom_center`) with customizable text/background colors, font size, background opacity (default 85%), and click-through mode (`WA_TransparentForMouseEvents`). Toggled via `btn_cc` in drawer and hotkey <kbd>C</kbd>.
+
+5. **Settings Studio & Popup Buttons Dead-End Elimination & View Modes**:
+   - In "Minimal" preset, always preserved `chk_btn_more: True` and `chk_btn_settings: True` so users are never stranded without access to settings.
+   - Added deck right-click `contextMenuEvent` for instant access to Settings Studio.
+   - Set default design preset to "Enable All".
+   - Added Compact mode (icon-only buttons with rich descriptive tooltips) and Comfortable mode (wide pill buttons with icon + text label via `QPushButton.utilBtnComfortable`). Configurable in Settings Studio and toggleable via hotkey <kbd>V</kbd>.
+
+6. **Automated Verification & Service Status**:
+   - Added 5 new unit tests in `tests/test_tts_suite.py` asserting all Phase 17 features.
+   - All 74 unit/integration tests passing (`pytest tests/test_tts_suite.py`).
    - ShellCheck clean across all shell scripts (0 warnings).
    - Daemon service `speak-aloud-daemon.service` restarted and active.
 
@@ -40,14 +47,15 @@ Review post-implementation suggestions and UI/UX architecture plan.
 
 ## Files Modified/Created
 
-- `speak-aloud-linux/speak.sh`
 - `speak-aloud-linux/tts_hud.py`
+- `speak-aloud-linux/tts-settings.py`
 - `speak-aloud-linux/tts_text_processor.py`
 - `speak-aloud-linux/tests/test_tts_suite.py`
 - `speak-aloud-linux/CHANGELOG.md`
-- `speak-aloud-linux/PREFERENCES.md`
 - `speak-aloud-linux/SUGGESTIONS.md`
 - `.ai-sync/PROGRESS.md`
+- `.ai-sync/PLAN.md`
+- `.ai-sync/HANDOFF.md`
 - `.ai-sync/PLAN.md`
 - `.ai-sync/HANDOFF.md`
 
