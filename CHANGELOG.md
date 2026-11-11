@@ -2,6 +2,13 @@
 
 ## 2026-11-11
 
+- **Preset Enforcement: Enable All Complete Mode & Elimination of Partial Presets (`tts-settings.py`, `tts_hud.py`, `tests/test_tts_suite.py`)**:
+  - **Enable All All the Time**: Standardized the popup buttons configuration so all transport controls and drawer tools are enabled by default and all the time in Complete Full Feature Mode.
+  - **Removed Destructive Partial Presets**: Removed `Minimal`, `Reader / Study`, and `Productivity` preset buttons from Settings Studio that previously hid action buttons and caused GUI dead-ends or empty layouts.
+  - **Safe Preset Handler**: Refactored `_apply_button_preset()` to always enable all action buttons (`chk_btn_* = True`) even if called from legacy triggers or test suites.
+  - **Profile Switcher Hardening**: Updated `cycle_hud_profile()` (<kbd>Shift+P</kbd>) in `FloatingPlayerWindow` to consistently maintain and re-assert the Complete Layout with all buttons visible, preventing accidental hotkey-triggered UI loss.
+  - **Automated Verification**: Updated test suite asserting full button availability and complete mode enforcement (all 74 unit/integration tests passing).
+
 - **HUD Haptic Feedback, Smooth Animated Drawer, Decoupled Live Transcript Companion, Closed Captions Overlay (`CC`) & Comfortable View (`tts_hud.py`, `tts-settings.py`, `tts_text_processor.py`, `tests/test_tts_suite.py`)**:
   - **Tactile Haptic Click Audio Feedback**: Implemented `play_haptic_click()` helper using `paplay` / `pw-play` / `canberra-gtk-play` on `/usr/share/sounds/freedesktop/stereo/onboard-key-feedback.oga`. Triggers a soft, subtle 5ms sensory tick when clicking transport controls, jumping, cycling speed, or toggling tools. Fully toggleable via `hud_haptic_feedback: 'yes'` in Settings Studio.
   - **Smooth Animated Drawer Unfurl / Collapse (`QVariantAnimation`)**: Replaced instantaneous height shifts with a smooth 180ms cubic height animation (`OutCubic`) between collapsed (72px) and expanded (118px+) states, providing modern desktop polish without child widget clipping.

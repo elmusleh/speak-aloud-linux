@@ -25,10 +25,11 @@ stop_reason: completed
    - Built a floating video-style subtitle overlay (`SubtitlesWindow`) displaying spoken text with real-time word-level karaoke highlighting (vivid highlight on current spoken word, dimmed past words).
    - Defaults to middle-bottom positioning (`bottom_center`) with customizable text/background colors, font size, background opacity (default 85%), and click-through mode (`WA_TransparentForMouseEvents`). Toggled via `btn_cc` in drawer and hotkey <kbd>C</kbd>.
 
-5. **Settings Studio & Popup Buttons Dead-End Elimination & View Modes**:
-   - In "Minimal" preset, always preserved `chk_btn_more: True` and `chk_btn_settings: True` so users are never stranded without access to settings.
+5. **Settings Studio & Popup Buttons Complete Mode Enforcement**:
+   - Standardized on "Enable All" all the time so all action buttons are enabled by default and permanently accessible.
+   - Removed destructive partial presets (`Minimal`, `Reader / Study`, `Productivity`) that hid buttons and caused UI dead-ends.
+   - Refactored `_apply_button_preset()` and `cycle_hud_profile()` to always maintain the Complete Layout with all buttons visible.
    - Added deck right-click `contextMenuEvent` for instant access to Settings Studio.
-   - Set default design preset to "Enable All".
    - Added Compact mode (icon-only buttons with rich descriptive tooltips) and Comfortable mode (wide pill buttons with icon + text label via `QPushButton.utilBtnComfortable`). Configurable in Settings Studio and toggleable via hotkey <kbd>V</kbd>.
 
 6. **Automated Verification & Service Status**:

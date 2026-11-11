@@ -1139,32 +1139,31 @@ def test_popup_buttons_schema_and_presets(tmp_path, monkeypatch):
     assert val['hud_btn_ocr'] == 'no'
     assert val['hud_expand_tools_drawer'] == 'yes'
 
-    # 3. Settings Studio Presets
+    # 3. Settings Studio Presets: Enable All mode is strictly enforced all the time
     import importlib
     tts_settings_mod = importlib.import_module('tts-settings')
     win = tts_settings_mod.TTSSettingsWindow()
 
-    # Minimal Preset - keeps settings access & drawer toggle to prevent dead-ends
-    win._apply_button_preset('minimal')
+    # Enable All preset (all actions enabled)
+    win._apply_button_preset('all')
     assert win.chk_btn_speed.isChecked() is True
     assert win.chk_btn_stop.isChecked() is True
-    assert win.chk_btn_ocr.isChecked() is False
-    assert win.chk_btn_anki.isChecked() is False
-    assert win.chk_btn_more.isChecked() is True
-    assert win.chk_btn_settings.isChecked() is True
-
-    # Reader Preset
-    win._apply_button_preset('reader')
-    assert win.chk_btn_transcript.isChecked() is True
-    assert win.chk_btn_bookmark.isChecked() is True
-    assert win.chk_btn_sleep.isChecked() is True
-    assert win.chk_btn_ocr.isChecked() is False
-
-    # All Preset
-    win._apply_button_preset('all')
     assert win.chk_btn_ocr.isChecked() is True
     assert win.chk_btn_anki.isChecked() is True
     assert win.chk_btn_more.isChecked() is True
+    assert win.chk_btn_settings.isChecked() is True
+    assert win.chk_btn_transcript.isChecked() is True
+    assert win.chk_btn_cc.isChecked() is True
+    assert win.chk_btn_bookmark.isChecked() is True
+    assert win.chk_btn_sleep.isChecked() is True
+
+    # Legacy preset calls also safely preserve and enforce Enable All
+    win._apply_button_preset('minimal')
+    assert win.chk_btn_speed.isChecked() is True
+    assert win.chk_btn_stop.isChecked() is True
+    assert win.chk_btn_ocr.isChecked() is True
+    assert win.chk_btn_more.isChecked() is True
+    assert win.chk_btn_settings.isChecked() is True
 
 
 def test_floating_player_button_visibility_apply(tmp_path, monkeypatch):
@@ -1328,16 +1327,12 @@ def test_hud_opacity_and_profile_cycle(tmp_path, monkeypatch):
     assert abs(player.windowOpacity() - 0.80) < 0.05
     assert player.hud_opacity == 0.80
 
-    # Profile cycle test: Shift+P
+    # Profile cycle test: Shift+P maintains Complete Layout
     assert player._active_hud_profile == 'default'
     key_event = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_P, Qt.KeyboardModifier.ShiftModifier)
     player.keyPressEvent(key_event)
-    assert player._active_hud_profile == 'minimal'
-    assert player.lbl_mode_tag.isVisible() is False
-
-    player.keyPressEvent(key_event)
-    assert player._active_hud_profile == 'reader'
-    assert player.btn_bookmark.isHidden() is False
+    assert player._active_hud_profile == 'default'
+    assert player.btn_more.isVisible() is True
 
     player.hide()
 

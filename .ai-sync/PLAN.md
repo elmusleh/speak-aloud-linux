@@ -128,8 +128,8 @@ Upgrade `/home/steve/dev/tts/speak-aloud-linux` to a leading-standard Linux desk
    - Extract transcript into independent `LiveTranscriptWindow` (380px wide) with drag header, live filter, and jump-to-segment, keeping main HUD compact.
 4. **Closed Captions (`CC`) / Movie Subtitles Overlay**:
    - Build floating `SubtitlesWindow` with word-level karaoke highlighting, bottom-center positioning, customizable styling, and click-through mode.
-5. **Settings Studio & Popup Buttons Dead-End Elimination**:
-   - Minimal preset keeps More and Settings accessible; add deck `contextMenuEvent` for instant Settings Studio access; default preset set to Enable All.
+5. **Settings Studio & Popup Buttons Complete Mode Enforcement**:
+   - Standardize on Enable All all the time so all action buttons are enabled permanently; remove partial presets (Minimal, Reader, Productivity); add deck `contextMenuEvent` for instant Settings Studio access.
 6. **Dual View Modes (Compact vs Comfortable)**:
    - Implement Compact (icon-only + tooltips) vs Comfortable (icon + text labels) view modes with hotkey <kbd>V</kbd>.
 7. **Verification**:

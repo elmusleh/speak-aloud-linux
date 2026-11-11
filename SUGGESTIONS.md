@@ -442,6 +442,9 @@ This document tracks all **Post-Implementation Suggestions** generated across de
 ### Post-Implementation Suggestions (Completed)
 
 #### Phase 17 (Haptics, Smooth Animated Drawer, Decoupled Transcript, Closed Captions Overlay & Comfortable View)
+- [x] **Enforce Enable All All the Time & Remove Partial Presets** — Priority 94% [Professionalism]
+  - *Implemented in*: `tts-settings.py`, `tts_hud.py`, `tests/test_tts_suite.py`
+  - *Details*: Standardized Complete Mode as the permanent layout where all actions are enabled all the time. Removed partial presets (`Minimal`, `Reader / Study`, `Productivity`) that hid buttons and caused UI dead-ends. Ensured `_apply_button_preset()` and `cycle_hud_profile` (<kbd>Shift+P</kbd>) always maintain the Complete full-feature layout.
 - [x] **Haptic / Audio Click Feedback on HUD Buttons** — Priority 81% [Professionalism]
   - *Implemented in*: `tts_hud.py`, `tts-settings.py`, `tts_text_processor.py`, `tests/test_tts_suite.py`
   - *Details*: Added tactile audio feedback via `play_haptic_click()` using `paplay`/`pw-play` on `/usr/share/sounds/freedesktop/stereo/onboard-key-feedback.oga`. Configurable via `hud_haptic_feedback: 'yes'` in Settings Studio.

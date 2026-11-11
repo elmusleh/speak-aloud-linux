@@ -29,5 +29,10 @@ This document records user preferences for `speak-aloud-linux`.
 
 ---
 
-## 5. Maintenance Rule
+## 5. Popup Buttons & Presets Preferences
+- **Full & Complete Layout (Enable All)**: All player transport controls and drawer tools must always remain enabled by default and all the time. Partial presets (Minimal, Reader, Productivity) that hide action buttons and risk GUI dead-ends are eliminated in favor of Complete Mode across the application.
+
+---
+
+## 6. Maintenance Rule
 Update this document when new voice profiles or hotkey preferences are defined.

@@ -3323,63 +3323,27 @@ class FloatingPlayerWindow(QWidget):
         super().leaveEvent(event)
 
     def cycle_hud_profile(self):
-        """Cycle between presets: Minimal -> Reader -> Productivity -> Default (Shift+P)."""
-        profiles = ['minimal', 'reader', 'productivity', 'default']
-        cur = getattr(self, '_active_hud_profile', 'default')
-        next_idx = (profiles.index(cur) + 1) % len(profiles) if cur in profiles else 0
-        new_prof = profiles[next_idx]
-        self._active_hud_profile = new_prof
+        """Re-assert Complete Layout with all buttons enabled (Shift+P)."""
+        play_haptic_click()
+        self._active_hud_profile = 'default'
 
         try:
             store = TTSSettingsStore(getattr(self, 'config_dir', CONFIG_DIR))
-            if new_prof == 'minimal':
-                patch = {
-                    'hud_btn_speed': 'yes', 'hud_btn_mode_tag': 'no', 'hud_btn_back': 'no',
-                    'hud_btn_fwd': 'no', 'hud_btn_stop': 'yes', 'hud_show_progress': 'yes',
-                    'hud_show_chunks': 'no', 'hud_btn_close': 'yes', 'hud_btn_more': 'no',
-                    'hud_btn_transcript': 'no', 'hud_btn_enqueue': 'no', 'hud_btn_queue': 'no',
-                    'hud_btn_ocr': 'no', 'hud_btn_save': 'no', 'hud_btn_bookmark': 'no',
-                    'hud_btn_anki': 'no', 'hud_btn_sleep': 'no', 'hud_btn_settings': 'no',
-                    'hud_btn_audio_device': 'no', 'hud_expand_tools_drawer': 'no',
-                    'active_hud_profile': 'minimal'
-                }
-            elif new_prof == 'reader':
-                patch = {
-                    'hud_btn_speed': 'yes', 'hud_btn_mode_tag': 'yes', 'hud_btn_back': 'yes',
-                    'hud_btn_fwd': 'yes', 'hud_btn_stop': 'yes', 'hud_show_progress': 'yes',
-                    'hud_show_chunks': 'yes', 'hud_btn_close': 'yes', 'hud_btn_more': 'yes',
-                    'hud_btn_transcript': 'yes', 'hud_btn_enqueue': 'no', 'hud_btn_queue': 'no',
-                    'hud_btn_ocr': 'no', 'hud_btn_save': 'no', 'hud_btn_bookmark': 'yes',
-                    'hud_btn_anki': 'no', 'hud_btn_sleep': 'yes', 'hud_btn_settings': 'no',
-                    'hud_btn_audio_device': 'yes', 'hud_expand_tools_drawer': 'no',
-                    'active_hud_profile': 'reader'
-                }
-            elif new_prof == 'productivity':
-                patch = {
-                    'hud_btn_speed': 'yes', 'hud_btn_mode_tag': 'yes', 'hud_btn_back': 'yes',
-                    'hud_btn_fwd': 'yes', 'hud_btn_stop': 'yes', 'hud_show_progress': 'yes',
-                    'hud_show_chunks': 'yes', 'hud_btn_close': 'yes', 'hud_btn_more': 'yes',
-                    'hud_btn_transcript': 'yes', 'hud_btn_enqueue': 'yes', 'hud_btn_queue': 'yes',
-                    'hud_btn_ocr': 'yes', 'hud_btn_save': 'yes', 'hud_btn_bookmark': 'no',
-                    'hud_btn_anki': 'no', 'hud_btn_sleep': 'no', 'hud_btn_settings': 'yes',
-                    'hud_btn_audio_device': 'yes', 'hud_expand_tools_drawer': 'no',
-                    'active_hud_profile': 'productivity'
-                }
-            else:
-                patch = {
-                    'hud_btn_speed': 'yes', 'hud_btn_mode_tag': 'yes', 'hud_btn_back': 'yes',
-                    'hud_btn_fwd': 'yes', 'hud_btn_stop': 'yes', 'hud_show_progress': 'yes',
-                    'hud_show_chunks': 'yes', 'hud_btn_close': 'yes', 'hud_btn_more': 'yes',
-                    'hud_btn_transcript': 'yes', 'hud_btn_enqueue': 'yes', 'hud_btn_queue': 'yes',
-                    'hud_btn_ocr': 'yes', 'hud_btn_save': 'yes', 'hud_btn_bookmark': 'yes',
-                    'hud_btn_anki': 'yes', 'hud_btn_sleep': 'yes', 'hud_btn_settings': 'yes',
-                    'hud_btn_audio_device': 'yes', 'hud_expand_tools_drawer': 'no',
-                    'active_hud_profile': 'default'
-                }
+            patch = {
+                'hud_btn_speed': 'yes', 'hud_btn_mode_tag': 'yes', 'hud_btn_start': 'yes',
+                'hud_btn_back': 'yes', 'hud_btn_play_pause': 'yes', 'hud_btn_fwd': 'yes',
+                'hud_btn_end': 'yes', 'hud_btn_stop': 'yes', 'hud_show_progress': 'yes',
+                'hud_show_chunks': 'yes', 'hud_btn_close': 'yes', 'hud_btn_more': 'yes',
+                'hud_btn_transcript': 'yes', 'hud_btn_cc': 'yes', 'hud_btn_enqueue': 'yes',
+                'hud_btn_queue': 'yes', 'hud_btn_ocr': 'yes', 'hud_btn_save': 'yes',
+                'hud_btn_bookmark': 'yes', 'hud_btn_anki': 'yes', 'hud_btn_sleep': 'yes',
+                'hud_btn_settings': 'yes', 'hud_btn_audio_device': 'yes', 'hud_expand_tools_drawer': 'no',
+                'active_hud_profile': 'default'
+            }
             store.save(patch)
             self.apply_button_settings(patch)
             if hasattr(self, 'lbl_state_hint'):
-                self.lbl_state_hint.setText(f"Profile: {new_prof.capitalize()}")
+                self.lbl_state_hint.setText("Profile: Complete (All Actions Enabled)")
         except Exception:
             pass
 

@@ -130,7 +130,7 @@
 - [x] 2. Add smooth animated drawer unfurl/collapse via 180ms `OutCubic` `QVariantAnimation` (`tts_hud.py`)
 - [x] 3. Decouple companion actions: extract Live Interactive Transcript to independent companion window (`LiveTranscriptWindow`) avoiding HUD deck height bloat (`tts_hud.py`)
 - [x] 4. Build floating Closed Captions (`CC`) / Movie Subtitles overlay (`SubtitlesWindow`) with real-time word-level karaoke highlighting, bottom-center positioning, customizable styling, and click-through mode (`tts_hud.py`, `tts-settings.py`)
-- [x] 5. Eliminate GUI dead-ends: preserve More and Settings buttons in Minimal preset; add right-click deck `contextMenuEvent` for instant Settings Studio access; default preset set to Enable All (`tts-settings.py`, `tts_hud.py`)
+- [x] 5. Eliminate GUI dead-ends and enforce Enable All: removed partial presets (Minimal, Reader, Productivity); standardized on Enable All Complete Mode all the time; added right-click deck `contextMenuEvent` for instant Settings Studio access (`tts-settings.py`, `tts_hud.py`)
 - [x] 6. Add Dual View Modes: Compact (icon-only + tooltips) vs Comfortable (icon + text labels) toggleable via hotkey <kbd>V</kbd> (`tts_hud.py`, `tts-settings.py`)
 - [x] 7. Automated verification: added 5 new unit tests bringing suite to 74 passing tests (`tests/test_tts_suite.py`)
 
