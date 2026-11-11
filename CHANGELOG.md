@@ -2,6 +2,14 @@
 
 ## 2026-11-11
 
+- **Extended Popup Opacity Range (20%–100%) & Idle Transparency Fading Toggle (`tts-settings.py`, `tts_hud.py`, `tts_text_processor.py`, `tests/test_tts_suite.py`)**:
+  - **Widened Active Opacity Range (20% to 100%)**: Expanded the active playback opacity slider in Settings Studio to range from 20% to 100% (previously 80% to 100%), allowing users who prefer a deep translucent overlay while listening to adjust opacity down to 20% while retaining full interactivity and mouse-hover 100% boost.
+  - **Disable Idle Transparency Fading Toggle**: Added a dedicated `chk_idle_fading` ("Enable Idle Transparency Fading") checkbox in Settings Studio under the Popup Opacity & Transparency section. When unchecked, idle fading is completely disabled, keeping the floating player solid at the user's configured active opacity even after playback finishes or is idle.
+  - **Dynamic Settings Field Interactivity**: When idle fading is disabled, the Idle & Finished Transparency slider and the Idle Fade Timeout spinbox are automatically grayed out and disabled in Settings Studio, preventing invalid or confusing state configurations.
+  - **Extended Idle Timeout Upper Limit**: Widened the idle fade timeout limit from 30 seconds to **60 seconds**, giving users up to a full minute before idle transparency engages.
+  - **Schema & Validation Synchronization**: Updated `TTSSettingsStore` schema with `hud_idle_fading_enabled` (defaulting to `'yes'`), updated validation clamps for `hud_opacity` (`0.20`–`1.00`) and `hud_idle_timeout_sec` (`1`–`60`), and synced configuration persistence to both JSON stores and flat config files.
+  - **Automated Verification**: Updated `test_status_led_transparency_and_jump_settings` and `test_idle_only_transparency_mode` in `tests/test_tts_suite.py` asserting widened clamping bounds and solid opacity retention when idle fading is disabled (all 67 unit/integration tests passing).
+
 - **Floating Player HUD Minimization, Clutter Elimination & 5-Button Transport Reorganization (`tts_hud.py`, `tts_text_processor.py`, `tests/test_tts_suite.py`)**:
   - **Screen Footprint Reduction (60% Area Saved)**: Reduced fixed window width from 384px to **315px** and base collapsed height from ~145px to **~72px**, cutting vertical space consumption by ~50% and screen area by ~60%.
   - **Eliminated Unnecessary Visual Clutter**: Completely removed the redundant hardware-style Status LED indicator and truncated title badge / text mode tag from the primary view. Retained hidden widgets on `FloatingPlayerWindow` to guarantee 100% backward compatibility with external scripts, status monitors, and test suites.

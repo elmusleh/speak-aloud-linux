@@ -1,37 +1,36 @@
 ---
 last_agent: Antigravity
-timestamp: 2026-11-11T10:15:00+01:00
+timestamp: 2026-11-11T10:26:00+01:00
 status: completed
-current_phase: "Phase 13: Floating Player HUD Minimization, Clutter Elimination & 5-Button Transport Reorganization"
-current_task: "Minimized floating player HUD to 315px x 72px (saving ~60% screen area), eliminated status LED and title clutter, streamlined into 2-row layout with Speed Pill on left, centered 5-button transport cluster (Start, -25, Play/Pause/Replay, +5, End/Next), and dynamic chevron expand drawer."
+current_phase: "Phase 14: Popup Opacity Range Expansion & Idle Transparency Fading Toggle"
+current_task: "Expanded popup active opacity slider in Settings Studio to 20%–100%, added 'Enable Idle Transparency Fading' toggle with dynamic control graying out, widened idle timeout up to 60s, synchronized TTSSettingsStore schema and FloatingPlayerWindow opacity logic, and updated test suite."
 stop_reason: completed
 ---
 ## What Was Completed
 
-1. **Floating Player HUD Minimization (60% Area Saved)**:
-   - Fixed window width reduced from 384px to **315px**; base collapsed height reduced from ~145px to **~72px**.
-   - Streamlined into 2 minimal rows:
-     - **Row 1**: Monospace time elapsed (`lbl_current`), continuous 5px seek slider (`slider`), remaining duration (`lbl_duration`), and direct Minimize-to-Traybar button (`btn_close`, `✕`).
-     - **Row 2**: Speed Pill (`btn_speed`, `1.5x`) on the far left, a balanced 5-button transport cluster centered, and an Expand Options button (`btn_more`, `→`) on the right.
+1. **Widened Active Opacity Range (20% to 100%)**:
+   - Expanded active playback opacity slider (`sl_opacity`) in Settings Studio (`tts-settings.py`) from 80%–100% down to **20%–100%**, giving users full fine-grained control to configure a deep translucent player overlay while listening.
+   - Mouse hover boost (`enterEvent`) still guarantees instant 100% full opacity regardless of configured active opacity.
 
-2. **Eliminated Unnecessary Visual Clutter**:
-   - Completely removed the redundant hardware-style Status LED indicator and truncated title badge / text mode tag from the visible display.
-   - Retained hidden widgets on `FloatingPlayerWindow` to guarantee 100% backward compatibility with external scripts, status monitors, and test suites.
+2. **Idle Transparency Fading Toggle Checkbox**:
+   - Added `chk_idle_fading` ("Enable Idle Transparency Fading (Fade when inactive)") in Settings Studio.
+   - Allows users to disable idle fading completely, ensuring the floating HUD remains solid at their configured active opacity even after playback finishes or is idle.
+   - When unchecked, the Idle & Finished Transparency slider (`sl_idle_opacity`) and Idle Fade Timeout spinbox (`sp_idle_timeout`) are automatically grayed out and disabled.
 
-3. **Centered 5-Button Transport Cluster**:
-   - `btn_start` (`|◀◀` / `skip-back`): Restarts audio playback from 0.0s, or steps to the previous track in the playlist/queue if within the first 2.5 seconds.
-   - `btn_back` (`-25`): Text-only 25-second jump backward.
-   - `btn_play_pause`: Centered hero button for Play, Pause, and Replay at end of speech.
-   - `btn_fwd` (`+5`): Text-only 5-second jump forward.
-   - `btn_end` (`▶▶|` / `skip-forward`): Replaces the old square stop cube; skips audio directly to the end and stops, or advances to the next track in the queue/playlist.
+3. **Extended Timeout Limit & Schema Clamping**:
+   - Widened idle fade timeout range from 1–30s to **1–60s**.
+   - Added `hud_idle_fading_enabled` (`'yes'`/`'no'`) to `TTSSettingsStore.DEFAULT_SETTINGS` and validation normalization in `tts_text_processor.py`.
+   - Clamped `hud_opacity` lower bound from 0.50 down to **0.20**, and `hud_idle_timeout_sec` upper bound from 30 up to **60**.
+   - Synced persistence across atomic JSON storage and flat config files in `~/.config/tts_settings`.
 
-4. **Dynamic Chevron Drawer Expander (`→` / `↓`)**:
-   - Replaced horizontal dots button with an intuitive expand arrow (`→`) that transforms to a down arrow (`↓`) when the secondary drawer (OCR, Transcript, Queue, MP3, Bookmark, Anki, Sleep, Settings) is open.
+4. **Floating HUD Fading Bypass**:
+   - Updated `FloatingPlayerWindow.apply_button_settings` in `tts_hud.py` to read `hud_idle_fading_enabled` and clamp `hud_opacity` to min 0.20 and `hud_idle_timeout_sec` to max 60.
+   - Updated `_sync_window_opacity` to check `idle_fading_on`: when `False`, it bypasses fading and stays solid at `hud_opacity`.
 
-5. **Keyboard Hotkeys & Full Automated Verification**:
-   - Added <kbd>Home</kbd> key for instant restart/previous track and <kbd>End</kbd> key for move to end/next track.
-   - Added unit test `test_compact_hud_minimization_and_transport_controls` asserting 315px width, hidden LED/title clutter, transport button functionality, and keyboard shortcuts.
-   - All 67 unit and integration tests passing (`pytest tests/test_tts_suite.py`). ShellCheck clean (0 warnings).
+5. **Automated Verification & Service Status**:
+   - Updated `tests/test_tts_suite.py` asserting widened clamps (0.20 active, 60s timeout) and testing that opacity remains at `hud_opacity` when `hud_idle_fading_enabled = False`.
+   - All 67 unit/integration tests passing (`pytest tests/test_tts_suite.py`).
+   - ShellCheck clean across all shell scripts (0 warnings).
    - Daemon service `speak-aloud-daemon.service` restarted and active.
 
 ## Work In Progress
@@ -40,10 +39,11 @@ None.
 
 ## Next Steps
 
-Review post-implementation suggestions in final response.
+Review post-implementation suggestions in reply and `SUGGESTIONS.md`.
 
 ## Files Modified/Created
 
+- `speak-aloud-linux/tts-settings.py`
 - `speak-aloud-linux/tts_hud.py`
 - `speak-aloud-linux/tts_text_processor.py`
 - `speak-aloud-linux/tests/test_tts_suite.py`

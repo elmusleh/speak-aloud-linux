@@ -225,11 +225,65 @@ This document tracks all **Post-Implementation Suggestions** generated across de
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: Settings Studio already applies changes immediately to the live floating window via atomic JSON file watching.
 
+32. **HUD Scroll-Wheel Direct Opacity Adjustment with Modifier Key (<kbd>Ctrl+Wheel</kbd>)** — Priority 86% (High value) [Professionalism]
+    - **What**: Adjust the floating popup's opacity on the fly by holding <kbd>Ctrl</kbd> while scrolling the mouse wheel anywhere over the player background.
+    - **Why**: Lets users instantly tune transparency to match the exact darkness or brightness of the window or document underneath without opening Settings Studio.
+    - **How**: In `FloatingPlayerWindow.wheelEvent()`, check if `QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier`; adjust `self.hud_opacity` in ±5% steps, apply immediately, and persist to `TTSSettingsStore`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Awaiting user prioritization; Settings Studio active opacity slider already configures the baseline level smoothly.
+
+33. **Window Backdrop Blur Effect on Wayland / KDE / Hyprland (`kwin-blur` / `hyprland:blur`)** — Priority 82% (High value) [Professionalism]
+    - **What**: Add optional native Gaussian frosted-glass backdrop blur behind the HUD window when opacity is set between 20% and 90%.
+    - **Why**: Semi-transparent windows without blur can make text on the HUD clash with dense text behind it; frosted blur keeps controls and timers 100% crisp and readable over any desktop background.
+    - **How**: Set `_NET_WM_WINDOW_BLUR_BEHIND_REGION` on X11 or use Wayland layer shell blur protocols / `qt6ct` KWin blur atom on `FloatingPlayerWindow.winId()`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Requires compositor-specific blur extensions; standard alpha opacity operates universally across all Linux window managers.
+
+34. **Temporary "Click-Through" Mode (Pass Mouse Events Directly to Underlying Window)** — Priority 78% (High value) [Best practices]
+    - **What**: Add a toggle shortcut (e.g. <kbd>Super+Alt+T</kbd>) to make the floating player ignore mouse clicks (`Qt.WindowType.WindowTransparentForInput`) when deeply transparent.
+    - **Why**: Allows users to click, highlight, and interact with text in the document directly beneath the player while listening, without the HUD intercepting clicks.
+    - **How**: Toggle `Qt.WindowType.WindowTransparentForInput` flag on `self.setWindowFlags()` and call `self.show()`; restore regular mouse events on global hotkey or tray click.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Clicking the HUD is normally used to pause/seek; pass-through click mode requires a reliable global un-toggle shortcut to prevent losing window focus.
+
+35. **Adaptive Dark/Light Contrast Shadow Ring Around HUD Text & Controls** — Priority 74% (High value) [Professionalism]
+    - **What**: Add a subtle 1px dual-tone contour outline (high-contrast drop shadow) to HUD buttons, timer numbers, and scrubber track.
+    - **Why**: At 20%–50% opacity over low-contrast or checkered document backgrounds, thin vector icons and fonts can lose definition; contour shading guarantees legible controls at any opacity level.
+    - **How**: Apply `QGraphicsDropShadowEffect(blurRadius=3, color=QColor(0,0,0,180))` or CSS `text-shadow: 0 1px 2px rgba(0,0,0,0.85)` in HUD button stylesheets.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: The semi-dark glass acrylic container background already provides high contrast in dark mode; dropshadow filters can be added if users report readability friction on light themes.
+
+36. **Per-Application Opacity Profiles (Auto-Detect Active Target App)** — Priority 70% (Nice to have) [Professionalism]
+    - **What**: Automatically switch opacity settings depending on which application is currently focused (e.g. 95% opacity over browser/PDF reader, 50% opacity over terminal/code editor).
+    - **Why**: Readers have different visual density requirements when reading dark IDE windows versus white Web pages.
+    - **How**: Query the active window title/class via `xdotool getactivewindow getwindowclassname` or `wlr-foreign-toplevel-management` during daemon state polling and apply profile-specific HUD opacity.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Adds active window polling dependencies; universal manual opacity configuration works across all multi-app workflows.
+
+37. **Double-Right-Click Instant Opacity Toggle (Cycle 100% ⇄ Configured Opacity)** — Priority 66% (Nice to have) [Professionalism]
+    - **What**: Double-right-clicking on any blank area of the player toggles instantly between 100% full solid opacity and the configured custom active opacity.
+    - **Why**: Provides a rapid one-hand mouse shortcut to inspect underlying text or restore full vibrancy without needing keyboard shortcuts or sliders.
+    - **How**: Intercept `mouseDoubleClickEvent` in `FloatingPlayerWindow` for `Qt.MouseButton.RightButton`, toggling a temporary override boolean `_override_solid`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Mouse hover (`enterEvent`) already provides instant 100% opacity; explicit double-right-click is a nice-to-have manual latch.
+
+38. **Idle Opacity Visual Ramp Indicator in Settings Studio** — Priority 62% (Nice to have) [Best practices]
+    - **What**: Add a live interactive gradient preview bar in Settings Studio showing the transition curve from Active Opacity → Idle Fade Timeout → Idle Opacity.
+    - **Why**: Helps users visualize the timing and appearance of transparency before closing settings, ensuring the configured delay and opacity feel natural.
+    - **How**: Paint a custom `QWidget` using `QLinearGradient` displaying the active level, a dotted timeout zone, and the idle transparency level.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: The current numeric slider labels and immediate live HUD update already provide accurate feedback.
+
 ---
 
 ## Implemented Suggestions Archive
 
 ### Post-Implementation Suggestions (Completed)
+
+#### Phase 14 (Popup Opacity & Transparency Control Expansion)
+- [x] **Extended Active Opacity Range & Idle Transparency Fading Toggle** — Priority 88% [Professionalism]
+  - *Implemented in*: `tts-settings.py`, `tts_hud.py`, `tts_text_processor.py`, `tests/test_tts_suite.py`
+  - *Details*: Widened the active playback opacity slider in Settings Studio from 80%–100% down to 20%–100% (allowing deep translucent HUD overlay if desired). Added a dedicated "Enable Idle Transparency Fading" toggle checkbox that completely turns off idle fading (keeping the window solid at active opacity even after playback finishes), dynamically graying out the idle opacity slider and timeout spinbox when disabled. Widened idle timeout up to 60 seconds.
 
 #### Phase 13 (Popup HUD Minimization & 5-Button Transport Reorganization)
 - [x] **Floating Player HUD Minimization & Two-Row Streamlined Layout** — Priority 90% [Professionalism]

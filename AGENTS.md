@@ -5,12 +5,14 @@ Independent project under `~/dev/`. See `~/dev/AGENTS.md` for shared rules.
 ## On Start
 1. Read this file and any project docs (README, `.ai-sync/HANDOFF.md` if present).
 2. Match existing code patterns in this project.
+- Read `GUIDELINES.md` and `PREFERENCES.md` (when present in the project) to align on standards, coding conventions, and preferences.
 
 ## Rules
 1. This project is NOT synced to the phone (huge file count/storage) — keep it that way; don't add large binaries unless asked.
 2. Run verification (build + typecheck) before stopping.
 3. Document decisions; the next agent has zero context.
 4. **Update `CHANGELOG.md` before each commit**: Never commit code changes without updating the project's `CHANGELOG.md` first.
+- Maintain `GUIDELINES.md` and `PREFERENCES.md`: Keep them updated whenever new standards, guidelines, conventions, or user preferences are introduced or modified in the project.
 
 ## .ai-sync
 If `.ai-sync/` is missing in this project, create it (HANDOFF.md, PROGRESS.md, PLAN.md, sessions/) before starting work, using the scaffold from `~/dev/AGENTS.md`. Keep it updated on stop.

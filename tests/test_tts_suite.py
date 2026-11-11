@@ -1648,6 +1648,7 @@ def test_status_led_transparency_and_jump_settings(tmp_path):
     # Test defaults validation
     defaults = store.load()
     assert defaults['hud_opacity'] == '1.00'
+    assert defaults['hud_idle_fading_enabled'] == 'yes'
     assert defaults['hud_idle_opacity'] == '0.15'
     assert defaults['hud_idle_timeout_sec'] == '5'
     assert defaults['jump_backward_sec'] == '25'
@@ -1656,6 +1657,7 @@ def test_status_led_transparency_and_jump_settings(tmp_path):
     # Test saving custom values
     custom = {
         'hud_opacity': '0.80',
+        'hud_idle_fading_enabled': 'no',
         'hud_idle_opacity': '0.10',
         'hud_idle_timeout_sec': '7',
         'jump_backward_sec': '30',
@@ -1664,6 +1666,7 @@ def test_status_led_transparency_and_jump_settings(tmp_path):
     store.save(custom)
     loaded = store.load()
     assert loaded['hud_opacity'] == '0.80'
+    assert loaded['hud_idle_fading_enabled'] == 'no'
     assert loaded['hud_idle_opacity'] == '0.10'
     assert loaded['hud_idle_timeout_sec'] == '7'
     assert loaded['jump_backward_sec'] == '30'
@@ -1671,15 +1674,15 @@ def test_status_led_transparency_and_jump_settings(tmp_path):
 
     # Test clamping limits
     clamped = TTSSettingsStore.validate({
-        'hud_opacity': '0.20',        # Clamped to min 0.50
+        'hud_opacity': '0.10',        # Clamped to min 0.20
         'hud_idle_opacity': '0.01',   # Clamped to min 0.05
-        'hud_idle_timeout_sec': '100', # Clamped to max 30
+        'hud_idle_timeout_sec': '100', # Clamped to max 60
         'jump_backward_sec': '500',   # Clamped to max 120
         'jump_forward_sec': '0',      # Clamped to min 1
     })
-    assert clamped['hud_opacity'] == '0.50'
+    assert clamped['hud_opacity'] == '0.20'
     assert clamped['hud_idle_opacity'] == '0.05'
-    assert clamped['hud_idle_timeout_sec'] == '30'
+    assert clamped['hud_idle_timeout_sec'] == '60'
     assert clamped['jump_backward_sec'] == '120'
     assert clamped['jump_forward_sec'] == '1'
 
@@ -1735,6 +1738,12 @@ def test_idle_only_transparency_mode(tmp_path, monkeypatch):
     # 6. Re-triggering playback immediately restores solid 1.0
     ctrl.is_playing = True
     player._sync_window_opacity('PLAYING', {'is_loading': False, 'is_playing': True, 'is_at_end': False})
+    assert abs(player.windowOpacity() - 1.0) < 0.05
+
+    # 7. Idle fading disabled: stays at hud_opacity (solid) even when idle for 10s
+    player.hud_idle_fading_enabled = False
+    player._last_active_time = time.time() - 10.0
+    player._sync_window_opacity('IDLE', {'is_loading': False, 'is_playing': False, 'is_at_end': True})
     assert abs(player.windowOpacity() - 1.0) < 0.05
 
     player.hide()

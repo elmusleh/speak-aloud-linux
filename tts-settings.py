@@ -630,13 +630,13 @@ class TTSSettingsWindow(QDialog):
 
         op_row = QHBoxLayout()
         lbl_active_op = QLabel("Active Opacity (Playing/Paused):")
-        lbl_active_op.setToolTip("Opacity while actively playing, synthesizing, or paused (solid 100% recommended)")
+        lbl_active_op.setToolTip("Opacity while actively playing, synthesizing, or paused (20% - 100%)")
         op_row.addWidget(lbl_active_op)
         self.sl_opacity = QSlider(Qt.Orientation.Horizontal)
-        self.sl_opacity.setRange(80, 100)
+        self.sl_opacity.setRange(20, 100)
         self.sl_opacity.setValue(100)
         self.sl_opacity.setSingleStep(5)
-        self.sl_opacity.setToolTip("Opacity while speech is active (80% - 100%)")
+        self.sl_opacity.setToolTip("Opacity while speech is active (20% - 100%)")
         self.lbl_opacity = QLabel("100%")
         self.lbl_opacity.setMinimumWidth(40)
         self.sl_opacity.valueChanged.connect(lambda v: self.lbl_opacity.setText(f"{v}%"))
@@ -644,9 +644,14 @@ class TTSSettingsWindow(QDialog):
         op_row.addWidget(self.lbl_opacity)
         layout.addLayout(op_row)
 
+        self.chk_idle_fading = QCheckBox("Enable Idle Transparency Fading (Fade when inactive)")
+        self.chk_idle_fading.setToolTip("Uncheck to keep popup solid at active opacity and disable idle fading completely")
+        self.chk_idle_fading.toggled.connect(self._on_idle_fading_toggled)
+        layout.addWidget(self.chk_idle_fading)
+
         idle_op_row = QHBoxLayout()
         lbl_idle_op = QLabel("Idle & Finished Transparency:")
-        lbl_idle_op.setToolTip("Pass-through transparency when idle or audio finishes (e.g. 15% allows reading text underneath)")
+        lbl_idle_op.setToolTip("Pass-through transparency when idle or audio finishes (5% - 100%)")
         idle_op_row.addWidget(lbl_idle_op)
         self.sl_idle_opacity = QSlider(Qt.Orientation.Horizontal)
         self.sl_idle_opacity.setRange(5, 100)
@@ -662,13 +667,13 @@ class TTSSettingsWindow(QDialog):
 
         idle_delay_row = QHBoxLayout()
         lbl_idle_delay = QLabel("Idle Fade Timeout:")
-        lbl_idle_delay.setToolTip("Seconds of inactivity after playback finishes before fading to idle transparency (default 5s)")
+        lbl_idle_delay.setToolTip("Seconds of inactivity after playback finishes before fading to idle transparency (1s - 60s)")
         idle_delay_row.addWidget(lbl_idle_delay)
         self.sp_idle_timeout = QSpinBox()
-        self.sp_idle_timeout.setRange(1, 30)
+        self.sp_idle_timeout.setRange(1, 60)
         self.sp_idle_timeout.setValue(5)
         self.sp_idle_timeout.setSuffix(" s")
-        self.sp_idle_timeout.setToolTip("Seconds before the floating player fades to idle transparency (default 5s)")
+        self.sp_idle_timeout.setToolTip("Seconds before the floating player fades to idle transparency (1s - 60s)")
         idle_delay_row.addWidget(self.sp_idle_timeout)
         idle_delay_row.addStretch(1)
         layout.addLayout(idle_delay_row)
@@ -1141,10 +1146,13 @@ class TTSSettingsWindow(QDialog):
         # Popup Opacity & Transparency
         try:
             op_val = float(read_cfg('hud_opacity', '1.00'))
-            self.sl_opacity.setValue(max(80, min(100, int(round(op_val * 100)))))
+            self.sl_opacity.setValue(max(20, min(100, int(round(op_val * 100)))))
         except Exception:
             self.sl_opacity.setValue(100)
         self.lbl_opacity.setText(f"{self.sl_opacity.value()}%")
+
+        fading_enabled = read_bool_cfg('hud_idle_fading_enabled', True)
+        self.chk_idle_fading.setChecked(fading_enabled)
 
         try:
             idle_op_val = float(read_cfg('hud_idle_opacity', '0.15'))
@@ -1153,7 +1161,8 @@ class TTSSettingsWindow(QDialog):
             self.sl_idle_opacity.setValue(15)
         self.lbl_idle_opacity.setText(f"{self.sl_idle_opacity.value()}%")
 
-        self.sp_idle_timeout.setValue(max(1, min(30, read_int_cfg('hud_idle_timeout_sec', 5, strip_chars=''))))
+        self.sp_idle_timeout.setValue(max(1, min(60, read_int_cfg('hud_idle_timeout_sec', 5, strip_chars=''))))
+        self._on_idle_fading_toggled(fading_enabled)
 
         # Playback Jump Intervals
         self.sp_jump_back.setValue(max(1, min(120, read_int_cfg('jump_backward_sec', 25, strip_chars=''))))
@@ -1259,6 +1268,7 @@ class TTSSettingsWindow(QDialog):
         btn_audio_device = 'yes' if self.chk_btn_audio_device.isChecked() else 'no'
         expand_drawer = 'yes' if self.chk_expand_drawer.isChecked() else 'no'
         hud_opacity = f"{self.sl_opacity.value() / 100.0:.2f}"
+        hud_idle_fading = 'yes' if self.chk_idle_fading.isChecked() else 'no'
         hud_idle_opacity = f"{self.sl_idle_opacity.value() / 100.0:.2f}"
         hud_idle_timeout = str(self.sp_idle_timeout.value())
         jump_back_sec = str(self.sp_jump_back.value())
@@ -1353,6 +1363,7 @@ class TTSSettingsWindow(QDialog):
             'hud_btn_audio_device': btn_audio_device,
             'hud_expand_tools_drawer': expand_drawer,
             'hud_opacity': hud_opacity,
+            'hud_idle_fading_enabled': hud_idle_fading,
             'hud_idle_opacity': hud_idle_opacity,
             'hud_idle_timeout_sec': hud_idle_timeout,
             'jump_backward_sec': jump_back_sec,
@@ -1396,6 +1407,7 @@ class TTSSettingsWindow(QDialog):
         write_cfg('hud_btn_ocr', btn_ocr)
         write_cfg('hud_btn_audio_device', btn_audio_device)
         write_cfg('hud_opacity', hud_opacity)
+        write_cfg('hud_idle_fading_enabled', hud_idle_fading)
         write_cfg('hud_idle_opacity', hud_idle_opacity)
         write_cfg('hud_idle_timeout_sec', hud_idle_timeout)
         write_cfg('jump_backward_sec', jump_back_sec)
@@ -1630,6 +1642,11 @@ class TTSSettingsWindow(QDialog):
             self.lbl_analytics_saved.setText(f"Estimated Reading Time Saved: ~{data['saved_minutes']} minutes (listening vs visual reading)")
         except Exception:
             pass
+
+    def _on_idle_fading_toggled(self, checked: bool):
+        self.sl_idle_opacity.setEnabled(checked)
+        self.lbl_idle_opacity.setEnabled(checked)
+        self.sp_idle_timeout.setEnabled(checked)
 
     def _on_save(self):
         self._save_all()

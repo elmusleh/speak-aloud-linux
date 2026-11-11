@@ -76,3 +76,17 @@ Upgrade `/home/steve/dev/tts/speak-aloud-linux` to a leading-standard Linux desk
    - Support <kbd>Home</kbd> and <kbd>End</kbd> keyboard shortcuts.
 3. **Verification**:
    - Expand automated unit tests in `tests/test_tts_suite.py` asserting compact dimensions, hidden clutter, and transport controls.
+
+## Phase 14: Popup Opacity Range Expansion & Idle Transparency Fading Toggle
+1. **Widen Active Opacity Range in Settings Studio**:
+   - Expand `sl_opacity` slider from 80%–100% to 20%–100% in `tts-settings.py`.
+2. **Idle Transparency Fading Toggle & Dynamic UI Controls**:
+   - Add `chk_idle_fading` ("Enable Idle Transparency Fading") checkbox in `tts-settings.py`.
+   - When disabled, automatically gray out and disable the idle opacity slider and timeout spinbox.
+   - Widen idle timeout upper limit from 30s to 60s.
+3. **Core Store Schema & Floating HUD Sync**:
+   - Add `hud_idle_fading_enabled` to `TTSSettingsStore` in `tts_text_processor.py`. Clamp `hud_opacity` to `0.20`–`1.00` and `hud_idle_timeout_sec` to `1`–`60`.
+   - Update `FloatingPlayerWindow._sync_window_opacity` in `tts_hud.py` to bypass idle fading when disabled, remaining solid at `hud_opacity`.
+4. **Verification**:
+   - Update `tests/test_tts_suite.py` asserting widened clamps and solid opacity retention when idle fading is off. All 67 tests passing.
+

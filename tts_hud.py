@@ -2360,7 +2360,9 @@ class FloatingPlayerWindow(QWidget):
             self.hud_opacity = float(st.get('hud_opacity', '1.00'))
         except (ValueError, TypeError):
             self.hud_opacity = 1.00
-        self.hud_opacity = max(0.50, min(1.00, self.hud_opacity))
+        self.hud_opacity = max(0.20, min(1.00, self.hud_opacity))
+
+        self.hud_idle_fading_enabled = (st.get('hud_idle_fading_enabled', 'yes') == 'yes')
 
         try:
             self.hud_idle_opacity = float(st.get('hud_idle_opacity', '0.15'))
@@ -2372,7 +2374,7 @@ class FloatingPlayerWindow(QWidget):
             self.hud_idle_timeout_sec = float(st.get('hud_idle_timeout_sec', '5'))
         except (ValueError, TypeError):
             self.hud_idle_timeout_sec = 5.0
-        self.hud_idle_timeout_sec = max(1.0, min(30.0, self.hud_idle_timeout_sec))
+        self.hud_idle_timeout_sec = max(1.0, min(60.0, self.hud_idle_timeout_sec))
 
         # Playback Jump Intervals
         try:
@@ -2438,9 +2440,12 @@ class FloatingPlayerWindow(QWidget):
             or is_loading
         ) and not is_at_end
 
-        if is_session_active:
-            self._last_active_time = now
-            # Solid active opacity while synthesizing, playing, or paused - NEVER transparent while playing!
+        idle_fading_on = getattr(self, 'hud_idle_fading_enabled', True)
+
+        if is_session_active or not idle_fading_on:
+            if is_session_active:
+                self._last_active_time = now
+            # Solid active opacity while synthesizing, playing, paused, or when idle fading is disabled
             target_opacity = getattr(self, 'hud_opacity', 1.0)
         else:
             idle_delay = getattr(self, 'hud_idle_timeout_sec', 5.0)
