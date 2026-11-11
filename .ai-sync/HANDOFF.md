@@ -1,11 +1,61 @@
 ---
 last_agent: Antigravity
-timestamp: 2026-11-10T09:32:00+01:00
+timestamp: 2026-11-11T10:15:00+01:00
 status: completed
-current_phase: "Phase 12: Floating Player Status LED, Idle Transparency & Configurable Jump Intervals"
-current_task: "Resolved tool-side spoken markup bug: eliminated SSML tag leakage (w3.org / speak version / prosody rate) by strictly stripping all XML/SSML tags before Edge TTS synthesis and refactoring adaptive prosody to natural conversational punctuation (66/66 tests passing)."
+current_phase: "Phase 13: Floating Player HUD Minimization, Clutter Elimination & 5-Button Transport Reorganization"
+current_task: "Minimized floating player HUD to 315px x 72px (saving ~60% screen area), eliminated status LED and title clutter, streamlined into 2-row layout with Speed Pill on left, centered 5-button transport cluster (Start, -25, Play/Pause/Replay, +5, End/Next), and dynamic chevron expand drawer."
 stop_reason: completed
 ---
+## What Was Completed
+
+1. **Floating Player HUD Minimization (60% Area Saved)**:
+   - Fixed window width reduced from 384px to **315px**; base collapsed height reduced from ~145px to **~72px**.
+   - Streamlined into 2 minimal rows:
+     - **Row 1**: Monospace time elapsed (`lbl_current`), continuous 5px seek slider (`slider`), remaining duration (`lbl_duration`), and direct Minimize-to-Traybar button (`btn_close`, `✕`).
+     - **Row 2**: Speed Pill (`btn_speed`, `1.5x`) on the far left, a balanced 5-button transport cluster centered, and an Expand Options button (`btn_more`, `→`) on the right.
+
+2. **Eliminated Unnecessary Visual Clutter**:
+   - Completely removed the redundant hardware-style Status LED indicator and truncated title badge / text mode tag from the visible display.
+   - Retained hidden widgets on `FloatingPlayerWindow` to guarantee 100% backward compatibility with external scripts, status monitors, and test suites.
+
+3. **Centered 5-Button Transport Cluster**:
+   - `btn_start` (`|◀◀` / `skip-back`): Restarts audio playback from 0.0s, or steps to the previous track in the playlist/queue if within the first 2.5 seconds.
+   - `btn_back` (`-25`): Text-only 25-second jump backward.
+   - `btn_play_pause`: Centered hero button for Play, Pause, and Replay at end of speech.
+   - `btn_fwd` (`+5`): Text-only 5-second jump forward.
+   - `btn_end` (`▶▶|` / `skip-forward`): Replaces the old square stop cube; skips audio directly to the end and stops, or advances to the next track in the queue/playlist.
+
+4. **Dynamic Chevron Drawer Expander (`→` / `↓`)**:
+   - Replaced horizontal dots button with an intuitive expand arrow (`→`) that transforms to a down arrow (`↓`) when the secondary drawer (OCR, Transcript, Queue, MP3, Bookmark, Anki, Sleep, Settings) is open.
+
+5. **Keyboard Hotkeys & Full Automated Verification**:
+   - Added <kbd>Home</kbd> key for instant restart/previous track and <kbd>End</kbd> key for move to end/next track.
+   - Added unit test `test_compact_hud_minimization_and_transport_controls` asserting 315px width, hidden LED/title clutter, transport button functionality, and keyboard shortcuts.
+   - All 67 unit and integration tests passing (`pytest tests/test_tts_suite.py`). ShellCheck clean (0 warnings).
+   - Daemon service `speak-aloud-daemon.service` restarted and active.
+
+## Work In Progress
+
+None.
+
+## Next Steps
+
+Review post-implementation suggestions in final response.
+
+## Files Modified/Created
+
+- `speak-aloud-linux/tts_hud.py`
+- `speak-aloud-linux/tts_text_processor.py`
+- `speak-aloud-linux/tests/test_tts_suite.py`
+- `speak-aloud-linux/CHANGELOG.md`
+- `speak-aloud-linux/SUGGESTIONS.md`
+- `.ai-sync/PROGRESS.md`
+- `.ai-sync/PLAN.md`
+- `.ai-sync/HANDOFF.md`
+
+## Blockers
+
+None.
 ## What Was Completed
 
 1. **Eliminated Spoken SSML / W3C Markup Leak in Synthesis Pipeline**:

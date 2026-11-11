@@ -176,11 +176,65 @@ This document tracks all **Post-Implementation Suggestions** generated across de
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: Some users studying academic papers prefer hearing citations; making this a configurable toggle is ideal when requested.
 
+25. **Dynamic Compact HUD Dock Snap & Screen Edge Peeking** — Priority 85% (High value) [Professionalism]
+    - **What**: When dragging the compact 315px player near any screen boundary (within 15px of top/bottom/left/right), magnetically snap it and optionally collapse it into an ultra-thin 6px peeking tab until mouse hover.
+    - **Why**: Even at 72px height, power users reading documents or working in dual-pane editors prefer zero occlusion of their text margins.
+    - **How**: In `mouseReleaseEvent`, compute distance to `screen.availableGeometry()` borders, snap coordinate to border edge if `< 15px`, and animate geometry.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Awaiting user prioritization; the new 315×72px footprint is already compact enough for everyday reading.
+
+26. **Miniature In-Player Waveform Visualizer on Scrubber** — Priority 79% (High value) [Professionalism]
+    - **What**: Render a lightweight amplitude micro-waveform directly inside the horizontal seek slider groove using ffmpeg peak levels computed during synthesis.
+    - **Why**: Allows users to visually see pauses, sentence breaks, and passage density before seeking, making navigation through long narrations intuitive.
+    - **How**: Generate 100 normalized 8-bit peak floats during mp3 concat in `tts_synth_worker.py` and paint vertical bar ticks in `ClickJumpSlider.paintEvent`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Requires audio peak extraction step in worker pipeline; standard smooth gradient progress bar meets timeline needs without CPU decode overhead.
+
+27. **Global Quick-Jump Interval Modifier (<kbd>Shift</kbd> / <kbd>Alt</kbd> Multiplier)** — Priority 74% (High value) [Best practices]
+    - **What**: Holding <kbd>Shift</kbd> or <kbd>Alt</kbd> while clicking the `-25` or `+5` buttons multiplies the jump by 2x (-50s / +10s) or 4x (-100s / +20s).
+    - **Why**: Gives users rapid long-distance rewinds and fast-forwards directly from the compact UI without opening Settings Studio.
+    - **How**: In `btn_back` and `btn_fwd` click handlers, inspect `QApplication.keyboardModifiers()`, applying `2.0` multiplier if `ShiftModifier` is active.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Keyboard shortcuts (<kbd>Shift+Left</kbd> / <kbd>Shift+Right</kbd>) already support 2x scaled jumps; extending modifier detection to mouse clicks is a nice-to-have refinement.
+
+28. **Playlist Chapter Marks on Timeline Scrubber** — Priority 71% (Nice to have) [Professionalism]
+    - **What**: When playing multiple items from Queue or a multi-chapter document, render subtle tick marks on the scrubber showing segment/queue item boundaries.
+    - **Why**: Visual chapter marks let users jump directly to specific articles or items in a multi-track reading queue with a single click.
+    - **How**: In `ClickJumpSlider.paintEvent()`, iterate through `queue_items` duration offsets and paint 1px subtle notch dividers in `#6366F1`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Queue Window already provides individual item click-to-play; tick marks can be added when long multi-chapter EPUB books are actively loaded.
+
+29. **MPRIS2 Position & Track Change Signals for Desktop Applet Synchronization** — Priority 81% (High value) [Best practices]
+    - **What**: Emit D-Bus `Seeked` and `PropertiesChanged` signals for `Metadata` (track length, title) and `PlaybackStatus` whenever `_on_start_clicked` or `_on_end_clicked` changes tracks.
+    - **Why**: Keeps external desktop widgets (Cinnamon media applet, KDE plasma media controller, GNOME media bar) in sync when skipping tracks via the compact HUD.
+    - **How**: In `tts_mpris.py`, trigger `self.Seeked(int(target_time * 1e6))` and update `mpris_metadata` on queue advancement.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: The daemon polls state every 150ms and synchronizes MPRIS metadata; explicit signal emission adds extra D-Bus round-trips that can be tuned next.
+
+30. **Audio Output Volume Wheel on Deck Surface** — Priority 68% (Nice to have) [Professionalism]
+    - **What**: Allow scrolling the mouse wheel anywhere over the empty deck background to raise or lower TTS speech volume by ±5%.
+    - **Why**: Quick volume adjustment without needing system volume keys or opening PulseAudio mixer when reading in noisy environments.
+    - **How**: In `FloatingPlayerWindow.wheelEvent()`, if cursor is not over `btn_speed`, adjust `controller.mpv_set('volume', new_vol)`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Volume keys on modern keyboards handle output volume globally; dedicated speed wheel over `btn_speed` currently has higher utility for speech narration.
+
+31. **Compact HUD Preset Toggle in Settings Studio Preview** — Priority 65% (Nice to have) [Professionalism]
+    - **What**: Add a 1:1 scale live SVG/Qt preview of the compact popup dialog inside Settings Studio under the "Popup Player Buttons" tab.
+    - **Why**: Users can see the exact layout effect of enabling/disabling buttons (Start, Jump, End, Speed, Drawer) before applying changes.
+    - **How**: Embed a mock `FloatingPlayerWindow` or rendered SVG canvas in `_build_buttons_tab()` in `tts-settings.py`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Settings Studio already applies changes immediately to the live floating window via atomic JSON file watching.
+
 ---
 
 ## Implemented Suggestions Archive
 
 ### Post-Implementation Suggestions (Completed)
+
+#### Phase 13 (Popup HUD Minimization & 5-Button Transport Reorganization)
+- [x] **Floating Player HUD Minimization & Two-Row Streamlined Layout** — Priority 90% [Professionalism]
+  - *Implemented in*: `tts_hud.py`, `tts_text_processor.py`, `tests/test_tts_suite.py`
+  - *Details*: Reduced window width from 384px to 315px and base collapsed height to ~72px (saving ~60% screen area). Completely eliminated the redundant status LED and title text clutter from the visible display. Streamlined into 2 rows: Row 1 holds timeline scrubber with timestamps and direct tray minimize button (`✕`); Row 2 features the Speed Pill (`1.5x`) on the far left, a balanced 5-button transport cluster centered (`|◀◀` Start, `-25` Jump, `▶/⏸` Play/Pause/Replay, `+5` Jump, `▶▶|` End/Next Track), and a dynamic chevron expand drawer button (`→`/`↓`) on the right. Added <kbd>Home</kbd> and <kbd>End</kbd> keyboard shortcuts.
 
 #### Phase 12 (Commit b72d896)
 - [x] **Floating Player Status LED Indicator** — Priority 85% [Professionalism]

@@ -101,4 +101,13 @@
 - [x] 5. Strictly enforce active playback opacity lock (never transparent during PLAYING, PAUSED, GENERATING) with 5s post-completion idle countdown and automated unit test `test_idle_only_transparency_mode` (66/66 tests passing)
 - [x] 6. Eliminate spoken SSML / W3C markup leakage in synthesis pipeline (`tts_synth_worker.py`, `tts_text_processor.py`, `speak.sh`, clean plain text enforcement, and 66/66 tests passing)
 
+## Phase 13: Floating Player HUD Minimization, Clutter Elimination & 5-Button Transport Reorganization
+- [x] 1. Minimized floating HUD footprint from 384px to 315px width and ~145px to ~72px height, saving ~60% screen area (`tts_hud.py`)
+- [x] 2. Eliminated unnecessary visual clutter by completely removing the status LED and title text mode badge from the visible interface while maintaining backward compatibility (`tts_hud.py`, `tts_text_processor.py`)
+- [x] 3. Streamlined into a 2-row layout: Row 1 holds timeline scrubber and direct Minimize-to-Traybar button (`✕`); Row 2 anchors Speed Pill (`1.5x`) on left, centered 5-button transport cluster, and dynamic expand chevron drawer button (`→`/`↓`) on right (`tts_hud.py`)
+- [x] 4. Reorganized transport controls to 5 centered buttons: `btn_start` (`|◀◀` restart/previous), `btn_back` (`-25`), `btn_play_pause` (hero play/pause/replay), `btn_fwd` (`+5`), and `btn_end` (`▶▶|` move to end/next track replacing stop cube) (`tts_hud.py`)
+- [x] 5. Added <kbd>Home</kbd> and <kbd>End</kbd> keyboard shortcuts for instant restart and skip to end/next track (`tts_hud.py`)
+- [x] 6. Added automated unit test `test_compact_hud_minimization_and_transport_controls` bringing the test suite to 67/67 passing tests (`tests/test_tts_suite.py`)
+
+
 

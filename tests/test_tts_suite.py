@@ -1740,6 +1740,86 @@ def test_idle_only_transparency_mode(tmp_path, monkeypatch):
     player.hide()
 
 
+def test_compact_hud_minimization_and_transport_controls(tmp_path, monkeypatch):
+    """Test compact floating player footprint, removed LED/title clutter,
+    streamlined 2-row layout, and Start/End transport buttons."""
+    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtGui import QKeyEvent
+    from PyQt6.QtCore import Qt
+    _app = QApplication.instance() or QApplication([])
+    from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
+
+    monkeypatch.setattr('tts_hud.MPV_SOCKET', str(tmp_path / 'nonexistent.sock'))
+    monkeypatch.setattr('tts_hud.WORK_DIR', str(tmp_path / 'work'))
+
+    ctrl = MPVTimelineController()
+    ctrl.session_id = 'test_compact_session'
+    ctrl.current_time = 12.0
+    ctrl.total_duration = 60.0
+    qwin = QueueManagerWindow()
+    cfg_isolated = str(tmp_path / 'hud_cfg')
+    player = FloatingPlayerWindow(ctrl, qwin, config_dir=cfg_isolated)
+    player.show()
+
+    # 1. Assert compact width is 315px
+    assert player.width() == 315
+
+    # 2. Assert status_led and lbl_mode_tag are hidden from the primary display
+    assert player.status_led.isHidden() is True
+    assert player.lbl_mode_tag.isHidden() is True
+
+    # 3. Assert all 5 transport controls + speed pill + expand button exist
+    assert hasattr(player, 'btn_start')
+    assert hasattr(player, 'btn_back')
+    assert hasattr(player, 'btn_play_pause')
+    assert hasattr(player, 'btn_fwd')
+    assert hasattr(player, 'btn_end')
+    assert hasattr(player, 'btn_speed')
+    assert hasattr(player, 'btn_more')
+    assert hasattr(player, 'btn_close')
+
+    assert player.btn_back.text() == '-25'
+    assert player.btn_fwd.text() == '+5'
+
+    # 4. Test Start button: restarts audio playback
+    restarted = False
+    def mock_restart():
+        nonlocal restarted
+        restarted = True
+    monkeypatch.setattr(ctrl, 'restart_playback', mock_restart)
+    player._on_start_clicked()
+    assert restarted is True
+
+    # 5. Test End button: skips to end and stops
+    stopped = False
+    def mock_stop():
+        nonlocal stopped
+        stopped = True
+    monkeypatch.setattr(player, '_on_stop_clicked', mock_stop)
+    player._on_end_clicked()
+    assert stopped is True
+
+    # 6. Test Keyboard shortcuts: Home and End
+    restarted = False
+    stopped = False
+    ev_home = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Home, Qt.KeyboardModifier.NoModifier)
+    player.keyPressEvent(ev_home)
+    assert restarted is True
+
+    ev_end = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_End, Qt.KeyboardModifier.NoModifier)
+    player.keyPressEvent(ev_end)
+    assert stopped is True
+
+    # 7. Test Expand drawer toggling
+    assert player.tools_box.isVisible() is False
+    player._toggle_tools_drawer()
+    assert player.tools_box.isVisible() is True
+    player._toggle_tools_drawer()
+    assert player.tools_box.isVisible() is False
+
+    player.hide()
+
+
 
 
 

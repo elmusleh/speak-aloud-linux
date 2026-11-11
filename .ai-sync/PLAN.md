@@ -65,3 +65,14 @@ Upgrade `/home/steve/dev/tts/speak-aloud-linux` to a leading-standard Linux desk
    - Add `speak.sh --ocr` and `tts_ocr.py` (with PyQt6 interactive screen-region rubber-band capture + `gnome-screenshot`/`maim` support + `tesseract` OCR) and expose an OCR button in the Floating HUD, Tray menu, and Settings Studio.
 9. **Pronunciation Lexicon / Custom Alias Dictionary (`~/.config/tts_settings/lexicon.json`)**:
    - Support case-insensitive word-boundary pronunciation replacements in `tts_text_processor.py` with built-in technical defaults (`kubectl`, `PyQt6`, `nginx`, `SQLite`, etc.) and a Lexicon Editor in `tts-settings.py`.
+
+## Phase 13: Floating Player HUD Minimization, Clutter Elimination & 5-Button Transport Reorganization
+1. **Reduce Footprint & Eliminate Clutter**:
+   - Shrink window width to 315px and collapsed base height to ~72px, reducing screen occlusion by ~60%.
+   - Remove redundant hardware status LED and text mode tag from visible display.
+2. **Two-Row Streamlined Layout & 5-Button Transport**:
+   - Row 1: Monospace timeline labels, continuous seek slider, and direct Minimize-to-Traybar button (`✕`).
+   - Row 2: Speed Pill on left, centered 5-button transport cluster (`|◀◀` Start/Prev, `-25` Jump, `▶/⏸` Play/Pause/Replay, `+5` Jump, `▶▶|` End/Next Track), and dynamic chevron expand drawer button (`→`/`↓`).
+   - Support <kbd>Home</kbd> and <kbd>End</kbd> keyboard shortcuts.
+3. **Verification**:
+   - Expand automated unit tests in `tests/test_tts_suite.py` asserting compact dimensions, hidden clutter, and transport controls.

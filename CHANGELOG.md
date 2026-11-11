@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-11-11
+
+- **Floating Player HUD Minimization, Clutter Elimination & 5-Button Transport Reorganization (`tts_hud.py`, `tts_text_processor.py`, `tests/test_tts_suite.py`)**:
+  - **Screen Footprint Reduction (60% Area Saved)**: Reduced fixed window width from 384px to **315px** and base collapsed height from ~145px to **~72px**, cutting vertical space consumption by ~50% and screen area by ~60%.
+  - **Eliminated Unnecessary Visual Clutter**: Completely removed the redundant hardware-style Status LED indicator and truncated title badge / text mode tag from the primary view. Retained hidden widgets on `FloatingPlayerWindow` to guarantee 100% backward compatibility with external scripts, status monitors, and test suites.
+  - **Streamlined Two-Row Minimal Layout**:
+    - **Row 1 (Timeline & Traybar Minimize)**: Slim time elapsed (`lbl_current`), continuous 5px seek slider (`slider`), remaining/total duration (`lbl_duration`), and direct Minimize-to-Traybar button (`btn_close`, `✕`).
+    - **Row 2 (Speed, Centered Transport & Options Expander)**: Speed Pill (`btn_speed`, `1.5x`) anchored on the far left, a balanced 5-button transport cluster centered in the middle, and an Expand Drawer button (`btn_more`, `→`) anchored on the right.
+  - **Centered 5-Button Transport Cluster**:
+    - `btn_start` (`|◀◀` / `skip-back`): Restarts playback from 0.0s, or steps to the previous track in the playlist/queue if within the first 2.5 seconds.
+    - `btn_back` (`-25`): Text-only 25-second jump backward.
+    - `btn_play_pause`: Centered hero button for Play, Pause, and Replay at end of speech.
+    - `btn_fwd` (`+5`): Text-only 5-second jump forward.
+    - `btn_end` (`▶▶|` / `skip-forward`): Replaces the old square stop cube; skips audio directly to the end and stops, or advances to the next track in the queue/playlist.
+  - **Dynamic Drawer Expander (`chevron-right` / `chevron-down`)**: Replaced the horizontal dots button with an intuitive expand arrow (`→`) that transforms to a down arrow (`↓`) when the secondary drawer (OCR, Transcript, Queue, MP3, Bookmark, Anki, Sleep, Settings) is open.
+  - **Keyboard Navigation Expansion**: Added <kbd>Home</kbd> key for instant restart/previous track and <kbd>End</kbd> key for move to end/next track.
+  - **Automated Verification**: Added unit test `test_compact_hud_minimization_and_transport_controls` asserting 315px width, hidden LED/title clutter, transport button functionality, and keyboard shortcuts (all 67 unit/integration tests passing).
+
 ## 2026-11-10
 
 - **Eliminate Spoken SSML / W3C Markup Leak in Synthesis Pipeline (`tts_synth_worker.py`, `tts_text_processor.py`, `speak.sh`, `tests/test_tts_suite.py`)**:

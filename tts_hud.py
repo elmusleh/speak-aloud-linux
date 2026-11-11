@@ -119,6 +119,15 @@ LUCIDE_SVGS: Dict[str, str] = {
     ),
     'chevron-up': '<path d="m18 15-6-6-6 6" stroke="{color}" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
     'chevron-down': '<path d="m6 9 6 6 6-6" stroke="{color}" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+    'chevron-right': '<path d="m9 18 6-6-6-6" stroke="{color}" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+    'skip-back': (
+        '<polygon points="19 20 9 12 19 4 19 20" fill="{color}" stroke="{color}" stroke-width="1.5" stroke-linejoin="round"/>'
+        '<line x1="5" x2="5" y1="19" y2="5" stroke="{color}" stroke-width="2.2" stroke-linecap="round"/>'
+    ),
+    'skip-forward': (
+        '<polygon points="5 4 15 12 5 20 5 4" fill="{color}" stroke="{color}" stroke-width="1.5" stroke-linejoin="round"/>'
+        '<line x1="19" x2="19" y1="5" y2="19" stroke="{color}" stroke-width="2.2" stroke-linecap="round"/>'
+    ),
     'volume-2': (
         '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="{color}" stroke="{color}" stroke-width="1.5" stroke-linejoin="round"/>'
         '<path d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round"/>'
@@ -245,7 +254,7 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             #playerDeck {
                 background-color: #FFFFFF;
                 border: 1px solid rgba(0, 0, 0, 0.14);
-                border-radius: 14px;
+                border-radius: 10px;
             }
             #statusDot {
                 color: #10B981;
@@ -262,11 +271,13 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
                 color: #4338CA;
                 border: 1px solid rgba(99, 102, 241, 0.45);
                 border-radius: 6px;
-                font-size: 12px;
+                font-size: 11px;
                 font-weight: 700;
-                padding: 3px 9px;
-                min-height: 22px;
-                min-width: 52px;
+                padding: 2px 6px;
+                min-height: 24px;
+                max-height: 24px;
+                min-width: 44px;
+                max-width: 52px;
             }
             #speedPill:hover {
                 background-color: #E0E7FF;
@@ -316,25 +327,25 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
                 font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
                 font-size: 11px;
                 font-weight: 500;
-                min-width: 34px;
+                min-width: 32px;
             }
             #seekSlider::groove:horizontal {
-                height: 6px;
+                height: 5px;
                 background: #E2E8F0;
                 border: 1px solid rgba(0, 0, 0, 0.08);
-                border-radius: 3px;
+                border-radius: 2px;
             }
             #seekSlider::sub-page:horizontal {
                 background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #6366F1, stop:1 #4F46E5);
-                border-radius: 3px;
+                border-radius: 2px;
             }
             #seekSlider::handle:horizontal {
                 background: #FFFFFF;
                 border: 2px solid #6366F1;
-                width: 12px;
-                height: 12px;
-                margin: -4px 0;
-                border-radius: 7px;
+                width: 11px;
+                height: 11px;
+                margin: -3px 0;
+                border-radius: 6px;
             }
             #seekSlider::handle:horizontal:hover {
                 background: #F8FAFC;
@@ -358,11 +369,11 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             #transportSecondaryBtn {
                 background-color: #F8FAFC;
                 border: 1px solid rgba(0, 0, 0, 0.10);
-                border-radius: 8px;
-                min-width: 38px;
-                max-width: 44px;
-                min-height: 32px;
-                max-height: 32px;
+                border-radius: 6px;
+                min-width: 30px;
+                max-width: 34px;
+                min-height: 26px;
+                max-height: 26px;
                 font-size: 11px;
                 font-weight: 700;
                 color: #334155;
@@ -374,14 +385,31 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             #transportSecondaryBtn:disabled {
                 opacity: 0.4;
             }
+            #transportNavBtn {
+                background-color: #F8FAFC;
+                border: 1px solid rgba(0, 0, 0, 0.10);
+                border-radius: 6px;
+                min-width: 28px;
+                max-width: 32px;
+                min-height: 26px;
+                max-height: 26px;
+                padding: 0px;
+            }
+            #transportNavBtn:hover {
+                background-color: #F1F5F9;
+                border-color: rgba(0, 0, 0, 0.18);
+            }
+            #transportNavBtn:disabled {
+                opacity: 0.4;
+            }
             #transportHeroBtn {
                 background-color: #6366F1;
                 border: 1px solid #4F46E5;
-                border-radius: 10px;
-                min-width: 44px;
-                max-width: 44px;
-                min-height: 36px;
-                max-height: 36px;
+                border-radius: 8px;
+                min-width: 34px;
+                max-width: 34px;
+                min-height: 28px;
+                max-height: 28px;
             }
             #transportHeroBtn:hover {
                 background-color: #4F46E5;
@@ -389,11 +417,11 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             #transportStopBtn {
                 background-color: rgba(244, 63, 94, 0.10);
                 border: 1px solid rgba(244, 63, 94, 0.25);
-                border-radius: 8px;
-                min-width: 32px;
+                border-radius: 6px;
+                min-width: 28px;
                 max-width: 32px;
-                min-height: 32px;
-                max-height: 32px;
+                min-height: 26px;
+                max-height: 26px;
             }
             #transportStopBtn:hover {
                 background-color: rgba(244, 63, 94, 0.20);
@@ -525,7 +553,7 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
         #playerDeck {
             background-color: #16181E;
             border: 1px solid rgba(255, 255, 255, 0.10);
-            border-radius: 14px;
+            border-radius: 10px;
         }
         #statusDot {
             color: #10B981;
@@ -542,11 +570,13 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             color: #A5B4FC;
             border: 1px solid rgba(99, 102, 241, 0.45);
             border-radius: 6px;
-            font-size: 12px;
+            font-size: 11px;
             font-weight: 700;
-            padding: 3px 9px;
-            min-height: 22px;
-            min-width: 52px;
+            padding: 2px 6px;
+            min-height: 24px;
+            max-height: 24px;
+            min-width: 44px;
+            max-width: 52px;
         }
         #speedPill:hover {
             background-color: rgba(99, 102, 241, 0.28);
@@ -596,25 +626,25 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
             font-size: 11px;
             font-weight: 500;
-            min-width: 34px;
+            min-width: 32px;
         }
         #seekSlider::groove:horizontal {
-            height: 6px;
+            height: 5px;
             background: #0E1015;
             border: 1px solid rgba(255, 255, 255, 0.06);
-            border-radius: 3px;
+            border-radius: 2px;
         }
         #seekSlider::sub-page:horizontal {
             background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #6366F1, stop:1 #818CF8);
-            border-radius: 3px;
+            border-radius: 2px;
         }
         #seekSlider::handle:horizontal {
             background: #F9FAFB;
             border: 2px solid #6366F1;
-            width: 12px;
-            height: 12px;
-            margin: -4px 0;
-            border-radius: 7px;
+            width: 11px;
+            height: 11px;
+            margin: -3px 0;
+            border-radius: 6px;
         }
         #seekSlider::handle:horizontal:hover {
             background: #FFFFFF;
@@ -638,11 +668,11 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
         #transportSecondaryBtn {
             background-color: #1E212B;
             border: 1px solid rgba(255, 255, 255, 0.08);
-            border-radius: 8px;
-            min-width: 38px;
-            max-width: 44px;
-            min-height: 32px;
-            max-height: 32px;
+            border-radius: 6px;
+            min-width: 30px;
+            max-width: 34px;
+            min-height: 26px;
+            max-height: 26px;
             font-size: 11px;
             font-weight: 700;
             color: #E2E8F0;
@@ -654,14 +684,31 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
         #transportSecondaryBtn:disabled {
             opacity: 0.4;
         }
+        #transportNavBtn {
+            background-color: #1E212B;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 6px;
+            min-width: 28px;
+            max-width: 32px;
+            min-height: 26px;
+            max-height: 26px;
+            padding: 0px;
+        }
+        #transportNavBtn:hover {
+            background-color: #282C3A;
+            border-color: rgba(255, 255, 255, 0.18);
+        }
+        #transportNavBtn:disabled {
+            opacity: 0.4;
+        }
         #transportHeroBtn {
             background-color: #6366F1;
             border: 1px solid #818CF8;
-            border-radius: 10px;
-            min-width: 44px;
-            max-width: 44px;
-            min-height: 36px;
-            max-height: 36px;
+            border-radius: 8px;
+            min-width: 34px;
+            max-width: 34px;
+            min-height: 28px;
+            max-height: 28px;
         }
         #transportHeroBtn:hover {
             background-color: #818CF8;
@@ -669,11 +716,11 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
         #transportStopBtn {
             background-color: rgba(244, 63, 94, 0.12);
             border: 1px solid rgba(244, 63, 94, 0.28);
-            border-radius: 8px;
-            min-width: 32px;
+            border-radius: 6px;
+            min-width: 28px;
             max-width: 32px;
-            min-height: 32px;
-            max-height: 32px;
+            min-height: 26px;
+            max-height: 26px;
         }
         #transportStopBtn:hover {
             background-color: rgba(244, 63, 94, 0.24);
@@ -1392,6 +1439,17 @@ class MPVTimelineController:
         else:
             self._relaunch_from_workdir(start_seg=0, start_offset=0.0)
 
+    def restart_playback(self) -> None:
+        """Seek back to 0.0s (beginning of audio), resuming playback if paused."""
+        if self.is_at_end:
+            self.replay()
+        else:
+            self.seek_global(0.0)
+
+    def skip_to_end(self) -> None:
+        """Skip to the end of playback and stop."""
+        self.stop()
+
     def jump_backward(self, delta: float = 10.0) -> None:
         self.seek_global(max(0.0, self.current_time - delta))
 
@@ -1896,7 +1954,7 @@ class FloatingPlayerWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setFixedWidth(384)
+        self.setFixedWidth(315)
 
         self._dragging = False
         self._drag_offset = QPoint(0, 0)
@@ -1910,25 +1968,69 @@ class FloatingPlayerWindow(QWidget):
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(8, 8, 8, 8)
+        outer.setContentsMargins(6, 6, 6, 6)
         outer.setSpacing(0)
 
         self.deck = QFrame(self)
         self.deck.setObjectName('playerDeck')
         deck_layout = QVBoxLayout(self.deck)
-        deck_layout.setContentsMargins(14, 11, 14, 12)
-        deck_layout.setSpacing(8)
+        deck_layout.setContentsMargins(8, 6, 8, 7)
+        deck_layout.setSpacing(5)
 
-        # ── Row 1: Header Bar (Prominent Speed + Clean Tag + More Tools + Close) ──
-        header_row = QHBoxLayout()
-        header_row.setContentsMargins(0, 0, 0, 0)
-        header_row.setSpacing(8)
-
-        # Internal labels kept for backward compatibility and text referencing
+        # Internal labels & widgets kept for backward compatibility with external scripts/tests
         self.status_dot = QLabel('')
+        self.status_dot.setVisible(False)
         self.title_lbl = QLabel('Speak a Loud')
+        self.title_lbl.setVisible(False)
+        self.status_led = QLabel()
+        self.status_led.setVisible(False)
+        self.lbl_mode_tag = QLabel('Speech')
+        self.lbl_mode_tag.setVisible(False)
+        self.lbl_state_hint = QLabel('Ready')
+        self.lbl_state_hint.setVisible(False)
 
-        # Speed Pill Button (0.75x .. 2.0x) - Prominently displayed on the left
+        # ── Queue Context Banner (only visible when playing from Queue) ───────
+        self.queue_banner = QLabel('')
+        self.queue_banner.setObjectName('queueBanner')
+        self.queue_banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.queue_banner.setVisible(False)
+        deck_layout.addWidget(self.queue_banner)
+
+        # ── Row 1: Timeline Scrubber (Current Time | Seek Slider | Duration | Minimize) ──
+        progress_row = QHBoxLayout()
+        progress_row.setContentsMargins(0, 0, 0, 0)
+        progress_row.setSpacing(6)
+
+        self.lbl_current = QLabel('0:00')
+        self.lbl_current.setObjectName('timeLabel')
+        self.lbl_current.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        progress_row.addWidget(self.lbl_current)
+
+        self.slider = ClickJumpSlider(self.deck)
+        self.slider.setObjectName('seekSlider')
+        self.slider.valueChanged.connect(self._on_slider_moved)
+        self.slider.seekRequested.connect(self._on_seek_requested)
+        self.slider.hoverPreview.connect(self._on_slider_hover_preview)
+        progress_row.addWidget(self.slider, 1)
+
+        self.lbl_duration = QLabel('0:00')
+        self.lbl_duration.setObjectName('timeLabel')
+        self.lbl_duration.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        progress_row.addWidget(self.lbl_duration)
+
+        # Minimize Floating Player to Traybar (x)
+        self.btn_close = self._make_util_btn('x', 'Minimize to Traybar (Hotkey: Esc)')
+        self.btn_close.clicked.connect(self._on_close_clicked)
+        progress_row.addWidget(self.btn_close)
+
+        deck_layout.addLayout(progress_row)
+
+        # ── Row 2: Transport Controls (Speed | Start | -25 | Play/Pause/Replay | +5 | End | Expand) ──
+        controls_row = QHBoxLayout()
+        controls_row.setContentsMargins(0, 0, 0, 0)
+        controls_row.setSpacing(4)
+
+        # Speed Pill Button (0.75x .. 2.0x) - Far left
         self.btn_speed = QPushButton(f'{self.controller.speed:g}x')
         self.btn_speed.setObjectName('speedPill')
         self.btn_speed.setToolTip('Playback Speed (click to cycle, scroll to adjust, right-click for menu)')
@@ -1937,34 +2039,68 @@ class FloatingPlayerWindow(QWidget):
         self.btn_speed.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.btn_speed.customContextMenuRequested.connect(self._show_speed_menu)
         self.btn_speed.wheelEvent = self._on_speed_wheel
-        header_row.addWidget(self.btn_speed)
+        controls_row.addWidget(self.btn_speed)
 
-        # Status LED indicator (Green = Playing, Blue = Paused, Amber = Loading/Synthesizing, Violet = Replay/Finished)
-        # Positioned right after the audio speed button and just before header text / mode badge
-        self.status_led = QLabel()
-        self.status_led.setObjectName('statusLed')
-        self.status_led.setFixedSize(9, 9)
-        self.status_led.setToolTip('Status: Ready')
-        header_row.addWidget(self.status_led)
+        controls_row.addStretch(1)
 
-        self.lbl_mode_tag = QLabel('Speech')
-        self.lbl_mode_tag.setObjectName('modeTag')
-        header_row.addWidget(self.lbl_mode_tag)
+        # 1. Start from beginning / Previous track (⏮)
+        self.btn_start = QPushButton()
+        self.btn_start.setObjectName('transportNavBtn')
+        self.btn_start.setIcon(lucide_icon('skip-back', '#E2E8F0', 14))
+        self.btn_start.setIconSize(QSize(14, 14))
+        self.btn_start.setToolTip('Start from Beginning / Previous Audio (Hotkey: Home / [)')
+        self.btn_start.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_start.clicked.connect(self._on_start_clicked)
+        controls_row.addWidget(self.btn_start)
 
-        header_row.addStretch(1)
+        # 2. Jump Backward Button (-25s default)
+        self.btn_back = QPushButton('-25')
+        self.btn_back.setObjectName('transportSecondaryBtn')
+        self.btn_back.setToolTip('Jump Backward 25s (Hotkey: Left)')
+        self.btn_back.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_back.clicked.connect(lambda: self.controller.jump_backward(getattr(self, 'jump_backward_sec', 25.0)))
+        controls_row.addWidget(self.btn_back)
 
-        # More Tools expand/collapse button (•••)
-        self.btn_more = self._make_util_btn('more-horizontal', 'More Tools (Q, O, B, A, Z, T) • Hotkey: M')
+        # 3. Hero Play / Pause / Replay Button
+        self.btn_play_pause = QPushButton()
+        self.btn_play_pause.setObjectName('transportHeroBtn')
+        self.btn_play_pause.setIcon(lucide_icon('pause', '#FFFFFF', 16))
+        self.btn_play_pause.setIconSize(QSize(16, 16))
+        self.btn_play_pause.setToolTip('Pause / Resume (Hotkey: Space)')
+        self.btn_play_pause.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_play_pause.clicked.connect(self._on_hero_clicked)
+        controls_row.addWidget(self.btn_play_pause)
+
+        # 4. Jump Forward Button (+5s default)
+        self.btn_fwd = QPushButton('+5')
+        self.btn_fwd.setObjectName('transportSecondaryBtn')
+        self.btn_fwd.setToolTip('Jump Forward 5s (Hotkey: Right)')
+        self.btn_fwd.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_fwd.clicked.connect(lambda: self.controller.jump_forward(getattr(self, 'jump_forward_sec', 5.0)))
+        controls_row.addWidget(self.btn_fwd)
+
+        # 5. Move to End / Next audio (⏭ - Replaces old square stop cube)
+        self.btn_end = QPushButton()
+        self.btn_end.setObjectName('transportNavBtn')
+        self.btn_end.setIcon(lucide_icon('skip-forward', '#E2E8F0', 14))
+        self.btn_end.setIconSize(QSize(14, 14))
+        self.btn_end.setToolTip('Move to End / Next Audio (Hotkey: End / ])')
+        self.btn_end.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_end.clicked.connect(self._on_end_clicked)
+        controls_row.addWidget(self.btn_end)
+
+        # Backward compatibility alias for btn_stop
+        self.btn_stop = self.btn_end
+
+        controls_row.addStretch(1)
+
+        # Expand More Tools drawer button (→)
+        self.btn_more = self._make_util_btn('chevron-right', 'Expand Options & Extra Features (Hotkey: M)')
         self.btn_more.setCheckable(True)
         self.btn_more.clicked.connect(self._toggle_tools_drawer)
-        header_row.addWidget(self.btn_more)
+        controls_row.addWidget(self.btn_more)
 
-        # Close Floating Player (x)
-        self.btn_close = self._make_util_btn('x', 'Hide Floating Player')
-        self.btn_close.clicked.connect(self._on_close_clicked)
-        header_row.addWidget(self.btn_close)
-
-        deck_layout.addLayout(header_row)
+        deck_layout.addLayout(controls_row)
 
         # ── Expandable More Tools Drawer (collapsed by default) ───────────────
         self.tools_box = QFrame(self.deck)
@@ -2030,89 +2166,6 @@ class FloatingPlayerWindow(QWidget):
 
         self.tools_box.setVisible(False)
         deck_layout.addWidget(self.tools_box)
-
-        # ── Row 2: Queue Context Banner (only visible when playing from Queue) ─
-        self.queue_banner = QLabel('')
-        self.queue_banner.setObjectName('queueBanner')
-        self.queue_banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.queue_banner.setVisible(False)
-        deck_layout.addWidget(self.queue_banner)
-
-        # ── Row 3: Timeline Scrubber (Current Time | Seek Slider | Duration) ──
-        progress_row = QHBoxLayout()
-        progress_row.setContentsMargins(0, 2, 0, 2)
-        progress_row.setSpacing(8)
-
-        self.lbl_current = QLabel('0:00')
-        self.lbl_current.setObjectName('timeLabel')
-        self.lbl_current.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        progress_row.addWidget(self.lbl_current)
-
-        self.slider = ClickJumpSlider(self.deck)
-        self.slider.setObjectName('seekSlider')
-        self.slider.valueChanged.connect(self._on_slider_moved)
-        self.slider.seekRequested.connect(self._on_seek_requested)
-        self.slider.hoverPreview.connect(self._on_slider_hover_preview)
-        progress_row.addWidget(self.slider, 1)
-
-        self.lbl_duration = QLabel('0:00')
-        self.lbl_duration.setObjectName('timeLabel')
-        self.lbl_duration.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        progress_row.addWidget(self.lbl_duration)
-
-        deck_layout.addLayout(progress_row)
-
-        # ── Row 4: Main Transport Controls (Jump Back | Play/Pause/Replay | Jump Fwd | Stop)
-        controls_row = QHBoxLayout()
-        controls_row.setContentsMargins(0, 0, 0, 0)
-        controls_row.setSpacing(10)
-
-        # Retained hidden label for backward compatibility with external scripts/logging
-        self.lbl_state_hint = QLabel('Ready')
-        self.lbl_state_hint.setObjectName('stateHint')
-        self.lbl_state_hint.setVisible(False)
-
-        controls_row.addStretch(1)
-
-        # Jump Backward Button (-25s default)
-        self.btn_back = QPushButton('-25')
-        self.btn_back.setObjectName('transportSecondaryBtn')
-        self.btn_back.setToolTip('Jump Backward 25s')
-        self.btn_back.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_back.clicked.connect(lambda: self.controller.jump_backward(getattr(self, 'jump_backward_sec', 25.0)))
-        controls_row.addWidget(self.btn_back)
-
-        # Hero Play / Pause / Replay Button
-        self.btn_play_pause = QPushButton()
-        self.btn_play_pause.setObjectName('transportHeroBtn')
-        self.btn_play_pause.setIcon(lucide_icon('pause', '#FFFFFF', 19))
-        self.btn_play_pause.setIconSize(QSize(19, 19))
-        self.btn_play_pause.setToolTip('Pause / Resume')
-        self.btn_play_pause.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_play_pause.clicked.connect(self._on_hero_clicked)
-        controls_row.addWidget(self.btn_play_pause)
-
-        # Jump Forward Button (+5s default)
-        self.btn_fwd = QPushButton('+5')
-        self.btn_fwd.setObjectName('transportSecondaryBtn')
-        self.btn_fwd.setToolTip('Jump Forward 5s')
-        self.btn_fwd.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_fwd.clicked.connect(lambda: self.controller.jump_forward(getattr(self, 'jump_forward_sec', 5.0)))
-        controls_row.addWidget(self.btn_fwd)
-
-        controls_row.addStretch(1)
-
-        # Stop Button
-        self.btn_stop = QPushButton()
-        self.btn_stop.setObjectName('transportStopBtn')
-        self.btn_stop.setIcon(lucide_icon('square', '#FCA5A5', 15))
-        self.btn_stop.setIconSize(QSize(15, 15))
-        self.btn_stop.setToolTip('Stop Playback')
-        self.btn_stop.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_stop.clicked.connect(self._on_stop_clicked)
-        controls_row.addWidget(self.btn_stop)
-
-        deck_layout.addLayout(controls_row)
 
         # ── Row 5: Chunked Generation Progress Strip (ChunkedProgressUI) ──────
         self.chunk_box = QFrame(self.deck)
@@ -2202,16 +2255,22 @@ class FloatingPlayerWindow(QWidget):
         if hasattr(self, 'btn_speed'):
             self.btn_speed.setVisible(st.get('hud_btn_speed', 'yes') == 'yes')
         if hasattr(self, 'lbl_mode_tag'):
-            self.lbl_mode_tag.setVisible(st.get('hud_btn_mode_tag', 'yes') == 'yes')
+            self.lbl_mode_tag.setVisible(False)
+        if hasattr(self, 'status_led'):
+            self.status_led.setVisible(False)
         if hasattr(self, 'btn_close'):
             self.btn_close.setVisible(st.get('hud_btn_close', 'yes') == 'yes')
+        if hasattr(self, 'btn_start'):
+            self.btn_start.setVisible(st.get('hud_btn_start', 'yes') == 'yes')
         if hasattr(self, 'btn_back'):
             self.btn_back.setVisible(st.get('hud_btn_back', 'yes') == 'yes')
         if hasattr(self, 'btn_play_pause'):
             self.btn_play_pause.setVisible(st.get('hud_btn_play_pause', 'yes') == 'yes')
         if hasattr(self, 'btn_fwd'):
             self.btn_fwd.setVisible(st.get('hud_btn_fwd', 'yes') == 'yes')
-        if hasattr(self, 'btn_stop'):
+        if hasattr(self, 'btn_end'):
+            self.btn_end.setVisible(st.get('hud_btn_end', st.get('hud_btn_stop', 'yes')) == 'yes')
+        elif hasattr(self, 'btn_stop'):
             self.btn_stop.setVisible(st.get('hud_btn_stop', 'yes') == 'yes')
 
         # Scrubber / Timeline Row
@@ -2590,12 +2649,20 @@ class FloatingPlayerWindow(QWidget):
                 if iname:
                     btn.setIcon(lucide_icon(iname, icon_color, 14))
 
+        if hasattr(self, 'btn_start'):
+            self.btn_start.setIcon(lucide_icon('skip-back', sec_color, 14))
         if hasattr(self, 'btn_back'):
             self.btn_back.setIcon(QIcon())
         if hasattr(self, 'btn_fwd'):
             self.btn_fwd.setIcon(QIcon())
-        if hasattr(self, 'btn_stop'):
+        if hasattr(self, 'btn_end'):
+            self.btn_end.setIcon(lucide_icon('skip-forward', sec_color, 14))
+        elif hasattr(self, 'btn_stop'):
             self.btn_stop.setIcon(lucide_icon('square', stop_color, 15))
+        if hasattr(self, 'btn_more'):
+            is_vis = getattr(self, 'tools_box', None) and self.tools_box.isVisible()
+            icon_name = 'chevron-down' if is_vis else 'chevron-right'
+            self.btn_more.setIcon(lucide_icon(icon_name, icon_color, 14))
 
         # Re-polish any active transcript rows to match theme
         if hasattr(self, '_transcript_rows'):
@@ -2786,6 +2853,10 @@ class FloatingPlayerWindow(QWidget):
         self.slider.setEnabled(dur > 0 and not data['is_loading'])
         self.btn_back.setEnabled(dur > 0 and not data['is_loading'])
         self.btn_fwd.setEnabled(dur > 0 and not data['is_loading'])
+        if hasattr(self, 'btn_start'):
+            self.btn_start.setEnabled(dur > 0 and not data['is_loading'])
+        if hasattr(self, 'btn_end'):
+            self.btn_end.setEnabled(dur > 0 and not data['is_loading'])
 
         # Update Hero Button, Status LED & State Hint
         if data['is_loading']:
@@ -2797,7 +2868,7 @@ class FloatingPlayerWindow(QWidget):
                 )
                 self.status_led.setToolTip('Status: Synthesizing neural speech…')
             self.lbl_state_hint.setText('Synthesizing…')
-            self.btn_play_pause.setIcon(lucide_icon('loader-2', '#FFFFFF', 19))
+            self.btn_play_pause.setIcon(lucide_icon('loader-2', '#FFFFFF', 16))
             self.btn_play_pause.setToolTip('Generating neural speech…')
         elif data['is_at_end']:
             self.status_dot.setStyleSheet('color: #818CF8; font-size: 11px;')
@@ -2808,7 +2879,7 @@ class FloatingPlayerWindow(QWidget):
                 )
                 self.status_led.setToolTip('Status: Finished / Replay')
             self.lbl_state_hint.setText('Finished')
-            self.btn_play_pause.setIcon(lucide_icon('rotate-cw', '#FFFFFF', 19))
+            self.btn_play_pause.setIcon(lucide_icon('rotate-cw', '#FFFFFF', 16))
             self.btn_play_pause.setToolTip('Replay from beginning')
         elif data['is_playing']:
             self.status_dot.setStyleSheet('color: #10B981; font-size: 11px;')
@@ -2819,8 +2890,8 @@ class FloatingPlayerWindow(QWidget):
                 )
                 self.status_led.setToolTip('Status: Playing audio')
             self.lbl_state_hint.setText('Playing')
-            self.btn_play_pause.setIcon(lucide_icon('pause', '#FFFFFF', 19))
-            self.btn_play_pause.setToolTip('Pause (Super+P)')
+            self.btn_play_pause.setIcon(lucide_icon('pause', '#FFFFFF', 16))
+            self.btn_play_pause.setToolTip('Pause (Space / Super+P)')
         else:
             self.status_dot.setStyleSheet('color: #38BDF8; font-size: 11px;')
             if hasattr(self, 'status_led'):
@@ -2830,8 +2901,8 @@ class FloatingPlayerWindow(QWidget):
                 )
                 self.status_led.setToolTip('Status: Paused')
             self.lbl_state_hint.setText('Paused')
-            self.btn_play_pause.setIcon(lucide_icon('play', '#FFFFFF', 19))
-            self.btn_play_pause.setToolTip('Resume (Super+P)')
+            self.btn_play_pause.setIcon(lucide_icon('play', '#FFFFFF', 16))
+            self.btn_play_pause.setToolTip('Resume (Space / Super+P)')
 
         # Idle Transparency Management (strictly solid while playing/paused; fades only when idle / finished after delay)
         self._sync_window_opacity(daemon_state, data)
@@ -3029,6 +3100,24 @@ class FloatingPlayerWindow(QWidget):
         else:
             self.controller.toggle_pause()
 
+    def _on_start_clicked(self):
+        if getattr(self.queue_window, 'is_playing_from_queue', False):
+            if self.controller.current_time <= 2.5 and self.queue_window.current_index > 0:
+                self._play_queue_item(self.queue_window.current_index - 1)
+                return
+        self.controller.restart_playback()
+
+    def _on_end_clicked(self):
+        if getattr(self.queue_window, 'is_playing_from_queue', False):
+            next_idx = self.queue_window.current_index + 1
+            if next_idx < len(self.queue_window.queue_items):
+                self._play_queue_item(next_idx)
+                return
+            elif self.queue_window.loop_enabled and len(self.queue_window.queue_items) > 0:
+                self._play_queue_item(0)
+                return
+        self._on_stop_clicked()
+
     def _on_stop_clicked(self):
         self.manually_opened = False
         self.user_dismissed_session = self.controller.session_id
@@ -3156,6 +3245,9 @@ class FloatingPlayerWindow(QWidget):
         vis = not self.tools_box.isVisible()
         self.tools_box.setVisible(vis)
         self.btn_more.setChecked(vis)
+        icon_name = 'chevron-down' if vis else 'chevron-right'
+        color = '#475569' if getattr(self, '_current_theme', '') == 'light' else '#9CA3AF'
+        self.btn_more.setIcon(lucide_icon(icon_name, color, 14))
         self._user_toggled_drawer = True
         self.adjustSize()
 
@@ -3512,6 +3604,14 @@ class FloatingPlayerWindow(QWidget):
                 self._on_stop_clicked()
                 event.accept()
                 return
+        if key == Qt.Key.Key_Home:
+            self._on_start_clicked()
+            event.accept()
+            return
+        if key == Qt.Key.Key_End:
+            self._on_end_clicked()
+            event.accept()
+            return
         if key == Qt.Key.Key_Escape:
             self._on_close_clicked()
             event.accept()
