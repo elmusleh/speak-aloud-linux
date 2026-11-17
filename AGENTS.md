@@ -27,3 +27,8 @@ Whenever post-implementation suggestions are generated or mentioned after comple
 2. **Document Unimplemented Items & Reasons**: For every unimplemented suggestion, record its Title, Priority, Category, What/Why/How, Status (`⏳ Unimplemented`), and an explicit **Reason Deferred** explaining why it hasn't been implemented yet (e.g., pending user approval/prioritization, environment/hardware dependencies, performance trade-offs, or scheduled for future scope).
 3. **Update Implemented Items**: When an item from the suggestions ledger is implemented, update its status to `[x] / ✅ Implemented` in the archive section with the commit hash or phase reference.
 4. **Commit with Implementation**: Always stage and commit `SUGGESTIONS.md` alongside code changes and `CHANGELOG.md` before reporting back.
+
+
+## Agent Documentation Rules
+
+When creating, finding, or updating Markdown docs for this project, follow `~/AGENTS.md` § Agent Documentation Rules: keep this file short, put topic detail in its own file with a `read_when` trigger, keep one owner per fact, search before creating a new file, and fix or delete stale docs.
