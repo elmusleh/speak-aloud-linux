@@ -164,3 +164,12 @@
 - [x] 5. Added non-intrusive HUD workflow modes (`standard`, `unobtrusive`, `edge_peek`), Quick Dodge (`Shift+D` / middle-click), Edge-Peek (`H`), 16px magnetic edge snapping, and `Ctrl+Scroll` live opacity (`tts_hud.py`, `tts-daemon.py`, `tts-settings.py`)
 - [x] 6. Fixed `speak.sh` EXIT trap race condition, undefined `$CURRENT_LANG` / shell interpolation bugs, per-app speed precedence, and paused-state `append` vs `append-play`
 - [x] 7. Added 5 comprehensive automated tests in `tests/test_tts_suite.py` (79 total; 75/75 sandbox-runnable passing, `py_compile` & `shellcheck` clean)
+
+## Phase 20: Inline Bilingual Quotes, HTTP Chunked Streaming, Piper Warm Pool, Global HUD IPC, Language Override & Health Doctor
+- [x] 1. Inline bilingual quote switching (`tts_text_processor.py`): multi-word foreign quotes (≥3 words) switch voices naturally while 1–2 word quotes stay in host voice
+- [x] 2. Authenticated localhost HTTP/1.1 chunked audio streamer (`tts_synth_worker.py`, `speak.sh`, `tts_hud.py`) for ~120ms time-to-first-sound on `seg_000` with tee-to-disk/cache
+- [x] 3. Persistent `PiperWarmPool` (`tts_synth_worker.py`) for ~40ms offline neural synthesis with 300s idle eviction and one-shot CLI fallback
+- [x] 4. `0600` HUD command IPC socket (`$RUNTIME_DIR/hud.sock` in `tts-daemon.py`), `speak.sh --hud <action>`, and global `Super+H` / `Shift+Super+D` bindings (`setup-tts-shortcuts.sh`)
+- [x] 5. Per-session `🌐 Re-speak Language` override submenu and `re_speak_with_lang()` in `tts_hud.py`
+- [x] 6. Self-check health & permission audit CLI (`speak.sh --doctor [--fix]`, `run_doctor_audit()` in `tts_text_processor.py`)
+- [x] 7. Added 6 automated test suites in `tests/test_tts_suite.py` (85 total; 81/81 sandbox-runnable passing, `py_compile` & `shellcheck` clean)

@@ -562,44 +562,37 @@ This document tracks all **Post-Implementation Suggestions** generated across de
 
 ### Post-Implementation Suggestions
 
-1. **Inline Bilingual Phrase Switching (Mid-Sentence Quote Mode)** — Priority 86% (High value) [Professionalism]
-   - **What**: Optionally pronounce an explicit multi-word foreign quote inside an English sentence (for example, `The law says "Die Würde des Menschen ist unantastbar."`) in the quoted language while keeping single foreign words in the main voice.
-   - **Why**: Today we rightly keep single German words inside English sentences in the English voice, but when a user reads a full quoted German clause inside an English paragraph, pronouncing the multi-word quote natively sounds much more natural.
-   - **How**: In `classify_non_arabic_block()` (`tts_text_processor.py`), detect quoted spans (`"..."` / `„..."`) with ≥3 words and strong German lexical dominance (`de_hits >= 2, en_hits == 0`) and emit them as separate segments only when the quote exceeds that threshold.
+1. **HTTP Range-Request Seeking on Local Streamer (`Accept-Ranges: bytes`)** — Priority 83% (High value) [Best practices]
+   - **What**: Support HTTP `Range: bytes=...` headers (`206 Partial Content`) on the localhost audio streamer when serving completed or cached segments to `mpv`.
+   - **Why**: Lets `mpv` perform sub-millisecond byte-accurate seeks inside cached HTTP-streamed tracks without needing to reload the local MP3 file first.
+   - **How**: Parse the `Range` header in `AsyncSynthServer._handle_http_stream()` (`tts_synth_worker.py`) for completed/cached files and reply with `206 Partial Content` + `Content-Range`.
    - **Status**: ⏳ Unimplemented
-   - **Reason Deferred**: Awaiting user prioritization; sentence-level detection with single-word protection solves the primary false-positive issue without risking mid-sentence voice jitter on short quotes.
+   - **Reason Deferred**: `mpv` already seeks smoothly once segments commit to local disk (`seg_XXX.mp3`), and chunk 0 is short (~3–5s); full HTTP range support is a clean next optimization.
 
-2. **True Chunked Audio Streaming via Local HTTP / Named Pipe into `mpv`** — Priority 84% (High value) [Best practices]
-   - **What**: Stream MP3 audio bytes directly from `edge_tts.Communicate.stream()` into a localhost HTTP/FIFO stream as they arrive instead of waiting for the entire `seg_000.mp3` file to finish downloading.
-   - **Why**: Cuts time-to-first-sound on `seg_000` from ~350ms down to ~120ms and makes the player feel genuinely instantaneous even on slower Wi-Fi or mobile tethering.
-   - **How**: Add a lightweight `asyncio` local HTTP chunked endpoint inside `AsyncSynthServer` (`tts_synth_worker.py`) that pipes incoming Edge TTS audio chunks directly to `mpv` while teeing bytes to disk cache simultaneously.
+2. **GNOME, KDE Plasma & Hyprland Native Shortcut Installer Support** — Priority 79% (High value) [Professionalism]
+   - **What**: Extend `setup-tts-shortcuts.sh` beyond Cinnamon to auto-register `Super+S`, `Shift+Super+S`, `Super+H`, and `Shift+Super+D` on GNOME (`gsettings org.gnome.settings-daemon.plugins.media-keys`), KDE (`kwriteconfig6`), and print ready-to-paste `bind` lines for Hyprland/Sway.
+   - **Why**: Makes the new global Edge-Peek (`Super+H`) and Quick Dodge (`Shift+Super+D`) workflow work out of the box across every major Linux desktop environment.
+   - **How**: Detect `$XDG_CURRENT_DESKTOP` in `setup-tts-shortcuts.sh` and dispatch to Cinnamon, GNOME, KDE, or Wayland compositor snippet output.
    - **Status**: ⏳ Unimplemented
-   - **Reason Deferred**: Bounded `seg_000`-first synthesis already starts playback in under half a second and preserves exact segment-level seeking; true byte-streaming needs careful HTTP range-request handling so `mpv` seeking stays deterministic.
+   - **Reason Deferred**: Current host uses Cinnamon (`org.cinnamon.desktop.keybindings`); cross-DE installer branches should be tested on each target desktop before enabling automatically.
 
-3. **Global Desktop Hotkeys for Edge-Peek (`Super+H`) and Quick Dodge (`Super+Shift+D`)** — Priority 81% (High value) [Professionalism]
-   - **What**: Register system-wide shortcuts (not just when the floating HUD has keyboard focus) so you can tuck the player to the screen edge or flip it to the opposite corner from inside any browser or editor.
-   - **Why**: If the HUD is sitting over a button in your browser, you shouldn't even need to focus or hover over the HUD first—one global keystroke instantly moves it out of your way.
-   - **How**: Add a tiny IPC command socket (or signal file) in `tts-daemon.py` for `toggle_edge_peek` and `dodge_corner`, and wire optional desktop keybindings in `setup-tts-shortcuts.sh`.
+3. **Machine-Readable Health Output (`speak.sh --doctor --json`) for Panel Applets** — Priority 74% (High value) [Best practices]
+   - **What**: Add a `--json` flag to `speak.sh --doctor` so Cinnamon desklets, Waybar, Polybar, or monitoring scripts can read structured health status without parsing text.
+   - **Why**: Enables status bars and applets to show a subtle warning dot immediately if the daemon stops, a socket breaks, or audio output goes missing.
+   - **How**: Pass `--json` in `tts_text_processor.py` main() to emit `json.dumps(run_doctor_audit(...), indent=2)`.
    - **Status**: ⏳ Unimplemented
-   - **Reason Deferred**: Awaiting user confirmation of preferred global shortcut bindings to avoid colliding with existing Cinnamon/GNOME window-manager hotkeys.
+   - **Reason Deferred**: Human-readable report already covers interactive CLI troubleshooting; JSON output can be added when integrating with panel widgets.
 
-4. **Per-Session Language Override Pill on the Floating HUD** — Priority 75% (High value) [Professionalism]
-   - **What**: Add a tiny clickable language badge (`AUTO` / `EN` / `DE` / `AR`) in the HUD right-click menu or drawer that immediately re-speaks the current selection forced to a chosen language.
-   - **Why**: On rare ambiguous short snippets (like brand names or mixed code/prose), a 1-click override lets you instantly re-hear the passage in the exact voice you want without opening Settings Studio.
-   - **How**: Read the last spoken text from `$WORK_DIR/manifest.json` chunks and invoke `speak.sh --source-lang <lang> --text <full_text>` from a submenu in `FloatingPlayerWindow.contextMenuEvent`.
+4. **Subtle Engine Fallback Indicator When Switching Online Edge TTS → Offline Piper/eSpeak** — Priority 72% (High value) [Professionalism]
+   - **What**: Show a compact non-intrusive tooltip/badge indicator (e.g. `Offline: Piper` or `Fallback: eSpeak`) on the HUD when a segment falls back from Microsoft Edge neural voices to a local offline engine.
+   - **Why**: Gives instant clarity about why the voice timbre changed during an internet hiccup, instead of leaving the user wondering if settings changed.
+   - **How**: Write the winning engine name (`edge-tts` / `piper` / `espeak`) into `seg_XXX.engine` in `tts_synth_worker.py` and surface it in `FloatingPlayerWindow`'s speed pill & scrubber tooltips.
    - **Status**: ⏳ Unimplemented
-   - **Reason Deferred**: The upgraded multi-signal detector already eliminates almost all misclassifications; a manual override pill is a clean convenience upgrade for edge cases.
+   - **Reason Deferred**: Awaiting user preference on whether fallback status should appear only in tooltips or also as a tiny HUD icon.
 
-5. **Offline-First Local Piper Neural Warm Pool (Zero-Latency Fallback)** — Priority 78% (High value) [Best practices]
-   - **What**: Keep a single persistent `piper` worker process warm in memory (JSON-line stdin mode) when local ONNX voice models are installed, instead of spawning a new `piper` binary per chunk.
-   - **Why**: Loading an ONNX voice model from disk takes ~400–800ms per segment; a persistent process drops offline synthesis latency to ~40ms/segment so offline/local reading feels just as instant as online neural voices.
-   - **How**: Maintain a lazy persistent `subprocess.Popen(['piper', '--model', ..., '--json-input'])` pool inside `tts_synth_worker.py` with idle shutdown after 5 minutes to save RAM.
+5. **Periodic Stream Token Rotation in `AsyncSynthServer`** — Priority 68% (Nice to have) [Security]
+   - **What**: Automatically rotate the 128-bit `stream_info.json` bearer token every 24 hours (or on daemon wake from suspend) with a short dual-token grace window for in-flight playback.
+   - **Why**: Limits the lifetime of the local loopback bearer token on long-running multi-week desktop sessions.
+   - **How**: Track `_prev_stream_token` + rotation timestamp inside `AsyncSynthServer._jittered_keepalive_loop()` and atomically rewrite `$RUNTIME_DIR/stream_info.json` (`0600`).
    - **Status**: ⏳ Unimplemented
-   - **Reason Deferred**: Requires verifying which Piper ONNX models are installed on the host and validating memory footprint vs idle auto-unload.
-
-6. **Self-Check Health CLI (`speak-aloud-doctor`) with Socket & Permission Audit** — Priority 70% (High value) [Security]
-   - **What**: Provide a single non-interactive command (`speak.sh --doctor`) that audits runtime directory permissions (`0700`), socket ownership (`0600`), active daemon health, stale lock/PID files, audio sink availability, and synthesis connectivity.
-   - **Why**: When anything misbehaves after an OS upgrade or audio server restart, one diagnostic command detects and auto-repairs stale locks, permissions, or broken sockets in under 2 seconds.
-   - **How**: Add `--doctor` flag to `speak.sh` invoking an expanded `generate_system_diagnostics()` check in `tts_text_processor.py` with optional `--fix` cleanup for stale runtime files.
-   - **Status**: ⏳ Unimplemented
-   - **Reason Deferred**: Existing Settings Studio Diagnostics button covers basic checks; a standalone CLI doctor is best added once the user confirms desired auto-repair actions.
+   - **Reason Deferred**: The token is already confined to `127.0.0.1` inside a `0700` user-only runtime directory with `0600` file permissions; daily rotation is defense-in-depth polish.

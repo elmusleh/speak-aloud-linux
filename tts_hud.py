@@ -1473,6 +1473,14 @@ class MPVTimelineController:
                         seg_idx = int(filename[4:7])
                     except Exception:
                         seg_idx = int(pl_pos or 0)
+                elif isinstance(filename, str) and 'idx=' in filename:
+                    try:
+                        import urllib.parse as _up
+                        _qs = _up.parse_qs(_up.urlparse(filename).query)
+                        _raw_i = (_qs.get('idx') or [''])[0]
+                        seg_idx = int(_raw_i) if _raw_i.isdigit() else int(pl_pos or 0)
+                    except Exception:
+                        seg_idx = int(pl_pos or 0)
                 elif isinstance(pl_pos, int) and pl_pos >= 0:
                     seg_idx = min(pl_pos, max(0, self.total_chunks - 1))
 
@@ -4421,6 +4429,39 @@ class FloatingPlayerWindow(QWidget):
         except Exception:
             self.apply_button_settings({'hud_view_mode': nxt})
 
+    def _get_session_full_text(self) -> str:
+        """Assemble the full spoken text for the active/last session from controller or manifest."""
+        chunks = getattr(self.controller, 'chunks_meta', None) or []
+        if not chunks:
+            manifest_path = os.path.join(WORK_DIR, 'manifest.json')
+            if os.path.isfile(manifest_path):
+                try:
+                    with open(manifest_path, 'r', encoding='utf-8') as f:
+                        chunks = json.load(f).get('chunks', []) or []
+                except Exception:
+                    chunks = []
+        parts = [str(c.get('text', '')).strip() for c in chunks if str(c.get('text', '')).strip()]
+        return ' '.join(parts).strip()
+
+    def re_speak_with_lang(self, lang: str) -> bool:
+        """Immediately re-speak the active session text forced to `lang` ('auto'|'en'|'de'|'ar')."""
+        norm = (lang or 'auto').strip().lower()
+        if norm not in ('auto', 'en', 'de', 'ar'):
+            norm = 'auto'
+        full_text = self._get_session_full_text()
+        if not full_text:
+            return False
+        self._session_lang_override = norm
+        self.user_dismissed_session = ''
+        subprocess.Popen(
+            ['bash', os.path.join(SCRIPT_DIR, 'speak.sh'), '--source-lang', norm, '--text', full_text],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env=get_sanitized_env(),
+        )
+        return True
+
     def contextMenuEvent(self, event):
         play_haptic_click()
         menu = QMenu(self)
@@ -4447,6 +4488,19 @@ class FloatingPlayerWindow(QWidget):
         act_mode.triggered.connect(self._toggle_view_mode)
 
         menu.addSeparator()
+
+        # Per-session language override submenu (1-click escape hatch)
+        lang_menu = menu.addMenu("🌐  Re-speak Language")
+        cur_lang = getattr(self, '_session_lang_override', '') or getattr(self.controller, 'active_lang', 'auto')
+        for l_key, l_label in (
+            ('auto', 'Auto-Detect (Smart)'),
+            ('en', 'Force English (EN)'),
+            ('de', 'Force German (DE)'),
+            ('ar', 'Force Arabic (AR)'),
+        ):
+            mark = '✓  ' if cur_lang == l_key else '    '
+            act_l = lang_menu.addAction(f"{mark}{l_label}")
+            act_l.triggered.connect(lambda _, lg=l_key: self.re_speak_with_lang(lg))
 
         # Non-intrusive HUD workflow submenu
         wf_menu = menu.addMenu("🎯  HUD Workflow Mode")

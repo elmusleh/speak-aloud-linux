@@ -82,6 +82,14 @@ def get_synth_socket_path() -> str:
     return os.path.join(get_runtime_dir(), 'synth.sock')
 
 
+def get_hud_socket_path() -> str:
+    return os.path.join(get_runtime_dir(), 'hud.sock')
+
+
+def get_stream_info_path() -> str:
+    return os.path.join(get_runtime_dir(), 'stream_info.json')
+
+
 def get_status_path() -> str:
     return os.path.join(get_runtime_dir(), 'status')
 
@@ -1527,6 +1535,239 @@ def export_history_as_csv(out_path: str, config_dir: Optional[str] = None) -> bo
         return False
 
 
+def run_doctor_audit(
+    fix: bool = False,
+    config_dir: Optional[str] = None,
+    runtime_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Comprehensive self-check health, socket, and permission audit (`speak.sh --doctor`).
+    When `fix=True`, auto-repairs insecure permissions (0700/0600), removes stale dead
+    PID/interrupt files, and cleans up orphaned dead UNIX sockets.
+    """
+    import stat
+
+    cfg_dir = config_dir or CONFIG_DIR
+    rdir = runtime_dir or get_runtime_dir()
+    uid = os.getuid()
+    checks: List[Dict[str, str]] = []
+    fixed: List[str] = []
+
+    def _add(name: str, status: str, detail: str) -> None:
+        checks.append({'name': name, 'status': status, 'detail': detail})
+
+    # 1. Runtime directory ownership & 0700 permissions
+    if not os.path.isdir(rdir):
+        if fix:
+            try:
+                os.makedirs(rdir, mode=0o700, exist_ok=True)
+                fixed.append(f'Created {rdir} (0700)')
+                _add('runtime_dir', 'ok', f'{rdir} created (0700)')
+            except OSError as exc:
+                _add('runtime_dir', 'fail', f'Missing and could not create {rdir}: {exc}')
+        else:
+            _add('runtime_dir', 'fail', f'Missing runtime dir: {rdir}')
+    else:
+        st = os.stat(rdir)
+        perm = stat.S_IMODE(st.st_mode)
+        if st.st_uid != uid:
+            _add('runtime_dir', 'fail', f'Unexpected owner UID {st.st_uid} != {uid} on {rdir}')
+        elif perm & 0o077:
+            if fix:
+                try:
+                    os.chmod(rdir, 0o700)
+                    fixed.append(f'Tightened {rdir} permissions {oct(perm)} -> 0o700')
+                    _add('runtime_dir', 'ok', f'{rdir} tightened to 0700')
+                except OSError as exc:
+                    _add('runtime_dir', 'fail', f'Insecure mode {oct(perm)} on {rdir}: {exc}')
+            else:
+                _add('runtime_dir', 'warn', f'Permissive mode {oct(perm)} on {rdir} (expected 0o700)')
+        else:
+            _add('runtime_dir', 'ok', f'{rdir} ({oct(perm)})')
+
+    # 2. Config directory & sensitive key file permissions
+    if os.path.isdir(cfg_dir):
+        st_c = os.stat(cfg_dir)
+        perm_c = stat.S_IMODE(st_c.st_mode)
+        if perm_c & 0o077:
+            if fix:
+                try:
+                    os.chmod(cfg_dir, 0o700)
+                    fixed.append(f'Tightened {cfg_dir} permissions {oct(perm_c)} -> 0o700')
+                    _add('config_dir', 'ok', f'{cfg_dir} tightened to 0700')
+                except OSError as exc:
+                    _add('config_dir', 'warn', f'Could not chmod {cfg_dir}: {exc}')
+            else:
+                _add('config_dir', 'warn', f'Permissive mode {oct(perm_c)} on {cfg_dir} (expected 0o700)')
+        else:
+            _add('config_dir', 'ok', f'{cfg_dir} ({oct(perm_c)})')
+
+    key_file = os.path.join(cfg_dir, '.cache_key')
+    if os.path.isfile(key_file):
+        perm_k = stat.S_IMODE(os.stat(key_file).st_mode)
+        if perm_k & 0o077:
+            if fix:
+                try:
+                    os.chmod(key_file, 0o600)
+                    fixed.append(f'Tightened {key_file} permissions {oct(perm_k)} -> 0o600')
+                    _add('cache_key_perms', 'ok', f'{key_file} tightened to 0600')
+                except OSError as exc:
+                    _add('cache_key_perms', 'fail', f'Could not chmod {key_file}: {exc}')
+            else:
+                _add('cache_key_perms', 'fail', f'Insecure mode {oct(perm_k)} on {key_file} (expected 0o600)')
+        else:
+            _add('cache_key_perms', 'ok', f'{key_file} (0600)')
+
+    # 3. Settings JSON schema integrity
+    sjson = os.path.join(cfg_dir, 'settings.json')
+    if os.path.isfile(sjson):
+        try:
+            with open(sjson, 'r', encoding='utf-8') as sf:
+                raw_s = json.load(sf)
+            if isinstance(raw_s, dict):
+                TTSSettingsStore.validate(raw_s)
+                _add('settings_schema', 'ok', f'{sjson} valid JSON ({len(raw_s)} keys)')
+            else:
+                _add('settings_schema', 'fail', f'{sjson} is not a JSON object')
+        except Exception as exc:
+            _add('settings_schema', 'fail', f'Corrupt {sjson}: {exc}')
+    else:
+        _add('settings_schema', 'ok', 'Using validated defaults (no custom settings.json yet)')
+
+    # 4. UNIX sockets audit (permissions + liveness / stale socket cleanup)
+    for sock_name in ('synth.sock', 'hud.sock', 'mpv.sock'):
+        sp = os.path.join(rdir, sock_name)
+        if not os.path.exists(sp):
+            if sock_name == 'mpv.sock':
+                _add(f'socket:{sock_name}', 'ok', 'Not active (idle)')
+            else:
+                _add(f'socket:{sock_name}', 'warn', f'Not listening ({sp}) — daemon may be stopped')
+            continue
+
+        try:
+            st_s = os.stat(sp)
+            perm_s = stat.S_IMODE(st_s.st_mode)
+            alive = False
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                    probe.settimeout(0.4)
+                    probe.connect(sp)
+                    alive = True
+            except OSError:
+                alive = False
+
+            if not alive:
+                if fix:
+                    try:
+                        os.unlink(sp)
+                        fixed.append(f'Removed stale dead socket {sp}')
+                        _add(f'socket:{sock_name}', 'ok', f'Removed stale dead socket ({sp})')
+                    except OSError as exc:
+                        _add(f'socket:{sock_name}', 'warn', f'Stale socket could not be removed: {exc}')
+                else:
+                    _add(f'socket:{sock_name}', 'warn', f'Stale/unresponsive socket ({sp}); run with --fix')
+            elif perm_s & 0o077:
+                if fix:
+                    try:
+                        os.chmod(sp, 0o600)
+                        fixed.append(f'Tightened {sp} permissions {oct(perm_s)} -> 0o600')
+                        _add(f'socket:{sock_name}', 'ok', f'Listening & tightened to 0600')
+                    except OSError as exc:
+                        _add(f'socket:{sock_name}', 'warn', f'Listening but mode {oct(perm_s)}: {exc}')
+                else:
+                    _add(f'socket:{sock_name}', 'warn', f'Listening with permissive mode {oct(perm_s)} (expected 0o600)')
+            else:
+                _add(f'socket:{sock_name}', 'ok', f'Listening ({oct(perm_s)})')
+        except OSError as exc:
+            _add(f'socket:{sock_name}', 'fail', str(exc))
+
+    # 5. Stale PID / interrupt flag cleanup
+    pid_file = os.path.join(rdir, 'pid')
+    if os.path.isfile(pid_file):
+        try:
+            raw_pid = open(pid_file, 'r', encoding='utf-8').read().strip()
+            pid_alive = False
+            if raw_pid.isdigit():
+                try:
+                    os.kill(int(raw_pid), 0)
+                    pid_alive = True
+                except OSError:
+                    pid_alive = False
+            if not pid_alive:
+                if fix:
+                    os.unlink(pid_file)
+                    fixed.append(f'Removed stale PID file ({raw_pid})')
+                    _add('stale_pid', 'ok', f'Cleaned stale PID file ({raw_pid})')
+                else:
+                    _add('stale_pid', 'warn', f'Stale PID file points to dead process {raw_pid}; run with --fix')
+            else:
+                _add('stale_pid', 'ok', f'Active speak.sh PID {raw_pid}')
+        except OSError as exc:
+            _add('stale_pid', 'warn', str(exc))
+    else:
+        _add('stale_pid', 'ok', 'No stale PID file')
+
+    int_file = os.path.join(rdir, 'interrupt')
+    if os.path.isfile(int_file):
+        if fix:
+            try:
+                os.unlink(int_file)
+                fixed.append('Cleared leftover interrupt flag')
+                _add('interrupt_flag', 'ok', 'Cleared leftover interrupt flag')
+            except OSError as exc:
+                _add('interrupt_flag', 'warn', str(exc))
+        else:
+            _add('interrupt_flag', 'warn', f'Leftover interrupt flag at {int_file}; run with --fix')
+    else:
+        _add('interrupt_flag', 'ok', 'Clean')
+
+    # 6. Core binary & audio engine availability
+    for bin_name, required in (('mpv', True), ('python3', True), ('ffmpeg', False), ('socat', False), ('espeak-ng', False)):
+        found = shutil.which(bin_name)
+        if found:
+            _add(f'bin:{bin_name}', 'ok', found)
+        elif required:
+            _add(f'bin:{bin_name}', 'fail', f'Required binary missing from PATH: {bin_name}')
+        else:
+            _add(f'bin:{bin_name}', 'warn', f'Optional helper missing: {bin_name}')
+
+    # 7. Audio server sink check
+    if shutil.which('wpctl') or shutil.which('pactl'):
+        _add('audio_server', 'ok', 'PipeWire/PulseAudio CLI available')
+    else:
+        _add('audio_server', 'warn', 'Neither wpctl nor pactl found in PATH')
+
+    fail_cnt = sum(1 for c in checks if c['status'] == 'fail')
+    warn_cnt = sum(1 for c in checks if c['status'] == 'warn')
+    return {
+        'ok': fail_cnt == 0,
+        'fails': fail_cnt,
+        'warnings': warn_cnt,
+        'fixed': fixed,
+        'checks': checks,
+    }
+
+
+def format_doctor_report(audit: Dict[str, Any]) -> str:
+    """Format `run_doctor_audit()` results into a crisp human-readable CLI report."""
+    sym_map = {'ok': '✓', 'warn': '!', 'fail': '✗'}
+    lines = [
+        '=== Speak a Loud Health & Security Audit (Doctor) ===',
+        f"Overall: {'HEALTHY' if audit.get('ok') else 'ISSUES FOUND'} "
+        f"(fails={audit.get('fails', 0)}, warnings={audit.get('warnings', 0)})",
+        '',
+    ]
+    for chk in audit.get('checks', []):
+        sym = sym_map.get(chk['status'], '?')
+        lines.append(f"  [{sym}] {chk['name']:<20} {chk['detail']}")
+    if audit.get('fixed'):
+        lines.append('')
+        lines.append('Auto-Repaired:')
+        for item in audit['fixed']:
+            lines.append(f'  • {item}')
+    return '\n'.join(lines)
+
+
 def generate_system_diagnostics(config_dir: Optional[str] = None) -> str:
     """Generate a comprehensive health and diagnostics report for Speak a Loud."""
     lines = []
@@ -1852,12 +2093,70 @@ def _fallback_detect(text: str, default_lang: str = 'en') -> str:
     return default_lang
 
 
+_INLINE_QUOTE_RE = re.compile(
+    r'"([^"\n]{8,})"|„([^“"\n]{8,})[“"]|“([^”\n]{8,})”|«([^»\n]{8,})»'
+)
+
+
+def _detect_contrasting_quote_lang(host_lang: str, inner_text: str) -> Optional[str]:
+    """Return contrasting language ('de' or 'en') if a quoted span has >=3 words and
+    strong lexical evidence of the opposite language; returns None for short or same-lang quotes."""
+    sig = _analyze_latin_sentence(inner_text)
+    if sig['total'] < 3:
+        return None
+    if host_lang == 'en':
+        if sig['en_hits'] == 0 and (
+            sig['de_hits'] >= 2
+            or (sig['de_hits'] >= 1 and (sig['umlaut_words'] >= 1 or sig['weak_de_hits'] >= 1))
+        ):
+            return 'de'
+    elif host_lang == 'de':
+        if sig['de_hits'] == 0 and sig['umlaut_words'] == 0 and sig['en_hits'] >= 2:
+            return 'en'
+    return None
+
+
+def _split_inline_bilingual_quotes(host_lang: str, sent: str) -> List[tuple]:
+    """Split explicit multi-word foreign quotes (>=3 words) out of a host sentence so
+    quoted German/English clauses are spoken natively while single foreign words stay in host voice."""
+    if host_lang not in ('en', 'de'):
+        return [(host_lang, sent)]
+    matches = list(_INLINE_QUOTE_RE.finditer(sent))
+    if not matches:
+        return [(host_lang, sent)]
+
+    pieces: List[tuple] = []
+    cursor = 0
+    found_switch = False
+    for m in matches:
+        inner = next((g for g in m.groups() if g is not None), '').strip()
+        q_lang = _detect_contrasting_quote_lang(host_lang, inner)
+        if not q_lang:
+            continue
+        found_switch = True
+        prefix = sent[cursor:m.start()].strip(' ,;:-')
+        if prefix and speakable_count(prefix) >= 2:
+            pieces.append((host_lang, prefix))
+        if inner and speakable_count(inner) >= 2:
+            pieces.append((q_lang, inner))
+        cursor = m.end()
+
+    if not found_switch:
+        return [(host_lang, sent)]
+
+    tail = sent[cursor:].strip(' ,;:-')
+    if tail and speakable_count(tail) >= 2:
+        pieces.append((host_lang, tail))
+    return pieces if pieces else [(host_lang, sent)]
+
+
 def classify_non_arabic_block(chunk: str):
     """
     Classify non-Arabic sentences as English ('en') or German ('de') using balanced
     multi-signal scoring (strict function-word ratios, umlaut density, langdetect
     probabilities, and block-level context smoothing) so a single German word or
-    umlaut inside an English sentence never flips the entire sentence to German.
+    umlaut inside an English sentence never flips the entire sentence to German,
+    while explicit multi-word foreign quotes (>=3 words) switch naturally.
     """
     chunk = chunk.strip()
     if not chunk:
@@ -1870,7 +2169,15 @@ def classify_non_arabic_block(chunk: str):
     # Pass 1: Score each sentence independently with confidence tags ('strong' vs 'weak')
     scored = []
     for sent in sentences:
-        sig = _analyze_latin_sentence(sent)
+        # When evaluating host-sentence language, ignore multi-word quoted spans if enough
+        # host text exists outside quotes so a long German quote doesn't flip the English host.
+        eval_text = sent
+        if _INLINE_QUOTE_RE.search(sent):
+            stripped_host = re.sub(r'\s+', ' ', _INLINE_QUOTE_RE.sub(' ', sent)).strip()
+            if len(re.findall(r'[^\W\d_]+', stripped_host, flags=re.UNICODE)) >= 3:
+                eval_text = stripped_host
+
+        sig = _analyze_latin_sentence(eval_text)
         total = sig['total']
         de_hits = sig['de_hits']
         weak_de = sig['weak_de_hits']
@@ -1914,11 +2221,11 @@ def classify_non_arabic_block(chunk: str):
         try:
             from langdetect import DetectorFactory, detect_langs
             DetectorFactory.seed = 0
-            probs = detect_langs(sent)
+            probs = detect_langs(eval_text)
             de_prob = next((p.prob for p in probs if p.lang == 'de'), 0.0)
             en_prob = next((p.prob for p in probs if p.lang == 'en'), 0.0)
         except Exception:
-            fb = _fallback_detect(sent)
+            fb = _fallback_detect(eval_text)
             scored.append(('weak', fb, sent))
             continue
 
@@ -1975,10 +2282,12 @@ def classify_non_arabic_block(chunk: str):
     for lang, t in results:
         if lang == '__num__':
             merged.append(('en', t))
-        elif merged and merged[-1][0] == lang and not is_non_letter_chunk(merged[-1][1]):
-            merged[-1] = (lang, merged[-1][1] + ' ' + t)
-        else:
-            merged.append((lang, t))
+            continue
+        for sub_lang, sub_t in _split_inline_bilingual_quotes(lang, t):
+            if merged and merged[-1][0] == sub_lang and not is_non_letter_chunk(merged[-1][1]):
+                merged[-1] = (sub_lang, merged[-1][1] + ' ' + sub_t)
+            else:
+                merged.append((sub_lang, sub_t))
     return merged
 
 
@@ -2340,6 +2649,8 @@ def main():
     parser.add_argument('--workdir', default='', help='Work directory for segment files')
     parser.add_argument('--print-runtime-dir', action='store_true', help='Print per-user runtime dir and exit')
     parser.add_argument('--sync-settings', action='store_true', help='Validate and sync ~/.config/tts_settings')
+    parser.add_argument('--doctor', action='store_true', help='Run health, socket, and permission audit')
+    parser.add_argument('--fix', action='store_true', help='Auto-repair safe issues during --doctor')
     parser.add_argument('--source-lang', default='auto', help='Source language code or auto')
     parser.add_argument('--pause-punctuation', default='no', help='yes/no')
     parser.add_argument('--first-chunk-max', type=int, default=140)
@@ -2363,6 +2674,11 @@ def main():
         store = TTSSettingsStore()
         store.save({})
         return
+
+    if args.doctor:
+        audit = run_doctor_audit(fix=bool(args.fix))
+        print(format_doctor_report(audit))
+        sys.exit(0 if audit.get('ok') else 1)
 
     workdir = args.workdir or get_work_dir()
     raw_text = sys.stdin.read()

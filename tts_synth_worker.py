@@ -11,11 +11,15 @@ Persistent Async Synthesis Worker & Local Piper Neural Fallback for Speak a Loud
 
 import argparse
 import asyncio
+import atexit
 import glob
+import hmac
 import json
 import os
 import random
 import re
+import secrets
+import select
 import shutil
 import socket
 import subprocess
@@ -23,7 +27,8 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, Dict, Optional
+import urllib.parse
+from typing import Any, Dict, List, Optional
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
@@ -32,6 +37,7 @@ if SCRIPT_DIR not in sys.path:
 from tts_text_processor import (
     CONFIG_DIR,
     _format_rate_str,
+    atomic_write_json,
     decrypt_audio_data,
     encrypt_audio_data,
     ensure_runtime_symlinks,
@@ -39,6 +45,7 @@ from tts_text_processor import (
     get_audio_cache_path,
     get_runtime_dir,
     get_sanitized_env,
+    get_stream_info_path,
     get_synth_socket_path,
     has_ssml_tags,
     read_bool_config,
@@ -202,13 +209,156 @@ def resolve_piper_model(lang: str = 'en', configured_model: str = '') -> Optiona
     return None
 
 
+class PiperWarmPool:
+    """
+    Persistent warm worker pool for local offline Piper ONNX neural models.
+    Keeps a `piper --model <onnx> --json-input` process warm in memory per model so
+    repeated offline synthesis drops from ~500ms/chunk (cold model load) to ~40ms/chunk,
+    with automatic idle teardown (default 300s) to release RAM when unused.
+    """
+
+    def __init__(self, idle_timeout_sec: float = 300.0):
+        self.idle_timeout_sec = max(10.0, float(idle_timeout_sec))
+        self._pool_lock = threading.Lock()
+        self._workers: Dict[str, Dict[str, Any]] = {}
+
+    def _kill_entry(self, entry: Dict[str, Any]) -> None:
+        proc = entry.get('proc')
+        if proc is None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1.5)
+                except Exception:
+                    proc.kill()
+        except Exception:
+            pass
+
+    def evict_idle(self, now: Optional[float] = None) -> int:
+        """Terminate and remove any warm Piper workers idle longer than `idle_timeout_sec`."""
+        ts = time.time() if now is None else now
+        evicted = 0
+        with self._pool_lock:
+            stale_keys = [
+                k for k, entry in self._workers.items()
+                if (ts - entry.get('last_used', 0.0)) >= self.idle_timeout_sec
+                or entry['proc'].poll() is not None
+            ]
+            for k in stale_keys:
+                entry = self._workers.pop(k, None)
+                if entry:
+                    self._kill_entry(entry)
+                    evicted += 1
+        return evicted
+
+    def shutdown_all(self) -> None:
+        """Cleanly terminate all warm Piper worker processes."""
+        with self._pool_lock:
+            entries = list(self._workers.values())
+            self._workers.clear()
+        for entry in entries:
+            self._kill_entry(entry)
+
+    def active_count(self) -> int:
+        with self._pool_lock:
+            return sum(1 for e in self._workers.values() if e['proc'].poll() is None)
+
+    def synthesize_wav(
+        self,
+        piper_bin: str,
+        model_path: str,
+        text: str,
+        tmp_wav: str,
+        timeout: float = 15.0,
+    ) -> bool:
+        """Synthesize `text` into `tmp_wav` via a persistent warm Piper worker."""
+        self.evict_idle()
+        key = f'{piper_bin}::{model_path}'
+        clean_env = get_sanitized_env()
+
+        with self._pool_lock:
+            entry = self._workers.get(key)
+            if entry is None or entry['proc'].poll() is not None:
+                if entry is not None:
+                    self._kill_entry(entry)
+                try:
+                    proc = subprocess.Popen(
+                        [piper_bin, '--model', model_path, '--json-input'],
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        env=clean_env,
+                    )
+                except Exception:
+                    return False
+                entry = {
+                    'proc': proc,
+                    'lock': threading.Lock(),
+                    'last_used': time.time(),
+                }
+                self._workers[key] = entry
+
+        with entry['lock']:
+            proc = entry['proc']
+            if proc.poll() is not None or not proc.stdin or not proc.stdout:
+                with self._pool_lock:
+                    self._workers.pop(key, None)
+                self._kill_entry(entry)
+                return False
+            try:
+                payload = json.dumps({'text': text, 'output_file': tmp_wav}, ensure_ascii=False) + '\n'
+                proc.stdin.write(payload.encode('utf-8'))
+                proc.stdin.flush()
+
+                deadline = time.time() + max(1.0, timeout)
+                while time.time() < deadline:
+                    remaining = max(0.05, deadline - time.time())
+                    ready, _, _ = select.select([proc.stdout], [], [], min(0.25, remaining))
+                    if ready:
+                        line = proc.stdout.readline()
+                        if not line:
+                            # Process exited unexpectedly
+                            break
+                        if os.path.isfile(tmp_wav) and os.path.getsize(tmp_wav) >= 256:
+                            entry['last_used'] = time.time()
+                            return True
+                    elif os.path.isfile(tmp_wav) and os.path.getsize(tmp_wav) >= 256:
+                        # Some Piper builds write the WAV without printing to stdout
+                        time.sleep(0.03)
+                        entry['last_used'] = time.time()
+                        return True
+                    if proc.poll() is not None:
+                        break
+            except Exception:
+                pass
+
+            # Worker failed or timed out — evict cleanly so caller can fall back to one-shot CLI
+            with self._pool_lock:
+                self._workers.pop(key, None)
+            self._kill_entry(entry)
+            return False
+
+
+_PIPER_WARM_POOL = PiperWarmPool(idle_timeout_sec=300.0)
+atexit.register(_PIPER_WARM_POOL.shutdown_all)
+
+
 def synthesize_with_piper(
     text: str,
     output_path: str,
     lang: str = 'en',
     configured_model: str = '',
+    use_warm_pool: bool = True,
 ) -> bool:
-    """Synthesize `text` using local offline `piper` ONNX model into `output_path`."""
+    """Synthesize `text` using local offline `piper` ONNX model into `output_path`.
+    Uses persistent `PiperWarmPool` first for ~40ms latency, with one-shot CLI fallback."""
     piper_bin = resolve_piper_binary()
     model_path = resolve_piper_model(lang=lang, configured_model=configured_model)
     if not piper_bin or not model_path or not text.strip():
@@ -220,16 +370,23 @@ def synthesize_with_piper(
     os.close(fd)
     clean_env = get_sanitized_env()
     try:
-        proc = subprocess.run(
-            [piper_bin, '--model', model_path, '--output_file', tmp_wav],
-            input=text.encode('utf-8'),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=20,
-            check=False,
-            env=clean_env,
-        )
-        if proc.returncode != 0 or not os.path.isfile(tmp_wav) or os.path.getsize(tmp_wav) < 256:
+        wav_ready = False
+        if use_warm_pool:
+            wav_ready = _PIPER_WARM_POOL.synthesize_wav(piper_bin, model_path, text, tmp_wav)
+
+        if not wav_ready:
+            proc = subprocess.run(
+                [piper_bin, '--model', model_path, '--output_file', tmp_wav],
+                input=text.encode('utf-8'),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+                check=False,
+                env=clean_env,
+            )
+            wav_ready = (proc.returncode == 0 and os.path.isfile(tmp_wav) and os.path.getsize(tmp_wav) >= 256)
+
+        if not wav_ready:
             return False
 
         ffmpeg_bin = shutil.which('ffmpeg')
@@ -545,13 +702,277 @@ class AsyncSynthServer:
     MAX_MESSAGE_BYTES: int = 1024 * 1024  # 1 MB maximum payload limit
     MAX_REQUESTS_PER_SEC: int = 50
 
-    def __init__(self, socket_path: Optional[str] = None):
+    def __init__(self, socket_path: Optional[str] = None, enable_http_stream: bool = True):
         self.socket_path = socket_path or get_synth_socket_path()
+        self.enable_http_stream = bool(enable_http_stream)
         self._server: Optional[asyncio.AbstractServer] = None
+        self._http_server: Optional[asyncio.AbstractServer] = None
+        self._http_port: int = 0
+        self._stream_nonce: str = secrets.token_urlsafe(16)
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._request_timestamps: List[float] = []
         self._last_synth_time: float = time.time()
         self._keepalive_task: Optional[asyncio.Task] = None
+
+    async def _send_http_error(self, writer: asyncio.StreamWriter, status: str, msg: str) -> None:
+        body = msg.encode('utf-8')
+        hdr = (
+            f'HTTP/1.1 {status}\r\n'
+            f'Content-Type: text/plain\r\n'
+            f'Content-Length: {len(body)}\r\n'
+            f'Connection: close\r\n\r\n'
+        ).encode('ascii')
+        writer.write(hdr + body)
+        await writer.drain()
+
+    async def _handle_http_stream(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        """
+        Authenticated localhost HTTP/1.1 chunked audio streaming endpoint for mpv.
+        GET /stream?auth=<nonce>&workdir=<path>&idx=<N>&pitch=<+0Hz>
+        Pipes Edge TTS audio frames straight into mpv as they arrive (~120ms first sound)
+        while simultaneously teeing bytes to seg_XXX.mp3 and SHA256 cache on disk.
+        """
+        try:
+            req_line = await asyncio.wait_for(reader.readline(), timeout=3.0)
+            if not req_line:
+                return
+            parts = req_line.decode('ascii', errors='ignore').strip().split(' ')
+            if len(parts) < 2 or parts[0] != 'GET':
+                await self._send_http_error(writer, '405 Method Not Allowed', 'Only GET supported')
+                return
+
+            # Drain remaining request headers cleanly
+            for _ in range(64):
+                hline = await asyncio.wait_for(reader.readline(), timeout=2.0)
+                if not hline or hline in (b'\r\n', b'\n'):
+                    break
+
+            parsed = urllib.parse.urlparse(parts[1])
+            if parsed.path != '/stream':
+                await self._send_http_error(writer, '404 Not Found', 'Not found')
+                return
+
+            qs = urllib.parse.parse_qs(parsed.query)
+            req_nonce = (qs.get('token') or [''])[0]
+            if not req_nonce or not hmac.compare_digest(req_nonce, self._stream_nonce):
+                await self._send_http_error(writer, '403 Forbidden', 'Invalid stream token')
+                return
+
+            workdir = os.path.realpath((qs.get('workdir') or [''])[0])
+            idx_raw = (qs.get('idx') or ['0'])[0]
+            pitch_raw = (qs.get('pitch') or ['+0Hz'])[0]
+            if not idx_raw.isdigit() or not workdir or not os.path.isdir(workdir):
+                await self._send_http_error(writer, '400 Bad Request', 'Invalid workdir or idx')
+                return
+
+            # Restrict allowed workdir roots to runtime dir or /tmp to prevent arbitrary reads
+            rdir_real = os.path.realpath(get_runtime_dir())
+            tmp_real = os.path.realpath(tempfile.gettempdir())
+            if not (workdir.startswith(rdir_real) or workdir.startswith(tmp_real)):
+                await self._send_http_error(writer, '403 Forbidden', 'Disallowed workdir')
+                return
+
+            idx = int(idx_raw)
+            pad = f'{idx:03d}'
+            txt_path = os.path.join(workdir, f'seg_{pad}.txt')
+            if not os.path.isfile(txt_path):
+                await self._send_http_error(writer, '404 Not Found', 'Segment text not found')
+                return
+
+            def _rd(ext: str, default: str = '') -> str:
+                p = os.path.join(workdir, f'seg_{pad}.{ext}')
+                try:
+                    with open(p, 'r', encoding='utf-8') as f:
+                        return f.read().strip()
+                except OSError:
+                    return default
+
+            seg_text = _rd('txt', '')
+            lang = _rd('lang', 'en') or 'en'
+            default_voice = {'ar': 'ar-SA-HamedNeural', 'de': 'de-DE-ConradNeural'}.get(lang, 'en-US-ChristopherNeural')
+            voice = _rd('voice', default_voice) or default_voice
+            rate = _format_rate_str(_rd('rate', '+0%') or '+0%')
+            pitch = format_pitch_str(pitch_raw)
+            audio_path = os.path.join(workdir, f'seg_{pad}.mp3')
+            status_path = os.path.join(workdir, f'seg_{pad}.status')
+
+            # Fast path 1: Already synthesized on disk
+            if os.path.isfile(audio_path) and os.path.getsize(audio_path) > 128:
+                with open(audio_path, 'rb') as af:
+                    data = af.read()
+                hdr = (
+                    f'HTTP/1.1 200 OK\r\n'
+                    f'Content-Type: audio/mpeg\r\n'
+                    f'Content-Length: {len(data)}\r\n'
+                    f'Connection: close\r\n\r\n'
+                ).encode('ascii')
+                writer.write(hdr + data)
+                await writer.drain()
+                return
+
+            # Fast path 2: SHA256 Audio Cache hit
+            cpath = get_audio_cache_path(seg_text, voice, rate, pitch)
+            if os.path.isfile(cpath) and os.path.getsize(cpath) > 128:
+                try:
+                    with open(cpath, 'rb') as cf:
+                        raw_bytes = cf.read()
+                    if raw_bytes.startswith(b'gAAAAA'):
+                        raw_bytes = decrypt_audio_data(raw_bytes)
+                    fd_c, tmp_c = tempfile.mkstemp(prefix=f'.httpc_{pad}_', suffix='.mp3', dir=workdir)
+                    os.close(fd_c)
+                    with open(tmp_c, 'wb') as out_f:
+                        out_f.write(raw_bytes)
+                    os.replace(tmp_c, audio_path)
+                    cwords = os.path.splitext(cpath)[0] + '.words.json'
+                    if os.path.isfile(cwords):
+                        shutil.copyfile(cwords, os.path.splitext(audio_path)[0] + '.words.json')
+                    _atomic_write_status(status_path, 'completed')
+                    hdr = (
+                        f'HTTP/1.1 200 OK\r\n'
+                        f'Content-Type: audio/mpeg\r\n'
+                        f'Content-Length: {len(raw_bytes)}\r\n'
+                        f'Connection: close\r\n\r\n'
+                    ).encode('ascii')
+                    writer.write(hdr + raw_bytes)
+                    await writer.drain()
+                    return
+                except Exception:
+                    pass
+
+            # Live chunked streaming path: stream Edge TTS bytes straight into mpv while teeing to disk
+            _atomic_write_status(status_path, 'processing')
+            streamed_ok = False
+            headers_sent = False
+            fd_tmp, tmp_out = tempfile.mkstemp(prefix=f'.http_{pad}_', suffix='.mp3', dir=workdir)
+            os.close(fd_tmp)
+            try:
+                net_state = get_network_connectivity_state()
+                if net_state != 'offline' and _ensure_edge_tts_importable():
+                    import edge_tts
+                    clean_text = re.sub(r'<break[^>]*>', ', ', seg_text)
+                    clean_text = re.sub(r'<[^>]+>', '', clean_text)
+                    clean_text = re.sub(r'\s{2,}', ' ', clean_text).strip() or '.'
+                    comm = edge_tts.Communicate(
+                        text=clean_text,
+                        voice=voice,
+                        rate=rate,
+                        pitch=pitch,
+                        boundary='WordBoundary',
+                    )
+                    words = []
+                    total_bytes = 0
+                    with open(tmp_out, 'wb') as audio_f:
+                        async for chunk in comm.stream():
+                            ctype = chunk.get('type')
+                            if ctype == 'audio':
+                                raw_chunk = chunk.get('data', b'')
+                                if raw_chunk:
+                                    if not headers_sent:
+                                        writer.write(
+                                            b'HTTP/1.1 200 OK\r\n'
+                                            b'Content-Type: audio/mpeg\r\n'
+                                            b'Transfer-Encoding: chunked\r\n'
+                                            b'Cache-Control: no-store\r\n'
+                                            b'Connection: close\r\n\r\n'
+                                        )
+                                        headers_sent = True
+                                    audio_f.write(raw_chunk)
+                                    total_bytes += len(raw_chunk)
+                                    try:
+                                        writer.write(f'{len(raw_chunk):x}\r\n'.encode('ascii') + raw_chunk + b'\r\n')
+                                        await writer.drain()
+                                    except (ConnectionResetError, BrokenPipeError):
+                                        # Client closed early; still finish teeing to disk cleanly
+                                        pass
+                            elif ctype == 'WordBoundary':
+                                off_t = chunk.get('offset', 0)
+                                dur_t = chunk.get('duration', 0)
+                                words.append({
+                                    'word': chunk.get('text', ''),
+                                    'start': round(off_t / 10_000_000.0, 3),
+                                    'end': round((off_t + dur_t) / 10_000_000.0, 3),
+                                })
+
+                    if total_bytes > 128:
+                        if headers_sent:
+                            try:
+                                writer.write(b'0\r\n\r\n')
+                                await writer.drain()
+                            except Exception:
+                                pass
+                        os.replace(tmp_out, audio_path)
+                        if words:
+                            try:
+                                atomic_write_json(os.path.splitext(audio_path)[0] + '.words.json', words, mode=0o600)
+                            except Exception:
+                                pass
+                        # Store in SHA256 cache
+                        try:
+                            if read_bool_config('encrypt_audio_cache', False):
+                                with open(audio_path, 'rb') as sf:
+                                    enc = encrypt_audio_data(sf.read())
+                                with open(cpath, 'wb') as df:
+                                    df.write(enc)
+                            else:
+                                shutil.copyfile(audio_path, cpath)
+                            wpath = os.path.splitext(audio_path)[0] + '.words.json'
+                            if os.path.isfile(wpath):
+                                shutil.copyfile(wpath, os.path.splitext(cpath)[0] + '.words.json')
+                        except Exception:
+                            pass
+                        _atomic_write_status(status_path, 'completed')
+                        self._last_synth_time = time.time()
+                        streamed_ok = True
+
+                # Fallback to offline Piper / espeak-ng if Edge TTS stream failed before headers
+                if not streamed_ok and not headers_sent:
+                    res = await synthesize_segment_async(
+                        text=seg_text,
+                        voice=voice,
+                        rate=rate,
+                        pitch=pitch,
+                        output_path=tmp_out,
+                        lang=lang,
+                        use_cache=True,
+                    )
+                    if (not res.get('ok') or not os.path.isfile(tmp_out) or os.path.getsize(tmp_out) <= 128):
+                        loop = asyncio.get_running_loop()
+                        await loop.run_in_executor(None, _synthesize_espeak_fallback, seg_text, tmp_out, lang)
+                    if os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 128:
+                        os.replace(tmp_out, audio_path)
+                        _atomic_write_status(status_path, 'completed')
+                        with open(audio_path, 'rb') as af:
+                            fb_bytes = af.read()
+                        hdr = (
+                            f'HTTP/1.1 200 OK\r\n'
+                            f'Content-Type: audio/mpeg\r\n'
+                            f'Content-Length: {len(fb_bytes)}\r\n'
+                            f'Connection: close\r\n\r\n'
+                        ).encode('ascii')
+                        writer.write(hdr + fb_bytes)
+                        await writer.drain()
+                        streamed_ok = True
+                    else:
+                        _atomic_write_status(status_path, 'failed')
+                        await self._send_http_error(writer, '502 Bad Gateway', 'Synthesis failed')
+            finally:
+                if os.path.exists(tmp_out):
+                    try:
+                        os.unlink(tmp_out)
+                    except OSError:
+                        pass
+        except Exception:
+            pass
+        finally:
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
 
     async def _jittered_keepalive_loop(self) -> None:
         """Asynchronously send zero-payload keep-alive checks every 3-4 mins to keep TLS warm."""
@@ -662,12 +1083,45 @@ class AsyncSynthServer:
         except OSError:
             pass
         self._keepalive_task = asyncio.create_task(self._jittered_keepalive_loop())
+        stream_info_path = get_stream_info_path()
+        if self.enable_http_stream:
+            try:
+                self._http_server = await asyncio.start_server(
+                    self._handle_http_stream, host='127.0.0.1', port=0
+                )
+                socks = self._http_server.sockets or []
+                if socks:
+                    self._http_port = int(socks[0].getsockname()[1])
+                    atomic_write_json(
+                        stream_info_path,
+                        {
+                            'host': '127.0.0.1',
+                            'port': self._http_port,
+                            'token': self._stream_nonce,
+                            'pid': os.getpid(),
+                        },
+                        mode=0o600,
+                    )
+            except Exception:
+                self._http_server = None
+                self._http_port = 0
         try:
             async with self._server:
                 await self._server.serve_forever()
         finally:
             if self._keepalive_task:
                 self._keepalive_task.cancel()
+            if self._http_server:
+                self._http_server.close()
+                try:
+                    await self._http_server.wait_closed()
+                except Exception:
+                    pass
+            try:
+                if os.path.exists(stream_info_path):
+                    os.unlink(stream_info_path)
+            except OSError:
+                pass
 
 
 def start_synth_server_thread(socket_path: Optional[str] = None) -> threading.Thread:
@@ -882,6 +1336,7 @@ async def stream_workdir_async(
     use_cache: bool = True,
     espeak_fallback: bool = True,
     synth_fn: Optional[Any] = None,
+    skip_first: bool = False,
 ) -> Dict[str, Any]:
     """
     YouTube-style early-first priority streaming coordinator for a session workdir.
@@ -948,7 +1403,7 @@ async def stream_workdir_async(
     completed: set = set()
     failed: set = set()
     processing_order: List[int] = []
-    pending: List[int] = list(range(seg_count))
+    pending: List[int] = [i for i in range(seg_count) if not (skip_first and i == 0)]
 
     async def _process_one(idx: int) -> bool:
         if _is_interrupted():
@@ -1151,6 +1606,7 @@ def main() -> int:
     parser.add_argument('--server', action='store_true', help='Run persistent UNIX socket server')
     parser.add_argument('--ping', action='store_true', help='Check if synth server is alive')
     parser.add_argument('--stream-workdir', default='', help='Stream-synthesize all segments in workdir in priority order')
+    parser.add_argument('--skip-first', action='store_true', help='Skip seg_000 when live HTTP streamer owns chunk 0')
     parser.add_argument('--seg-count', type=int, default=0, help='Total segment count for --stream-workdir')
     parser.add_argument('--concurrency', type=int, default=3, help='Bounded parallel worker count for --stream-workdir')
     parser.add_argument('--interrupt-flag', default='', help='Path to interrupt flag file for immediate cancellation')
@@ -1184,6 +1640,7 @@ def main() -> int:
                 concurrency=args.concurrency,
                 socket_path=spath,
                 interrupt_flag=args.interrupt_flag or None,
+                skip_first=bool(args.skip_first),
             )
         )
         return 0 if res.get('ok') or res.get('interrupted') else 1

@@ -9,6 +9,7 @@ Single-instance enforced via /tmp/tts-daemon.lock.
 """
 
 import fcntl
+import json
 import logging
 import logging.handlers
 import os
@@ -20,7 +21,7 @@ import sys
 import threading
 import time
 
-from PyQt6.QtCore import QObject, pyqtSlot
+from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
 from PyQt6.QtDBus import QDBusMessage
 
 # Optional media-key support
@@ -36,6 +37,7 @@ if SCRIPT_DIR not in sys.path:
 
 from tts_text_processor import (
     ensure_runtime_symlinks,
+    get_hud_socket_path,
     get_mpv_socket_path,
     get_runtime_dir,
     get_sanitized_env,
@@ -54,6 +56,7 @@ RUNTIME_DIR = get_runtime_dir()
 STATUS_FILE = get_status_path()
 LOCK_FILE = os.path.join(RUNTIME_DIR, 'daemon.lock')
 MPV_SOCKET = get_mpv_socket_path()
+HUD_SOCKET = get_hud_socket_path()
 LOG_DIR = os.path.expanduser('~/.local/share/speak-aloud')
 LOG_FILE = os.path.join(LOG_DIR, 'daemon.log')
 
@@ -330,6 +333,108 @@ def _make_tray_qicon(state: str):
     return QIcon(px)
 
 
+class HUDCommandServer(QObject):
+    """
+    Lightweight 0600 UNIX domain socket listener (`$RUNTIME_DIR/hud.sock`) that lets
+    global desktop shortcuts (`Super+H`, `Super+Shift+D`, `speak.sh --hud <action>`)
+    control the floating HUD without focusing it or interrupting audio playback.
+    """
+    commandReceived = pyqtSignal(str)
+
+    def __init__(self, socket_path: str = HUD_SOCKET, log=None):
+        super().__init__()
+        self.socket_path = socket_path
+        self.log = log
+        self._stop_evt = threading.Event()
+        self._sock = None
+        self._thread = None
+
+    def start(self):
+        parent = os.path.dirname(os.path.abspath(self.socket_path))
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+        if os.path.exists(self.socket_path):
+            try:
+                os.unlink(self.socket_path)
+            except OSError:
+                pass
+        try:
+            self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self._sock.bind(self.socket_path)
+            os.chmod(self.socket_path, 0o600)
+            self._sock.listen(8)
+            self._sock.settimeout(0.5)
+        except Exception as exc:
+            if self.log:
+                self.log.warning('Failed to bind HUD command socket %s: %s', self.socket_path, exc)
+            self._sock = None
+            return
+        self._thread = threading.Thread(target=self._loop, name='HUDCommandServer', daemon=True)
+        self._thread.start()
+
+    def _loop(self):
+        while not self._stop_evt.is_set() and self._sock is not None:
+            try:
+                conn, _ = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                conn.settimeout(1.0)
+                raw = conn.recv(1024).decode('utf-8', errors='ignore').strip()
+                action = ''
+                if raw.startswith('{'):
+                    try:
+                        action = str(json.loads(raw).get('action', '')).strip()
+                    except Exception:
+                        action = ''
+                else:
+                    action = raw.splitlines()[0].strip() if raw else ''
+                if action:
+                    self.commandReceived.emit(action)
+                    conn.sendall((json.dumps({'ok': True, 'action': action}) + '\n').encode('utf-8'))
+                else:
+                    conn.sendall((json.dumps({'ok': False, 'error': 'empty_action'}) + '\n').encode('utf-8'))
+            except Exception:
+                pass
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    def stop(self):
+        self._stop_evt.set()
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except Exception:
+                pass
+            self._sock = None
+        if os.path.exists(self.socket_path):
+            try:
+                os.unlink(self.socket_path)
+            except OSError:
+                pass
+
+
+def send_hud_command(action: str, socket_path: str = HUD_SOCKET, timeout: float = 1.5) -> bool:
+    """Send an action command to the running daemon's HUD UNIX socket."""
+    if not action or not os.path.exists(socket_path):
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(socket_path)
+            s.sendall((json.dumps({'action': action.strip()}) + '\n').encode('utf-8'))
+            resp = s.recv(1024).decode('utf-8', errors='ignore').strip()
+            if resp:
+                return bool(json.loads(resp.splitlines()[0]).get('ok'))
+    except Exception:
+        pass
+    return False
+
+
 class QtTTSDaemon:
     def __init__(self):
         from PyQt6.QtCore import QTimer
@@ -367,6 +472,11 @@ class QtTTSDaemon:
         # Smart PipeWire / PulseAudio background audio ducking & MPRIS2 D-Bus service
         self.ducker = AudioDucker()
         self.mpris = MPRISServer(self)
+
+        # Global desktop shortcut IPC listener ($RUNTIME_DIR/hud.sock)
+        self.hud_cmd_server = HUDCommandServer(socket_path=HUD_SOCKET, log=self.log)
+        self.hud_cmd_server.commandReceived.connect(self._on_hud_command)
+        self.hud_cmd_server.start()
 
         self._build_tray(QSystemTrayIcon, QMenu)
 
@@ -529,6 +639,33 @@ class QtTTSDaemon:
         from PyQt6.QtWidgets import QSystemTrayIcon
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
             self._toggle_player()
+
+    def _on_hud_command(self, raw_action: str):
+        """Dispatch HUD control actions received over $RUNTIME_DIR/hud.sock on the Qt main thread."""
+        action = (raw_action or '').strip().lower()
+        self.log.info('HUD IPC action: %s', action)
+        if action in ('toggle_edge_peek', 'toggle-edge-peek', 'peek'):
+            if not self.player_window.isVisible():
+                self.player_window.manually_opened = True
+                self.player_window.user_dismissed_session = ''
+                self.player_window.show()
+            self.player_window.toggle_edge_peek()
+        elif action in ('dodge_corner', 'dodge-corner', 'dodge'):
+            if not self.player_window.isVisible():
+                self.player_window.manually_opened = True
+                self.player_window.user_dismissed_session = ''
+                self.player_window.show()
+            self.player_window.dodge_to_opposite_corner()
+        elif action in ('toggle_player', 'toggle-player', 'toggle'):
+            self._toggle_player()
+        elif action in ('cycle_workflow_mode', 'cycle-workflow', 'cycle-workflow-mode'):
+            order = ['standard', 'unobtrusive', 'edge_peek']
+            cur = getattr(self.player_window, 'hud_workflow_mode', 'standard')
+            nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else 'unobtrusive'
+            self.player_window.set_workflow_mode(nxt)
+        elif action.startswith('set_workflow_mode:') or action.startswith('set-workflow-mode:'):
+            mode = action.split(':', 1)[1].strip()
+            self.player_window.set_workflow_mode(mode)
 
     def _toggle_player(self):
         if self.player_window.isVisible():
@@ -844,6 +981,8 @@ class QtTTSDaemon:
         self._stop_keys()
         if getattr(self, '_x11_listener', None) is not None:
             self._x11_listener.stop()
+        if hasattr(self, 'hud_cmd_server') and self.hud_cmd_server is not None:
+            self.hud_cmd_server.stop()
         if hasattr(self, 'ducker'):
             self.ducker.unduck()
         if self._lock_fd:

@@ -2466,6 +2466,267 @@ def test_non_intrusive_workflow_modes_edge_peek_and_quick_dodge(tmp_path, monkey
     player.hide()
 
 
+def test_inline_bilingual_quote_switching():
+    """Verify multi-word foreign quotes (>=3 words) switch voices naturally while
+    single-word and 2-word quotes remain in the host sentence's voice."""
+    s1 = tp.segment_by_language(
+        'The German constitution says "Die Würde des Menschen ist unantastbar." in Article 1.',
+        source_lang='auto',
+    )
+    assert [l for l, _ in s1] == ['en', 'de', 'en']
+    assert 'Würde des Menschen' in s1[1][1]
+
+    s2 = tp.segment_by_language(
+        'Der Artikel zitiert "The quick brown fox jumps over the lazy dog" als Beispiel.',
+        source_lang='auto',
+    )
+    assert [l for l, _ in s2] == ['de', 'en', 'de']
+
+    # Short 1-2 word quotes must NOT flip voice
+    for stay_en in (
+        'The word "Straße" means street in German.',
+        'He said "über cool" during the presentation.',
+        'In English we sometimes borrow „Schadenfreude“ without translating it.',
+    ):
+        segs = tp.segment_by_language(stay_en, source_lang='auto')
+        assert [l for l, _ in segs] == ['en'], f"Unexpected split for {stay_en!r}: {segs}"
+
+
+def test_piper_warm_pool_reuse_and_idle_eviction(tmp_path):
+    """Verify PiperWarmPool reuses a persistent --json-input worker across calls and evicts when idle."""
+    import stat
+    import time
+    from tts_synth_worker import PiperWarmPool
+
+    mock_piper = tmp_path / 'mock_piper.py'
+    pid_log = tmp_path / 'pids.log'
+    mock_piper.write_text(
+        f"""#!/usr/bin/env python3
+import json, os, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    out = req['output_file']
+    with open(out, 'wb') as f:
+        f.write(b'RIFF' + (b'\\x00' * 512))
+    with open({str(pid_log)!r}, 'a', encoding='utf-8') as pf:
+        pf.write(str(os.getpid()) + '\\n')
+    print(out, flush=True)
+""",
+        encoding='utf-8',
+    )
+    os.chmod(mock_piper, stat.S_IRWXU)
+    dummy_model = tmp_path / 'en_US-lessac-medium.onnx'
+    dummy_model.write_bytes(b'ONNX')
+
+    pool = PiperWarmPool(idle_timeout_sec=30.0)
+    try:
+        wav1 = str(tmp_path / 'out1.wav')
+        wav2 = str(tmp_path / 'out2.wav')
+        assert pool.synthesize_wav(str(mock_piper), str(dummy_model), 'Hello one', wav1, timeout=5.0) is True
+        assert pool.synthesize_wav(str(mock_piper), str(dummy_model), 'Hello two', wav2, timeout=5.0) is True
+        assert os.path.getsize(wav1) >= 256 and os.path.getsize(wav2) >= 256
+        assert pool.active_count() == 1
+        # Both syntheses must have run inside the exact same persistent worker PID!
+        pids = [p.strip() for p in pid_log.read_text(encoding='utf-8').splitlines() if p.strip()]
+        assert len(pids) == 2 and pids[0] == pids[1]
+
+        # Simulate idle timeout elapsed -> worker gets evicted cleanly
+        evicted = pool.evict_idle(now=time.time() + 600.0)
+        assert evicted == 1
+        assert pool.active_count() == 0
+    finally:
+        pool.shutdown_all()
+
+
+def test_localhost_http_chunked_audio_streamer(tmp_path, monkeypatch):
+    """Verify AsyncSynthServer._handle_http_stream enforces token auth, workdir bounds,
+    and streams chunked audio bytes while teeing seg_000.mp3 & .words.json to disk."""
+    import asyncio
+    import urllib.parse
+    import tts_synth_worker as sw
+
+    workdir = tmp_path / 'work'
+    workdir.mkdir(parents=True, exist_ok=True)
+    cache_dir = tmp_path / 'audio_cache'
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr('tts_text_processor.AUDIO_CACHE_DIR', str(cache_dir))
+    monkeypatch.setattr(sw, 'get_audio_cache_path', lambda t, v, r, p='+0Hz': str(cache_dir / 'seg0.mp3'))
+    (workdir / 'seg_000.txt').write_text('Live streamed opening sentence.', encoding='utf-8')
+    (workdir / 'seg_000.lang').write_text('en', encoding='utf-8')
+    (workdir / 'seg_000.voice').write_text('en-US-ChristopherNeural', encoding='utf-8')
+    (workdir / 'seg_000.rate').write_text('+0%', encoding='utf-8')
+    (workdir / 'seg_000.status').write_text('pending', encoding='utf-8')
+
+    srv = sw.AsyncSynthServer(socket_path=str(tmp_path / 'synth.sock'), enable_http_stream=False)
+
+    class _FakeWriter:
+        def __init__(self):
+            self.buf = bytearray()
+            self.closed = False
+        def write(self, data: bytes):
+            self.buf.extend(data)
+        async def drain(self):
+            pass
+        def close(self):
+            self.closed = True
+        async def wait_closed(self):
+            pass
+
+    async def _send_req(path_and_query: str) -> bytes:
+        reader = asyncio.StreamReader()
+        reader.feed_data(f'GET {path_and_query} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'.encode('ascii'))
+        reader.feed_eof()
+        writer = _FakeWriter()
+        await srv._handle_http_stream(reader, writer)
+        return bytes(writer.buf)
+
+    async def _run():
+        # 1. Invalid token must be rejected with 403
+        qs_bad = urllib.parse.urlencode({'token': 'wrong', 'workdir': str(workdir), 'idx': '0'})
+        r_bad = await _send_req(f'/stream?{qs_bad}')
+        assert r_bad.startswith(b'HTTP/1.1 403 Forbidden')
+
+        # 2. Disallowed workdir outside runtime/tmp must be rejected with 403
+        qs_etc = urllib.parse.urlencode({'token': srv._stream_nonce, 'workdir': '/etc', 'idx': '0'})
+        r_etc = await _send_req(f'/stream?{qs_etc}')
+        assert r_etc.startswith(b'HTTP/1.1 403 Forbidden')
+
+        # 3. Valid token streams chunked audio live and writes seg_000.mp3 + .words.json + status
+        monkeypatch.setattr(sw, 'get_network_connectivity_state', lambda: 'online')
+        monkeypatch.setattr(sw, '_ensure_edge_tts_importable', lambda: True)
+
+        class _FakeComm:
+            def __init__(self, **kwargs):
+                pass
+            async def stream(self):
+                yield {'type': 'audio', 'data': b'ID3\x03' + (b'A' * 128)}
+                yield {'type': 'WordBoundary', 'text': 'Live', 'offset': 1000000, 'duration': 2000000}
+                yield {'type': 'audio', 'data': b'B' * 128}
+
+        import types
+        fake_mod = types.SimpleNamespace(Communicate=_FakeComm)
+        monkeypatch.setitem(sys.modules, 'edge_tts', fake_mod)
+
+        qs_ok = urllib.parse.urlencode({'token': srv._stream_nonce, 'workdir': str(workdir), 'idx': '0'})
+        r_ok = await _send_req(f'/stream?{qs_ok}')
+        assert r_ok.startswith(b'HTTP/1.1 200 OK')
+        assert b'Transfer-Encoding: chunked' in r_ok
+        assert b'ID3\x03' in r_ok
+        assert (workdir / 'seg_000.mp3').is_file()
+        assert (workdir / 'seg_000.mp3').stat().st_size == 260
+        assert (workdir / 'seg_000.status').read_text(encoding='utf-8').strip() == 'completed'
+        assert (workdir / 'seg_000.words.json').is_file()
+
+    asyncio.run(_run())
+
+
+def test_hud_command_ipc_socket_and_global_shortcuts(tmp_path):
+    """Verify HUDCommandServer receives global shortcut commands over a 0600 UNIX socket
+    and setup-tts-shortcuts.sh registers Super+H and Shift+Super+D."""
+    import importlib
+    import stat
+    import time
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+
+    daemon_mod = importlib.import_module('tts-daemon')
+    sock_path = str(tmp_path / 'hud.sock')
+    srv = daemon_mod.HUDCommandServer(socket_path=sock_path)
+    received = []
+    srv.commandReceived.connect(lambda act: received.append(act))
+    srv.start()
+    try:
+        assert os.path.exists(sock_path)
+        assert (stat.S_IMODE(os.stat(sock_path).st_mode) & 0o077) == 0
+        assert daemon_mod.send_hud_command('toggle-edge-peek', socket_path=sock_path) is True
+        assert daemon_mod.send_hud_command('dodge-corner', socket_path=sock_path) is True
+        # Process queued Qt signals
+        for _ in range(10):
+            _app.processEvents()
+            if len(received) >= 2:
+                break
+            time.sleep(0.02)
+        assert received == ['toggle-edge-peek', 'dodge-corner']
+    finally:
+        srv.stop()
+
+    shortcuts_src = open(os.path.join(SCRIPT_DIR, 'setup-tts-shortcuts.sh'), 'r', encoding='utf-8').read()
+    assert '--hud toggle-edge-peek' in shortcuts_src
+    assert '--hud dodge-corner' in shortcuts_src
+    assert '<Super>h' in shortcuts_src
+    assert '<Shift><Super>d' in shortcuts_src
+
+
+def test_per_session_language_override_on_hud(tmp_path, monkeypatch):
+    """Verify FloatingPlayerWindow.re_speak_with_lang re-invokes speak.sh with --source-lang."""
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+    import tts_hud
+    from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
+
+    monkeypatch.setattr(tts_hud, 'CONFIG_DIR', str(tmp_path))
+    monkeypatch.setattr(tts_hud, 'WORK_DIR', str(tmp_path / 'work'))
+    monkeypatch.setattr(tts_hud, 'MPV_SOCKET', str(tmp_path / 'nonexistent.sock'))
+
+    launched = []
+    monkeypatch.setattr('subprocess.Popen', lambda args, **kw: launched.append(args) or None)
+
+    ctrl = MPVTimelineController()
+    ctrl.chunks_meta = [
+        {'id': 0, 'lang': 'en', 'text': 'First part.'},
+        {'id': 1, 'lang': 'en', 'text': 'Second part.'},
+    ]
+    qw = QueueManagerWindow()
+    player = FloatingPlayerWindow(ctrl, qw, config_dir=str(tmp_path))
+    assert player.re_speak_with_lang('de') is True
+    assert player._session_lang_override == 'de'
+    assert any('--source-lang' in c and 'de' in c and 'First part. Second part.' in c for c in launched)
+
+
+def test_doctor_health_and_permission_audit_and_fix(tmp_path):
+    """Verify run_doctor_audit detects permissive modes & stale files and auto-repairs with fix=True."""
+    import stat
+
+    rdir = tmp_path / 'runtime'
+    cdir = tmp_path / 'cfg'
+    rdir.mkdir(mode=0o755)
+    cdir.mkdir(mode=0o755)
+    os.chmod(rdir, 0o755)
+    os.chmod(cdir, 0o755)
+
+    key_f = cdir / '.cache_key'
+    key_f.write_bytes(b'x' * 44)
+    os.chmod(key_f, 0o644)
+
+    (rdir / 'pid').write_text('999999\n', encoding='utf-8')
+    (rdir / 'interrupt').write_text('1\n', encoding='utf-8')
+    dead_sock = rdir / 'mpv.sock'
+    dead_sock.write_text('', encoding='utf-8')
+
+    # 1. Audit without --fix flags insecure cache key (fail) and permissive dirs/stale files (warn)
+    before = tp.run_doctor_audit(fix=False, config_dir=str(cdir), runtime_dir=str(rdir))
+    assert before['ok'] is False
+    assert before['fails'] >= 1
+    assert before['warnings'] >= 3
+    report_txt = tp.format_doctor_report(before)
+    assert 'Speak a Loud Health & Security Audit' in report_txt
+
+    # 2. Audit with fix=True repairs permissions and cleans stale runtime artifacts
+    after = tp.run_doctor_audit(fix=True, config_dir=str(cdir), runtime_dir=str(rdir))
+    assert after['ok'] is True
+    assert (stat.S_IMODE(os.stat(rdir).st_mode) & 0o077) == 0
+    assert (stat.S_IMODE(os.stat(cdir).st_mode) & 0o077) == 0
+    assert (stat.S_IMODE(os.stat(key_f).st_mode) & 0o077) == 0
+    assert not (rdir / 'pid').exists()
+    assert not (rdir / 'interrupt').exists()
+    assert not dead_sock.exists()
+    assert len(after['fixed']) >= 5
+
+
+
 
 
 

@@ -16,14 +16,20 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SHORTCUT_NAMES=(
     "Speak Selection"
     "Stop Speech"
+    "Tuck / Expand TTS Player"
+    "Dodge TTS Player Corner"
 )
 SHORTCUT_COMMANDS=(
     "${SCRIPT_DIR}/speak.sh"
     "${SCRIPT_DIR}/speak-stop.sh"
+    "${SCRIPT_DIR}/speak.sh --hud toggle-edge-peek"
+    "${SCRIPT_DIR}/speak.sh --hud dodge-corner"
 )
 SHORTCUT_BINDINGS=(
     "['<Super>s']"
     "['<Shift><Super>s']"
+    "['<Super>h']"
+    "['<Shift><Super>d']"
 )
 
 KEYBINDINGS_SCHEMA="org.cinnamon.desktop.keybindings"
@@ -130,5 +136,7 @@ echo -e "${GREEN}=== Setup Complete ===${NC}"
 echo "You can now use the following shortcuts:"
 echo "  • Super+S: Speak Selection"
 echo "  • Shift+Super+S: Stop Speech"
+echo "  • Super+H: Tuck / Expand Floating Player to Screen Edge"
+echo "  • Shift+Super+D: Dodge Floating Player to Opposite Corner"
 echo ""
 echo "To verify: open 'cinnamon-settings keyboard' and check the Custom Shortcuts tab"

@@ -4,9 +4,17 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PATH="$SCRIPT_DIR/bin:$HOME/.local/bin:$PATH"
 
+# ── Fast-path CLI modes that must NOT spawn a daemon or acquire playback locks ──
+if [ "${1:-}" = "--doctor" ]; then
+    shift
+    exec python3 "$SCRIPT_DIR/tts_text_processor.py" --doctor "$@"
+fi
+
 # ── Ensure tray & floating player daemon is running ───────────────────────────
-if ! systemctl --user is-active --quiet speak-aloud-daemon.service 2>/dev/null && ! pgrep -f "tts-daemon.py" > /dev/null 2>&1; then
-    systemctl --user start speak-aloud-daemon.service 2>/dev/null || setsid python3 "$SCRIPT_DIR/tts-daemon.py" > /dev/null 2>&1 < /dev/null &
+if [ "${1:-}" != "--help" ] && [ "${1:-}" != "--hud" ]; then
+    if ! systemctl --user is-active --quiet speak-aloud-daemon.service 2>/dev/null && ! pgrep -f "tts-daemon.py" > /dev/null 2>&1; then
+        systemctl --user start speak-aloud-daemon.service 2>/dev/null || setsid python3 "$SCRIPT_DIR/tts-daemon.py" > /dev/null 2>&1 < /dev/null &
+    fi
 fi
 
 CONFIG_DIR="$HOME/.config/tts_settings"
@@ -73,6 +81,9 @@ OVERRIDE_TRANSLATE_TARGET=""
 OVERRIDE_TRANSLATE_KEY=""
 OVERRIDE_PAUSE_PUNCTUATION=""
 OVERRIDE_PAUSE_DELAY_MS=""
+HUD_ACTION=""
+DOCTOR_MODE="no"
+DOCTOR_FIX="no"
 TTS_MODE="play"   # play | generate | queue
 
 show_help() {
@@ -88,6 +99,8 @@ Options:
   --ocr-image FILE           Extract text from an image file via OCR & speak it
   --queue                    Add selected (or --text / --ocr) content to the playback queue
   --generate-only            Generate segment audio files without playing
+  --hud ACTION               Control floating HUD via IPC (toggle-edge-peek, dodge-corner, toggle, cycle-workflow)
+  --doctor [--fix]           Run health, socket, and permission audit (optionally auto-repairing safe issues)
   --en-voice VOICE           Override English voice
   --ar-voice VOICE           Override Arabic voice
   --de-voice VOICE           Override German voice
@@ -141,10 +154,41 @@ while [[ $# -gt 0 ]]; do
         --translate-api-key)  OVERRIDE_TRANSLATE_KEY="$2";     shift 2 ;;
         --pause-punctuation)  OVERRIDE_PAUSE_PUNCTUATION="$2"; shift 2 ;;
         --pause-delay-ms)     OVERRIDE_PAUSE_DELAY_MS="$2";    shift 2 ;;
+        --hud)                HUD_ACTION="$2";                 shift 2 ;;
+        --doctor)             DOCTOR_MODE="yes";               shift 1 ;;
+        --fix)                DOCTOR_FIX="yes";                shift 1 ;;
         --help)               show_help; exit 0 ;;
         *)                    shift ;;
     esac
 done
+
+if [ "$DOCTOR_MODE" = "yes" ]; then
+    if [ "$DOCTOR_FIX" = "yes" ]; then
+        exec python3 "$SCRIPT_DIR/tts_text_processor.py" --doctor --fix
+    else
+        exec python3 "$SCRIPT_DIR/tts_text_processor.py" --doctor
+    fi
+fi
+
+if [ -n "$HUD_ACTION" ]; then
+    python3 - "$RUNTIME_DIR/hud.sock" "$HUD_ACTION" << 'PYEOF'
+import json, os, socket, sys
+sock_path, action = sys.argv[1], sys.argv[2]
+if not os.path.exists(sock_path):
+    sys.exit(1)
+try:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(1.5)
+        s.connect(sock_path)
+        s.sendall((json.dumps({'action': action}) + '\n').encode('utf-8'))
+        resp = s.recv(1024).decode('utf-8', errors='ignore').strip()
+        ok = bool(resp and json.loads(resp.splitlines()[0]).get('ok'))
+        sys.exit(0 if ok else 1)
+except Exception:
+    sys.exit(1)
+PYEOF
+    exit $?
+fi
 
 if [ -n "$BUNDLE_OUTPUT" ]; then
     declare -a bundle_src=()
@@ -724,11 +768,37 @@ for i in $(seq 0 $((SEG_COUNT - 1))); do
 done
 
 # Launch single YouTube-style bounded async streaming coordinator:
-# - Synthesizes seg_000 FIRST with exclusive network priority (<0.4s first sound)
-# - Prefetches seg_001, seg_002, ... strictly in ascending order with bounded concurrency
-# - Supports dynamic seek prioritization via $WORK_DIR/priority_idx
+# - When the daemon's localhost HTTP chunked streamer ($RUNTIME_DIR/stream_info.json) is live,
+#   mpv streams seg_000 byte-by-byte as Edge TTS frames arrive (~120ms first sound!) while the
+#   background coordinator skips seg_000 and prefetches seg_001, seg_002, ... in ascending order.
+# - Otherwise, synthesizes seg_000 FIRST with exclusive priority before prefetching seg_001+.
 STREAM_CONCURRENCY=3
 [ "$IS_ON_BATTERY" -eq 1 ] && STREAM_CONCURRENCY=2
+
+LIVE_STREAM_URL=""
+if [ "$TTS_MODE" = "play" ] && [ -f "$RUNTIME_DIR/stream_info.json" ]; then
+    LIVE_STREAM_URL=$(python3 -c "
+import json, os, socket, sys, urllib.parse
+info_path, workdir, pitch = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    info = json.load(open(info_path, 'r', encoding='utf-8'))
+    host = info.get('host', '127.0.0.1')
+    port = int(info.get('port', 0))
+    tok = info.get('token', '')
+    if host == '127.0.0.1' and port > 0 and tok:
+        with socket.create_connection((host, port), timeout=0.15):
+            pass
+        qs = urllib.parse.urlencode({'token': tok, 'workdir': workdir, 'idx': '0', 'pitch': pitch})
+        print(f'http://{host}:{port}/stream?{qs}')
+except Exception:
+    pass
+" "$RUNTIME_DIR/stream_info.json" "$WORK_DIR" "${TTS_PITCH:-+0Hz}" 2>/dev/null || true)
+fi
+
+SKIP_FIRST_ARGS=()
+if [ -n "$LIVE_STREAM_URL" ]; then
+    SKIP_FIRST_ARGS=(--skip-first)
+fi
 
 if [ -f "$SCRIPT_DIR/tts_synth_worker.py" ]; then
     python3 "$SCRIPT_DIR/tts_synth_worker.py" \
@@ -737,7 +807,8 @@ if [ -f "$SCRIPT_DIR/tts_synth_worker.py" ]; then
         --pitch "${TTS_PITCH:-+0Hz}" \
         --concurrency "$STREAM_CONCURRENCY" \
         --socket "$SYNTH_SOCKET" \
-        --interrupt-flag "$INTERRUPT_FLAG" 200>&- &
+        --interrupt-flag "$INTERRUPT_FLAG" \
+        "${SKIP_FIRST_ARGS[@]}" 200>&- &
     SYNTH_PID=$!
     PIDS="$SYNTH_PID"
 else
@@ -764,10 +835,15 @@ else
     PIDS="$SYNTH_PID"
 fi
 
-# ── Wait for first MP3: strictly starting on seg_000 (early text) ────────────
+# ── Wait for first MP3 (or start mpv immediately on live HTTP chunked stream!) ──
 FIRST_FILE=""
 CURRENT_IDX=-1
 
+if [ -n "$LIVE_STREAM_URL" ]; then
+    FIRST_FILE="$LIVE_STREAM_URL"
+    CURRENT_IDX=0
+    debug "Progressive: starting mpv directly on localhost HTTP chunked stream for seg_000"
+else
 # Wait specifically for seg_000 so the user always hears the beginning of their selection
 for _ in $(seq 1 300); do
     if [ -f "$INTERRUPT_FLAG" ]; then
@@ -801,6 +877,7 @@ for _ in $(seq 1 300); do
     fi
     sleep 0.04
 done
+fi
 
 if [ -f "$INTERRUPT_FLAG" ]; then
     exit 0

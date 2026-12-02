@@ -1,35 +1,35 @@
 ---
 last_agent: Antigravity
-timestamp: 2026-12-02T02:56:00+01:00
+timestamp: 2026-12-02T08:02:00+01:00
 status: completed
-current_phase: "Phase 19: Language Accuracy, YouTube-Style Progressive Streaming, Buffered Scrubber & Non-Intrusive HUD Workflow"
-current_task: "Fixed single-German-word false-positive language switching; built YouTube-style early-first bounded async streaming coordinator with seek re-prioritization; added custom-painted buffered timeline scrubber and buffering playhead hold; eliminated popup shrink/expand layout jumps; added non-intrusive HUD workflow modes (Unobtrusive Ghost, Auto Edge-Peek, Quick Dodge, Magnetic Snap, Ctrl+Wheel); fixed secret-tool/wmctrl tick spam, speak.sh EXIT trap race, and Bluetooth reconnect seek_relative bug."
+current_phase: "Phase 20: Inline Bilingual Quotes, HTTP Chunked Streaming, Piper Warm Pool, Global HUD IPC, Language Override & Health Doctor"
+current_task: "Implemented all 6 follow-up upgrades: inline multi-word foreign quote switching, authenticated localhost HTTP/1.1 chunked audio streaming into mpv, persistent PiperWarmPool with 300s idle teardown, 0600 HUD IPC socket + Super+H / Shift+Super+D global hotkeys, per-session Language Override submenu on HUD, and speak.sh --doctor [--fix] health & permission audit CLI."
 stop_reason: completed
 ---
 ## What Was Completed
 
-1. **Fixed Single-German-Word False-Positive Language Detection (`tts_text_processor.py`)**:
-   - Removed the aggressive `if _has_umlaut(sent): return 'de'` short-circuit and stripped English homographs (`an`, `am`, `die`, `um`, `in`, `war`, `was`, `man`, `so`, `hat`) from `FALLBACK_DE_WORDS`.
-   - Implemented balanced multi-signal scoring (`STRICT_EN_WORDS`, `FALLBACK_DE_WORDS`, `WEAK_DE_WORDS`, `ENGLISH_UMLAUT_LOANWORDS`, umlaut density, `langdetect`) plus block-level context smoothing while preserving Arabic-adjacent digit attachment (`2026.`).
+1. **Inline Bilingual Phrase Switching (`tts_text_processor.py`)**:
+   - Added `_INLINE_QUOTE_RE`, `_detect_contrasting_quote_lang()`, and `_split_inline_bilingual_quotes()` in `classify_non_arabic_block()` so quoted foreign clauses (≥3 words with strong opposite-language lexical dominance) speak in their native voice while 1–2 word quotes and single foreign words stay in the host voice.
 
-2. **YouTube-Style Early-First Priority Streaming Coordinator (`tts_synth_worker.py`, `speak.sh`)**:
-   - Added `stream_workdir_async()` and `--stream-workdir` CLI mode replacing `speak.sh`'s unbounded N-process fork-bomb.
-   - Guarantees exclusive `seg_000`-first synthesis for instant playback start, bounded in-order sliding-window prefetch (3 on AC, 2 on battery), dynamic seek jump-ahead via `$WORK_DIR/priority_idx`, atomic MP3/status writes, and instant `interrupt_flag` cancellation.
-   - Fixed `speak.sh` EXIT trap race (only clears `mpv.sock`/`status` if still PID owner), `$CURRENT_LANG` → `$DETECTED_LANG` + safe env-var history recording, per-app speed rule precedence, and `append` vs `append-play` when paused.
+2. **Authenticated Localhost HTTP/1.1 Chunked Audio Streamer (`tts_synth_worker.py`, `speak.sh`, `tts_hud.py`)**:
+   - Added `127.0.0.1` ephemeral-port HTTP/1.1 chunked streaming endpoint in `AsyncSynthServer` secured by a `0600` 128-bit token (`$RUNTIME_DIR/stream_info.json`) and restricted workdir roots.
+   - `speak.sh` launches `mpv` directly on the live HTTP chunked stream for `seg_000` when active while passing `--skip-first` to `--stream-workdir` so `seg_001+` prefetch in parallel; `MPVTimelineController` maps `idx=<N>` URLs cleanly.
 
-3. **YouTube-Style Buffered Progress Bar & Timeline Stability (`tts_hud.py`)**:
-   - Upgraded `ClickJumpSlider` with custom 4-layer `paintEvent` (track groove, downloaded/buffered intervals + pulsing amber active-download frontier + initial extraction shimmer, indigo played fill, crisp thumb handle) and chunk-readiness hover tooltips.
-   - Fixed `MPVTimelineController.refresh()` to hold `current_time` during mid-stream `core-idle` buffering instead of snapping back to `0:00`, added `seek_relative()` (fixing `tts-daemon.py` Bluetooth reconnect crash), and added unbuffered seek priority signaling.
+3. **Persistent Local Piper Neural Warm Pool (`tts_synth_worker.py`)**:
+   - Implemented `PiperWarmPool` keeping a warm `piper --model <onnx> --json-input` worker process per model with 300s idle eviction, `atexit` shutdown, and seamless fallback to one-shot CLI synthesis.
 
-4. **Stable Constant-Height HUD & Non-Intrusive Workflow (`tts_hud.py`, `tts-daemon.py`, `tts-settings.py`)**:
-   - Eliminated popup shrinking/expanding jumps during extraction/download by showing buffer progress inline on the main scrubber (legacy chunk pills strip is now opt-in via `hud_show_chunk_strip=yes`).
-   - Added deterministic `_relayout_window()`, fixed drawer animation 1-frame snap, auto-opened drawer when switching to comfortable mode (`V`), dynamically sized comfortable mode width, and logged `tts-settings.sh` stderr to `$RUNTIME_DIR/settings.log`.
-   - Added `hud_workflow_mode` (`standard`, `unobtrusive`, `edge_peek`), Edge-Peek (`H`), Quick Dodge (`Shift+D` / middle-click), 16px magnetic edge snapping, and `Ctrl+Scroll` live opacity.
-   - Eliminated 150ms tick subprocess spam: gated `secret-tool` keyring lookup in `TTSSettingsStore.load()` with 30s TTL cache and throttled `wmctrl` on background ticks.
+4. **Global Desktop Hotkeys & HUD IPC (`tts-daemon.py`, `speak.sh`, `setup-tts-shortcuts.sh`)**:
+   - Added `HUDCommandServer` (`$RUNTIME_DIR/hud.sock`, `0600`) and `send_hud_command()` supporting `toggle-edge-peek`, `dodge-corner`, `toggle`, `cycle-workflow`, and `set-workflow-mode:<mode>`.
+   - Wired `speak.sh --hud <action>` and registered `Super+H` and `Shift+Super+D` in `setup-tts-shortcuts.sh`.
 
-5. **Verification**:
-   - Added 5 new test suites in `tests/test_tts_suite.py` (79 total; 75/75 sandbox-runnable tests passing, 4 skipped only due to sandbox no-DBus/no-network).
-   - `python3 -m py_compile` clean across all modules; `shellcheck -S warning` zero warnings across all `.sh` scripts.
+5. **Per-Session Language Override on Floating HUD (`tts_hud.py`)**:
+   - Added `re_speak_with_lang()` and `🌐 Re-speak Language` submenu (`Auto-Detect`, `EN`, `DE`, `AR`) in `FloatingPlayerWindow.contextMenuEvent`.
+
+6. **Health & Security Doctor CLI (`speak.sh --doctor [--fix]`, `tts_text_processor.py`)**:
+   - Implemented `run_doctor_audit()` and `format_doctor_report()` auditing runtime/config `0700` perms, socket/`.cache_key` `0600` perms, settings JSON schema, stale sockets/PIDs/interrupt flags, and binaries/audio server, with safe `--fix` auto-repair.
+
+7. **Automated Verification**:
+   - Added 6 new test suites in `tests/test_tts_suite.py` (85 total; 81/81 sandbox-runnable tests passing, `py_compile` clean, `shellcheck -S warning` zero warnings).
 
 ## Work In Progress
 
@@ -37,20 +37,19 @@ None.
 
 ## Next Steps
 
-- Restart `speak-aloud-daemon.service` on the host desktop (`systemctl --user restart speak-aloud-daemon.service`) so the running daemon picks up the upgraded HUD, streaming worker, and Settings Studio.
-- Review the 6 new post-implementation suggestions in `SUGGESTIONS.md`.
+- Restart `speak-aloud-daemon.service` (`systemctl --user restart speak-aloud-daemon.service`) to activate the new HTTP chunked streamer, `hud.sock` IPC server, and HUD Language Override menu.
+- Optionally run `./setup-tts-shortcuts.sh` to register the new `Super+H` and `Shift+Super+D` Cinnamon desktop shortcuts, and `./speak.sh --doctor` to verify live host health.
 
 ## Files Modified
 
 - `speak-aloud-linux/tts_text_processor.py`
 - `speak-aloud-linux/tts_synth_worker.py`
-- `speak-aloud-linux/speak.sh`
-- `speak-aloud-linux/tts_hud.py`
 - `speak-aloud-linux/tts-daemon.py`
-- `speak-aloud-linux/tts-settings.py`
+- `speak-aloud-linux/tts_hud.py`
+- `speak-aloud-linux/speak.sh`
+- `speak-aloud-linux/setup-tts-shortcuts.sh`
 - `speak-aloud-linux/tests/test_tts_suite.py`
 - `speak-aloud-linux/CHANGELOG.md`
-- `speak-aloud-linux/PREFERENCES.md`
 - `speak-aloud-linux/GUIDELINES.md`
 - `speak-aloud-linux/SUGGESTIONS.md`
 - `speak-aloud-linux/.ai-sync/PROGRESS.md`
