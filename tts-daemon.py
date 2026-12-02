@@ -493,6 +493,12 @@ class QtTTSDaemon:
         act_reset_pos = menu.addAction('Reset Floating Player Position')
         act_reset_pos.triggered.connect(self._reset_player_position)
 
+        act_peek = menu.addAction('Tuck / Expand Player to Screen Edge (H)')
+        act_peek.triggered.connect(self.player_window.toggle_edge_peek)
+
+        act_dodge = menu.addAction('Move Player to Opposite Corner (Shift+D)')
+        act_dodge.triggered.connect(self.player_window.dodge_to_opposite_corner)
+
         menu.addSeparator()
 
         act_pause = menu.addAction('Play / Pause (Super+P)')
@@ -795,7 +801,20 @@ class QtTTSDaemon:
     def _on_show_settings(self):
         if subprocess.run(['pgrep', '-f', 'tts-settings'], capture_output=True).returncode == 0:
             return
-        self._run('tts-settings.sh')
+        log_path = os.path.join(RUNTIME_DIR, 'settings.log')
+        try:
+            log_f = open(log_path, 'a', encoding='utf-8')
+        except OSError:
+            log_f = subprocess.DEVNULL
+        try:
+            subprocess.Popen(
+                ['bash', os.path.join(SCRIPT_DIR, 'tts-settings.sh')],
+                stdout=subprocess.DEVNULL,
+                stderr=log_f,
+                env=get_sanitized_env(),
+            )
+        except Exception as e:
+            self.log.error('Failed to launch tts-settings.sh: %s', e)
 
     def _on_pause(self):
         self.controller.toggle_pause()

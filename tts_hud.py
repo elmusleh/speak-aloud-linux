@@ -20,6 +20,7 @@ from PyQt6.QtCore import (
     QByteArray,
     QEasingCurve,
     QPoint,
+    QRect,
     QRectF,
     QSize,
     Qt,
@@ -33,6 +34,7 @@ from PyQt6.QtGui import (
     QFont,
     QGuiApplication,
     QIcon,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
@@ -265,8 +267,8 @@ def read_float_config(filename: str, default: float = 1.0) -> float:
 
 
 def write_config(filename: str, value: str) -> None:
-    os.makedirs(CONFIG_DIR, exist_ok=True)
     try:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
         with open(os.path.join(CONFIG_DIR, filename), 'w', encoding='utf-8') as f:
             f.write(str(value).strip() + '\n')
     except Exception:
@@ -377,27 +379,10 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
                 font-weight: 500;
                 min-width: 32px;
             }
-            #seekSlider::groove:horizontal {
-                height: 5px;
-                background: #E2E8F0;
-                border: 1px solid rgba(0, 0, 0, 0.08);
-                border-radius: 2px;
-            }
-            #seekSlider::sub-page:horizontal {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #6366F1, stop:1 #4F46E5);
-                border-radius: 2px;
-            }
-            #seekSlider::handle:horizontal {
-                background: #FFFFFF;
-                border: 2px solid #6366F1;
-                width: 11px;
-                height: 11px;
-                margin: -3px 0;
-                border-radius: 6px;
-            }
-            #seekSlider::handle:horizontal:hover {
-                background: #F8FAFC;
-                border-color: #4F46E5;
+            #seekSlider {
+                background: transparent;
+                min-height: 18px;
+                max-height: 18px;
             }
             #stateHint {
                 color: #64748B;
@@ -698,27 +683,10 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             font-weight: 500;
             min-width: 32px;
         }
-        #seekSlider::groove:horizontal {
-            height: 5px;
-            background: #0E1015;
-            border: 1px solid rgba(255, 255, 255, 0.06);
-            border-radius: 2px;
-        }
-        #seekSlider::sub-page:horizontal {
-            background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #6366F1, stop:1 #818CF8);
-            border-radius: 2px;
-        }
-        #seekSlider::handle:horizontal {
-            background: #F9FAFB;
-            border: 2px solid #6366F1;
-            width: 11px;
-            height: 11px;
-            margin: -3px 0;
-            border-radius: 6px;
-        }
-        #seekSlider::handle:horizontal:hover {
-            background: #FFFFFF;
-            border-color: #818CF8;
+        #seekSlider {
+            background: transparent;
+            min-height: 18px;
+            max-height: 18px;
         }
         #stateHint {
             color: #6B7280;
@@ -1333,12 +1301,17 @@ class MPVTimelineController:
         self.is_playing: bool = False
         self.is_paused: bool = False
         self.is_loading: bool = False
+        self.is_buffering: bool = False
         self.is_at_end: bool = False
         self.speed: float = 1.0
         self.had_active_session: bool = False
         self.active_lang: str = 'en'
         self._last_applied_speed_lang: Optional[str] = None
         self._last_speed_session_id: Optional[str] = None
+        self.buffered_segments: List[Tuple[float, float, str]] = []
+        self.buffered_ratio: float = 0.0
+        self.downloaded_ratio: float = 0.0
+        self._pending_seek_target: Optional[Tuple[int, float]] = None
 
     def mpv_command(self, cmd: list, timeout: float = 0.08) -> Optional[dict]:
         if not os.path.exists(MPV_SOCKET):
@@ -1392,6 +1365,8 @@ class MPVTimelineController:
                     self.chunk_statuses = ['pending'] * self.total_chunks
                     self.current_time = 0.0
                     self.is_at_end = False
+                    self.is_buffering = False
+                    self._pending_seek_target = None
                     self.had_active_session = True
                     self.speed = 1.0
             except Exception:
@@ -1428,6 +1403,39 @@ class MPVTimelineController:
 
         self.total_duration = sum(self.chunk_durations) if self.chunk_durations else 0.0
 
+        # Compute YouTube-style normalized buffered segment spans [(start_ratio, end_ratio, status), ...]
+        self.buffered_segments = []
+        contiguous_dur = 0.0
+        contiguous_open = True
+        downloaded_dur = 0.0
+        if self.total_duration > 0 and self.chunk_durations:
+            acc_d = 0.0
+            for i, dur in enumerate(self.chunk_durations):
+                st_i = self.chunk_statuses[i] if i < len(self.chunk_statuses) else 'pending'
+                s_ratio = acc_d / self.total_duration
+                e_ratio = min(1.0, (acc_d + dur) / self.total_duration)
+                self.buffered_segments.append((s_ratio, e_ratio, st_i))
+                if st_i == 'completed':
+                    downloaded_dur += dur
+                    if contiguous_open:
+                        contiguous_dur += dur
+                else:
+                    contiguous_open = False
+                acc_d += dur
+            self.buffered_ratio = max(0.0, min(1.0, contiguous_dur / self.total_duration))
+            self.downloaded_ratio = max(0.0, min(1.0, downloaded_dur / self.total_duration))
+        else:
+            self.buffered_ratio = 0.0
+            self.downloaded_ratio = 0.0
+
+        # Fulfill deferred seek target if the user clicked ahead on an unbuffered chunk that is now ready
+        if self._pending_seek_target is not None:
+            p_seg, p_off = self._pending_seek_target
+            if 0 <= p_seg < len(self.chunk_statuses) and self.chunk_statuses[p_seg] == 'completed':
+                self._pending_seek_target = None
+                target_t = sum(self.chunk_durations[:p_seg]) + p_off
+                self.seek_global(target_t)
+
         # Query mpv live state if socket is active
         socket_alive = os.path.exists(MPV_SOCKET)
         mpv_paused = None
@@ -1441,7 +1449,8 @@ class MPVTimelineController:
             self.is_at_end = False
 
             pl_pos = self.mpv_get('playlist-pos', 0)
-            t_pos = self.mpv_get('time-pos', 0.0)
+            t_pos = self.mpv_get('time-pos', None)
+            core_idle = bool(self.mpv_get('core-idle', False))
             cur_speed = self.mpv_get('speed', None)
             if cur_speed is not None:
                 try:
@@ -1451,21 +1460,30 @@ class MPVTimelineController:
 
             # Note: if silence files are interleaved in mpv playlist, map playlist filename to seg_XXX
             filename = self.mpv_get('filename', '')
-            seg_idx = 0
-            if isinstance(filename, str) and filename.startswith('seg_') and filename.endswith('.mp3'):
-                try:
-                    seg_idx = int(filename[4:7])
-                except Exception:
-                    seg_idx = int(pl_pos or 0)
-            elif isinstance(pl_pos, int) and pl_pos >= 0:
-                seg_idx = min(pl_pos, max(0, self.total_chunks - 1))
 
-            prefix_dur = sum(self.chunk_durations[:seg_idx]) if seg_idx <= len(self.chunk_durations) else 0.0
-            local_t = float(t_pos or 0.0)
-            self.active_segment_index = seg_idx
-            self.current_time = min(self.total_duration, prefix_dur + local_t)
+            # If mpv hit core-idle waiting for the next downloading chunk (YouTube buffering state),
+            # HOLD current_time and active_segment_index instead of snapping the playhead back to 0:00!
+            if core_idle and not self.is_paused and (not filename or t_pos is None) and completed_count < self.total_chunks:
+                self.is_buffering = True
+            else:
+                self.is_buffering = False
+                seg_idx = self.active_segment_index
+                if isinstance(filename, str) and filename.startswith('seg_') and filename.endswith('.mp3'):
+                    try:
+                        seg_idx = int(filename[4:7])
+                    except Exception:
+                        seg_idx = int(pl_pos or 0)
+                elif isinstance(pl_pos, int) and pl_pos >= 0:
+                    seg_idx = min(pl_pos, max(0, self.total_chunks - 1))
+
+                if t_pos is not None:
+                    prefix_dur = sum(self.chunk_durations[:seg_idx]) if seg_idx <= len(self.chunk_durations) else 0.0
+                    local_t = float(t_pos or 0.0)
+                    self.active_segment_index = seg_idx
+                    self.current_time = min(self.total_duration, prefix_dur + local_t)
             self.had_active_session = True
         else:
+            self.is_buffering = False
             if daemon_state in ('GENERATING', 'RETRYING'):
                 self.is_loading = True
                 self.is_playing = False
@@ -1563,6 +1581,7 @@ class MPVTimelineController:
             'is_playing': self.is_playing,
             'is_paused': self.is_paused,
             'is_loading': self.is_loading,
+            'is_buffering': self.is_buffering,
             'is_at_end': self.is_at_end,
             'speed': self.speed,
             'effective_speed': effective_speed,
@@ -1574,6 +1593,10 @@ class MPVTimelineController:
             'failed_chunks': failed_count,
             'chunk_statuses': list(self.chunk_statuses),
             'chunks_meta': list(self.chunks_meta),
+            'buffered_segments': list(self.buffered_segments),
+            'buffered_ratio': self.buffered_ratio,
+            'downloaded_ratio': self.downloaded_ratio,
+            'pending_seek_segment': self._pending_seek_target[0] if self._pending_seek_target else None,
             'active_segment_index': self.active_segment_index,
             'overall_progress': overall_pct,
             'phase': phase,
@@ -1596,30 +1619,67 @@ class MPVTimelineController:
             acc += dur
         return 0, 0.0
 
+    def _request_stream_priority(self, seg_idx: int) -> None:
+        """Signal the streaming synthesis coordinator to prioritize `seg_idx` immediately."""
+        try:
+            os.makedirs(WORK_DIR, mode=0o700, exist_ok=True)
+            prio_path = os.path.join(WORK_DIR, 'priority_idx')
+            tmp_path = prio_path + '.tmp'
+            with open(tmp_path, 'w', encoding='utf-8') as f:
+                f.write(f'{int(seg_idx)}\n')
+            os.replace(tmp_path, prio_path)
+        except OSError:
+            pass
+
     def seek_global(self, target_time: float) -> None:
         if self.total_duration <= 0:
             return
         target_time = max(0.0, min(target_time, self.total_duration))
         target_seg, local_offset = self._target_segment_and_offset(target_time)
+        target_name = f'seg_{target_seg:03d}.mp3'
+        target_path = os.path.join(WORK_DIR, target_name)
+
+        # Check if the target segment audio file is already downloaded on disk
+        is_ready = os.path.isfile(target_path) and os.path.getsize(target_path) > 128
+        if not is_ready and target_seg < len(self.chunk_statuses):
+            is_ready = (self.chunk_statuses[target_seg] == 'completed')
+
+        if not is_ready:
+            # Unbuffered seek (YouTube-style): boost download priority for target_seg
+            # and defer the actual mpv seek until the chunk completes!
+            self._request_stream_priority(target_seg)
+            self._pending_seek_target = (target_seg, local_offset)
+            self.is_buffering = True
+            self.current_time = target_time
+            self.active_segment_index = target_seg
+            return
+
+        self._pending_seek_target = None
 
         if os.path.exists(MPV_SOCKET) and self.mpv_get('pause', None) is not None:
             # Find playlist index matching seg_{target_seg:03d}.mp3
-            pl_count = self.mpv_get('playlist-count', 1) or 1
-            target_pl_idx = target_seg
-            target_name = f'seg_{target_seg:03d}.mp3'
-            for p_i in range(int(pl_count)):
+            pl_count = int(self.mpv_get('playlist-count', 0) or 0)
+            target_pl_idx = None
+            for p_i in range(pl_count):
                 fname = self.mpv_get(f'playlist/{p_i}/filename', '')
                 if isinstance(fname, str) and fname.endswith(target_name):
                     target_pl_idx = p_i
                     break
 
-            cur_pl = self.mpv_get('playlist-pos', 0)
-            if cur_pl != target_pl_idx:
-                self.mpv_set('playlist-pos', target_pl_idx)
-                time.sleep(0.03)
-            self.mpv_command(['seek', round(local_offset, 2), 'absolute'])
-            self.current_time = target_time
-            self.is_at_end = False
+            if target_pl_idx is None and os.path.isfile(target_path):
+                # Segment is downloaded on disk but not yet appended to mpv playlist
+                self.mpv_command(['loadfile', target_path, 'append'])
+                target_pl_idx = pl_count
+
+            if target_pl_idx is not None:
+                cur_pl = self.mpv_get('playlist-pos', 0)
+                if cur_pl != target_pl_idx:
+                    self.mpv_set('playlist-pos', target_pl_idx)
+                    time.sleep(0.03)
+                self.mpv_command(['seek', round(local_offset, 2), 'absolute'])
+                self.current_time = target_time
+                self.active_segment_index = target_seg
+                self.is_at_end = False
         else:
             # mpv already finished — relaunch from existing workdir segments at target_time!
             self._relaunch_from_workdir(start_seg=target_seg, start_offset=local_offset)
@@ -1739,6 +1799,13 @@ class MPVTimelineController:
         except OSError:
             pass
 
+    def seek_relative(self, delta: float) -> None:
+        """Seek relative to current playback time (positive = forward, negative = backward)."""
+        if delta < 0:
+            self.jump_backward(abs(delta))
+        elif delta > 0:
+            self.jump_forward(delta)
+
     def jump_backward(self, delta: float = 10.0) -> None:
         self.seek_global(max(0.0, self.current_time - delta))
 
@@ -1800,19 +1867,178 @@ class MPVTimelineController:
 # ── Custom Click-to-Seek Slider ───────────────────────────────────────────────
 
 class ClickJumpSlider(QSlider):
-    """QSlider that supports direct click-anywhere-to-seek, smooth dragging, and sentence hover preview."""
+    """
+    YouTube-style timeline scrubber with:
+    - Direct click-anywhere-to-seek and smooth dragging
+    - Multi-layer custom painting:
+        1. Track groove (unbuffered / total duration)
+        2. Buffered / downloaded chunk intervals (translucent YouTube buffer bar)
+           + pulsing amber frontier for actively downloading chunks
+           + indeterminate shimmer wave during initial text extraction
+        3. Vivid indigo played progress bar
+        4. Crisp scrubber handle with hover expansion
+    - Sentence & chunk-readiness hover preview signal
+    """
     seekRequested = pyqtSignal(float)
     hoverPreview = pyqtSignal(float, QPoint)
 
     def __init__(self, parent=None):
         super().__init__(Qt.Orientation.Horizontal, parent)
         self.setRange(0, 1000)
+        self.setFixedHeight(18)
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.setMouseTracking(True)
         self._dragging = False
+        self._hovered = False
+        self._buffered_segments: List[Tuple[float, float, str]] = []
+        self._buffered_ratio: float = 0.0
+        self._is_loading: bool = False
+        self._is_buffering: bool = False
+        self._theme: str = 'dark'
+        self._shimmer_phase: float = 0.0
 
     def is_dragging(self) -> bool:
         return self._dragging
+
+    def set_buffer_state(
+        self,
+        buffered_segments: List[Tuple[float, float, str]],
+        buffered_ratio: float = 0.0,
+        is_loading: bool = False,
+        is_buffering: bool = False,
+        theme: Optional[str] = None,
+    ) -> None:
+        """Update YouTube-style buffered segments and animation state; repaints smoothly."""
+        changed = (
+            buffered_segments != self._buffered_segments
+            or abs(buffered_ratio - self._buffered_ratio) > 0.005
+            or is_loading != self._is_loading
+            or is_buffering != self._is_buffering
+        )
+        if theme and theme != self._theme:
+            self._theme = theme
+            changed = True
+
+        self._buffered_segments = list(buffered_segments)
+        self._buffered_ratio = max(0.0, min(1.0, float(buffered_ratio)))
+        self._is_loading = bool(is_loading)
+        self._is_buffering = bool(is_buffering)
+
+        has_active_dl = self._is_loading or self._is_buffering or any(
+            st == 'processing' for _, _, st in self._buffered_segments
+        )
+        if has_active_dl:
+            self._shimmer_phase = (self._shimmer_phase + 0.14) % 1.0
+            changed = True
+
+        if changed:
+            self.update()
+
+    def _track_geometry(self) -> Tuple[float, float, float, float]:
+        """Return (left_x, right_x, center_y, track_h) for consistent painting & hit-testing."""
+        pad_x = 7.0
+        left_x = pad_x
+        right_x = max(left_x + 1.0, float(self.width()) - pad_x)
+        center_y = float(self.height()) / 2.0
+        track_h = 6.0 if (self._hovered or self._dragging) else 5.0
+        return left_x, right_x, center_y, track_h
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        left_x, right_x, center_y, track_h = self._track_geometry()
+        span = max(1.0, right_x - left_x)
+        top_y = center_y - track_h / 2.0
+        radius = track_h / 2.0
+        is_light = (self._theme == 'light')
+
+        # 1. Base Groove Track (total duration)
+        groove_rect = QRectF(left_x, top_y, span, track_h)
+        groove_bg = QColor('#E2E8F0') if is_light else QColor('#131620')
+        groove_border = QColor(0, 0, 0, 22) if is_light else QColor(255, 255, 255, 22)
+        painter.setPen(QPen(groove_border, 1.0))
+        painter.setBrush(groove_bg)
+        painter.drawRoundedRect(groove_rect, radius, radius)
+
+        # Clip inner progress fills cleanly to the rounded groove
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(groove_rect, radius, radius)
+        painter.save()
+        painter.setClipPath(clip_path)
+
+        # 2. Buffered / Downloaded Segments Layer (YouTube-style buffer bar!)
+        if self._is_loading and not self._buffered_segments:
+            # Indeterminate sliding shimmer while extracting / splitting initial text
+            bar_w = span * 0.36
+            bar_x = left_x + (self._shimmer_phase * (span + bar_w)) - bar_w
+            shim_grad = QLinearGradient(bar_x, 0, bar_x + bar_w, 0)
+            shim_grad.setColorAt(0.0, QColor(99, 102, 241, 0))
+            shim_grad.setColorAt(0.5, QColor(129, 140, 248, 190))
+            shim_grad.setColorAt(1.0, QColor(99, 102, 241, 0))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(shim_grad)
+            painter.drawRect(QRectF(bar_x, top_y, bar_w, track_h))
+        elif self._buffered_segments:
+            buf_color = QColor(99, 102, 241, 82) if is_light else QColor(199, 210, 254, 115)
+            # Subtle pulse on actively downloading chunk
+            pulse_alpha = int(115 + 70 * abs(0.5 - self._shimmer_phase) * 2.0)
+            dl_color = QColor(245, 158, 11, pulse_alpha)
+            fail_color = QColor(244, 63, 94, 130)
+            painter.setPen(Qt.PenStyle.NoPen)
+            for s_ratio, e_ratio, st in self._buffered_segments:
+                x1 = left_x + max(0.0, min(1.0, s_ratio)) * span
+                x2 = left_x + max(0.0, min(1.0, e_ratio)) * span
+                w = max(1.5, x2 - x1)
+                if st == 'completed':
+                    painter.setBrush(buf_color)
+                    painter.drawRect(QRectF(x1, top_y, w, track_h))
+                elif st == 'processing':
+                    painter.setBrush(dl_color)
+                    painter.drawRect(QRectF(x1, top_y, w, track_h))
+                elif st == 'failed':
+                    painter.setBrush(fail_color)
+                    painter.drawRect(QRectF(x1, top_y, w, track_h))
+        elif self._buffered_ratio > 0.0:
+            buf_color = QColor(99, 102, 241, 82) if is_light else QColor(199, 210, 254, 115)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(buf_color)
+            painter.drawRect(QRectF(left_x, top_y, span * self._buffered_ratio, track_h))
+
+        # 3. Played Progress Layer (vivid indigo gradient from 0 to current playhead)
+        denom = max(1, self.maximum() - self.minimum())
+        val_ratio = max(0.0, min(1.0, (self.value() - self.minimum()) / float(denom)))
+        played_w = val_ratio * span
+        if played_w > 0.5:
+            play_grad = QLinearGradient(left_x, 0, left_x + max(1.0, played_w), 0)
+            if is_light:
+                play_grad.setColorAt(0.0, QColor('#6366F1'))
+                play_grad.setColorAt(1.0, QColor('#4F46E5'))
+            else:
+                play_grad.setColorAt(0.0, QColor('#6366F1'))
+                play_grad.setColorAt(1.0, QColor('#818CF8'))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(play_grad)
+            painter.drawRect(QRectF(left_x, top_y, played_w, track_h))
+
+        painter.restore()
+
+        # 4. Crisp Scrubber Thumb Handle
+        if not (self._is_loading and not self._buffered_segments):
+            hx = left_x + played_w
+            h_rad = 6.0 if (self._hovered or self._dragging) else 5.0
+            handle_fill = QColor('#FFFFFF') if is_light else QColor('#F9FAFB')
+            ring_color = QColor('#F59E0B') if self._is_buffering else QColor('#6366F1')
+            painter.setPen(QPen(ring_color, 2.0))
+            painter.setBrush(handle_fill)
+            painter.drawEllipse(QRectF(hx - h_rad, center_y - h_rad, h_rad * 2.0, h_rad * 2.0))
+
+        painter.end()
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
 
     def mousePressEvent(self, event):
         self._last_active_time = time.time()
@@ -1820,6 +2046,7 @@ class ClickJumpSlider(QSlider):
             self._dragging = True
             val = self._pixel_pos_to_value(event.pos())
             self.setValue(val)
+            self.update()
             event.accept()
             return
         super().mousePressEvent(event)
@@ -1831,6 +2058,7 @@ class ClickJumpSlider(QSlider):
         self.hoverPreview.emit(ratio, pt)
         if self._dragging:
             self.setValue(val)
+            self.update()
             event.accept()
             return
         try:
@@ -1840,6 +2068,8 @@ class ClickJumpSlider(QSlider):
 
     def leaveEvent(self, event):
         from PyQt6.QtWidgets import QToolTip
+        self._hovered = False
+        self.update()
         QToolTip.hideText()
         super().leaveEvent(event)
 
@@ -1848,31 +2078,16 @@ class ClickJumpSlider(QSlider):
             self._dragging = False
             val = self._pixel_pos_to_value(event.pos())
             self.setValue(val)
+            self.update()
             self.seekRequested.emit(val / 1000.0)
             event.accept()
             return
         super().mouseReleaseEvent(event)
 
     def _pixel_pos_to_value(self, pos: QPoint) -> int:
-        opt = QStyleOptionSlider()
-        self.initStyleOption(opt)
-        gr = self.style().subControlRect(
-            QStyle.ComplexControl.CC_Slider,
-            opt,
-            QStyle.SubControl.SC_SliderGroove,
-            self,
-        )
-        sr = self.style().subControlRect(
-            QStyle.ComplexControl.CC_Slider,
-            opt,
-            QStyle.SubControl.SC_SliderHandle,
-            self,
-        )
-        slider_len = sr.width()
-        slider_min = gr.x() + slider_len // 2
-        slider_max = gr.right() - slider_len // 2 + 1
-        span = max(1, slider_max - slider_min)
-        rel = max(0.0, min(1.0, (pos.x() - slider_min) / float(span)))
+        left_x, right_x, _, _ = self._track_geometry()
+        span = max(1.0, right_x - left_x)
+        rel = max(0.0, min(1.0, (float(pos.x()) - left_x) / span))
         return int(round(rel * (self.maximum() - self.minimum()) + self.minimum()))
 
 
@@ -2735,9 +2950,19 @@ class FloatingPlayerWindow(QWidget):
         self._current_theme: str = ''
         self.manually_opened: bool = False
         self._last_active_time: float = time.time()
+        self._last_hover_leave_time: float = time.time()
         self._last_daemon_state: str = 'IDLE'
         self._last_state_data: Dict[str, Any] = {}
         self._drawer_anim: Optional[QVariantAnimation] = None
+        self._last_wmctrl_time: float = 0.0
+        self.hud_workflow_mode: str = 'standard'
+        self.hud_unobtrusive_opacity: float = 0.30
+        self._cfg_show_chunk_strip: bool = False
+        self._edge_peeked: bool = False
+        self._edge_side: str = 'right'
+        self._pre_peek_pos: Optional[QPoint] = None
+        self._manual_peek_locked: bool = False
+        self._peek_restore_timer: Optional[QTimer] = None
 
         # Decoupled independent companion windows (preserves compact HUD height)
         self.transcript_window = LiveTranscriptWindow(self.controller, config_dir=self.config_dir)
@@ -2982,7 +3207,30 @@ class FloatingPlayerWindow(QWidget):
         self.chunk_box.setVisible(False)
         deck_layout.addWidget(self.chunk_box)
 
+        # ── Sleek Edge-Peek Handle (only shown when tucked to screen edge) ────
+        self.edge_handle = QFrame(self)
+        self.edge_handle.setObjectName('edgePeekHandle')
+        self.edge_handle.setFixedSize(14, 68)
+        self.edge_handle.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.edge_handle.setToolTip('Speak a Loud — Hover or click to expand player (Hotkey: H)')
+        eh_layout = QVBoxLayout(self.edge_handle)
+        eh_layout.setContentsMargins(3, 6, 3, 6)
+        eh_layout.setSpacing(0)
+        self.edge_progress_fill = QFrame(self.edge_handle)
+        self.edge_progress_fill.setStyleSheet('background-color: #6366F1; border-radius: 3px;')
+        self.edge_progress_fill.setFixedWidth(6)
+        self.edge_progress_fill.setMinimumHeight(10)
+        eh_layout.addStretch(1)
+        eh_layout.addWidget(self.edge_progress_fill, 0, Qt.AlignmentFlag.AlignHCenter)
+        eh_layout.addStretch(1)
+        self.edge_handle.setStyleSheet(
+            '#edgePeekHandle { background-color: rgba(22, 24, 30, 0.88); '
+            'border: 1px solid rgba(129, 140, 248, 0.55); border-radius: 7px; }'
+        )
+        self.edge_handle.setVisible(False)
+
         outer.addWidget(self.deck)
+        outer.addWidget(self.edge_handle)
         self.apply_theme()
         self.apply_button_settings()
 
@@ -3025,10 +3273,13 @@ class FloatingPlayerWindow(QWidget):
         if hasattr(self, 'lbl_duration'):
             self.lbl_duration.setVisible(show_prog)
 
-        # Chunk progress strip
+        # Chunk progress strip: YouTube-style buffered progress is always rendered inline
+        # inside the main timeline scrubber without changing popup height. The legacy
+        # expandable chunk pills strip is strictly opt-in (`hud_show_chunk_strip=yes`).
         self._cfg_show_chunks = (st.get('hud_show_chunks', 'yes') == 'yes')
+        self._cfg_show_chunk_strip = (st.get('hud_show_chunk_strip', 'no') == 'yes')
         if hasattr(self, 'chunk_box'):
-            if not self._cfg_show_chunks:
+            if not (self._cfg_show_chunks and self._cfg_show_chunk_strip):
                 self.chunk_box.setVisible(False)
 
         # More Tools Drawer Buttons
@@ -3073,12 +3324,6 @@ class FloatingPlayerWindow(QWidget):
         view_mode = st.get('hud_view_mode', getattr(self, 'hud_view_mode', 'compact')).lower()
         self.hud_view_mode = view_mode
         is_comfortable = (view_mode == 'comfortable')
-        if is_comfortable:
-            self.setMinimumWidth(380)
-            self.setMaximumWidth(480)
-        else:
-            self.setMinimumWidth(315)
-            self.setFixedWidth(315)
 
         for btn in (
             getattr(self, 'btn_transcript', None),
@@ -3097,6 +3342,19 @@ class FloatingPlayerWindow(QWidget):
                     btn.setText('')
                 btn.style().unpolish(btn)
                 btn.style().polish(btn)
+
+        if not getattr(self, '_edge_peeked', False):
+            if is_comfortable:
+                # Size cleanly so all visible drawer buttons with labels fit without clipping
+                drawer_hint = self.tools_box.sizeHint().width() + 28 if hasattr(self, 'tools_box') else 440
+                target_w = max(380, min(520, drawer_hint))
+                self.setMinimumWidth(380)
+                self.setMaximumWidth(520)
+                self.resize(target_w, self.height())
+            else:
+                self.setMinimumWidth(315)
+                self.setMaximumWidth(315)
+                self.setFixedWidth(315)
 
         if hasattr(self, 'transcript_window') and hasattr(self, 'btn_transcript'):
             self.btn_transcript.setChecked(self.transcript_window.isVisible())
@@ -3147,6 +3405,20 @@ class FloatingPlayerWindow(QWidget):
             self.hud_idle_timeout_sec = 5.0
         self.hud_idle_timeout_sec = max(1.0, min(60.0, self.hud_idle_timeout_sec))
 
+        # Non-intrusive HUD Workflow Mode ('standard' | 'unobtrusive' | 'edge_peek')
+        wf_mode = str(st.get('hud_workflow_mode', getattr(self, 'hud_workflow_mode', 'standard'))).strip().lower()
+        if wf_mode not in ('standard', 'unobtrusive', 'edge_peek'):
+            wf_mode = 'standard'
+        self.hud_workflow_mode = wf_mode
+        if wf_mode != 'edge_peek' and self._edge_peeked and not self._manual_peek_locked:
+            self._set_edge_peeked(False)
+
+        try:
+            self.hud_unobtrusive_opacity = float(st.get('hud_unobtrusive_opacity', '0.30'))
+        except (ValueError, TypeError):
+            self.hud_unobtrusive_opacity = 0.30
+        self.hud_unobtrusive_opacity = max(0.10, min(0.85, self.hud_unobtrusive_opacity))
+
         # Playback Jump Intervals
         try:
             self.jump_backward_sec = float(st.get('jump_backward_sec', '25'))
@@ -3183,11 +3455,121 @@ class FloatingPlayerWindow(QWidget):
             except Exception:
                 pass
         self._active_hud_profile = st.get('active_hud_profile', 'default')
-        self.adjustSize()
+        self._relayout_window()
+
+    def _relayout_window(self):
+        """Single deterministic layout engine that prevents unexpected shrinking,
+        expanding, dead space, or off-screen clipping across all HUD states."""
+        if getattr(self, '_edge_peeked', False):
+            self.setMinimumWidth(20)
+            self.setMaximumWidth(28)
+            self.setMinimumHeight(76)
+            self.setMaximumHeight(84)
+            self.resize(26, 80)
+            return
+
+        is_comfortable = (getattr(self, 'hud_view_mode', 'compact') == 'comfortable')
+        if is_comfortable:
+            drawer_hint = self.tools_box.sizeHint().width() + 28 if hasattr(self, 'tools_box') else 440
+            target_w = max(380, min(520, drawer_hint))
+            self.setMinimumWidth(380)
+            self.setMaximumWidth(520)
+        else:
+            target_w = 315
+            self.setMinimumWidth(315)
+            self.setMaximumWidth(315)
+
+        self.setMinimumHeight(0)
+        self.setMaximumHeight(16777215)
+        if self.layout():
+            self.layout().activate()
+        target_h = max(62, self.layout().sizeHint().height() if self.layout() else 72)
+        self.resize(target_w, target_h)
+
+        # Keep window safely clamped within active screen bounds
+        screen = QApplication.screenAt(self.pos()) or QApplication.primaryScreen()
+        if screen is not None:
+            s_avail = screen.availableGeometry()
+            cx = max(int(s_avail.left()) + 6, min(self.x(), int(s_avail.right()) - self.width() - 6))
+            cy = max(int(s_avail.top()) + 6, min(self.y(), int(s_avail.bottom()) - self.height() - 6))
+            if cx != self.x() or cy != self.y():
+                self.move(cx, cy)
+
+    def _set_edge_peeked(self, peeked: bool, manual: bool = False):
+        """Collapse the HUD into a sleek 14px screen-edge tab or expand it back out."""
+        if not hasattr(self, 'edge_handle'):
+            return
+        if manual:
+            self._manual_peek_locked = peeked
+        if peeked == self._edge_peeked:
+            return
+        screen = QApplication.screenAt(self.pos()) or QApplication.primaryScreen()
+        s_avail = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
+
+        if peeked:
+            self._pre_peek_pos = QPoint(self.x(), self.y())
+            center_x = self.x() + self.width() // 2
+            self._edge_side = 'left' if (center_x - s_avail.left()) < (s_avail.right() - center_x) else 'right'
+            self._edge_peeked = True
+            self.deck.setVisible(False)
+            self.edge_handle.setVisible(True)
+            self._relayout_window()
+            target_x = int(s_avail.left()) if self._edge_side == 'left' else int(s_avail.right()) - self.width() + 1
+            target_y = max(int(s_avail.top()) + 12, min(self._pre_peek_pos.y(), int(s_avail.bottom()) - self.height() - 12))
+            self.move(target_x, target_y)
+        else:
+            self._edge_peeked = False
+            self.edge_handle.setVisible(False)
+            self.deck.setVisible(True)
+            self._relayout_window()
+            if self._pre_peek_pos is not None:
+                rx = max(int(s_avail.left()) + 6, min(self._pre_peek_pos.x(), int(s_avail.right()) - self.width() - 6))
+                ry = max(int(s_avail.top()) + 6, min(self._pre_peek_pos.y(), int(s_avail.bottom()) - self.height() - 6))
+                self.move(rx, ry)
+            self._ensure_stays_on_top(force=True)
+
+    def toggle_edge_peek(self):
+        """Toggle collapsing/expanding the floating HUD into a non-blocking screen-edge handle (Hotkey: H)."""
+        self._set_edge_peeked(not self._edge_peeked, manual=True)
+
+    def dodge_to_opposite_corner(self):
+        """Instantly zip the floating HUD to the opposite horizontal corner so it stops blocking clicks."""
+        if self._edge_peeked:
+            self._set_edge_peeked(False, manual=False)
+        screen = QApplication.screenAt(self.pos()) or QApplication.primaryScreen()
+        s_avail = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
+        mid_x = s_avail.left() + s_avail.width() // 2
+        if (self.x() + self.width() // 2) >= mid_x:
+            new_x = int(s_avail.left()) + 24
+        else:
+            new_x = int(s_avail.right()) - self.width() - 24
+        new_y = max(int(s_avail.top()) + 12, min(self.y(), int(s_avail.bottom()) - self.height() - 12))
+        self.move(new_x, new_y)
+        self._anchor_y = new_y
+        save_ui_position('floating_player', new_x, new_y)
+
+    def set_workflow_mode(self, mode: str):
+        """Switch HUD workflow mode ('standard' | 'unobtrusive' | 'edge_peek') immediately and persist."""
+        mode = (mode or 'standard').strip().lower()
+        if mode not in ('standard', 'unobtrusive', 'edge_peek'):
+            mode = 'standard'
+        self.hud_workflow_mode = mode
+        self._manual_peek_locked = False
+        if mode != 'edge_peek' and self._edge_peeked:
+            self._set_edge_peeked(False)
+        try:
+            store = TTSSettingsStore(getattr(self, 'config_dir', CONFIG_DIR))
+            store.save({'hud_workflow_mode': mode})
+        except Exception:
+            pass
+        self._sync_window_opacity()
 
     def _sync_window_opacity(self, daemon_state: Optional[str] = None, data: Optional[Dict[str, Any]] = None):
-        """Strictly enforce solid opacity during active audio sessions;
-        fade to configured idle opacity only when truly idle or finished after delay."""
+        """Manage HUD opacity according to workflow mode:
+        - standard: solid `hud_opacity` during active playback/paused, fades to `hud_idle_opacity` after idle timeout
+        - unobtrusive: dims gently to `hud_unobtrusive_opacity` while playing when mouse is away so text stays readable
+        - edge_peek: auto-tucks to a 14px screen-edge handle when mouse is away, expanding instantly on hover
+        """
         now = time.time()
         if daemon_state is not None:
             self._last_daemon_state = daemon_state
@@ -3212,8 +3594,29 @@ class FloatingPlayerWindow(QWidget):
         ) and not is_at_end
 
         idle_fading_on = getattr(self, 'hud_idle_fading_enabled', True)
+        wf_mode = getattr(self, 'hud_workflow_mode', 'standard')
+        hover_away_sec = now - getattr(self, '_last_hover_leave_time', now)
 
-        if is_session_active or not idle_fading_on:
+        # Edge-peek auto-tuck when mouse is away and tools drawer is closed
+        if wf_mode == 'edge_peek' and not self.underMouse() and not self._dragging:
+            drawer_open = hasattr(self, 'tools_box') and self.tools_box.isVisible()
+            if not drawer_open and not self._edge_peeked and hover_away_sec >= 2.0:
+                self._set_edge_peeked(True, manual=False)
+
+        if self._edge_peeked:
+            target_opacity = 0.72 if is_session_active else max(0.30, getattr(self, 'hud_idle_opacity', 0.15))
+        elif wf_mode == 'unobtrusive' and not self.underMouse() and not self._dragging:
+            if is_session_active:
+                self._last_active_time = now
+                if hover_away_sec >= 2.0:
+                    target_opacity = getattr(self, 'hud_unobtrusive_opacity', 0.30)
+                else:
+                    target_opacity = getattr(self, 'hud_opacity', 1.0)
+            elif idle_fading_on and (now - getattr(self, '_last_active_time', now)) >= getattr(self, 'hud_idle_timeout_sec', 5.0):
+                target_opacity = getattr(self, 'hud_idle_opacity', 0.15)
+            else:
+                target_opacity = getattr(self, 'hud_unobtrusive_opacity', 0.30)
+        elif is_session_active or not idle_fading_on:
             if is_session_active:
                 self._last_active_time = now
             # Solid active opacity while synthesizing, playing, paused, or when idle fading is disabled
@@ -3233,13 +3636,17 @@ class FloatingPlayerWindow(QWidget):
         if abs(self.windowOpacity() - target_opacity) > 0.01:
             self.setWindowOpacity(target_opacity)
 
-    def _ensure_stays_on_top(self):
+    def _ensure_stays_on_top(self, force: bool = True):
         """Guarantee the floating HUD window remains on top of all windows across virtual workspaces
-        under X11 / Cinnamon (Muffin) using both Qt stacking and EWMH _NET_WM_STATE_ABOVE/_NET_WM_STATE_STICKY."""
+        under X11 / Cinnamon (Muffin), throttling wmctrl spawns on background polling ticks."""
         try:
             self.raise_()
         except Exception:
             pass
+        now = time.time()
+        if not force and (now - getattr(self, '_last_wmctrl_time', 0.0)) < 8.0:
+            return
+        self._last_wmctrl_time = now
         try:
             wid = int(self.winId())
             if wid > 0 and shutil.which('wmctrl'):
@@ -3253,19 +3660,40 @@ class FloatingPlayerWindow(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._ensure_stays_on_top()
+        self._ensure_stays_on_top(force=True)
 
     def enterEvent(self, event):
-        """Boost opacity to 100% when hovering over the floating player and ensure stays on top."""
+        """Boost opacity to 100% on hover, expand edge-peek if tucked, and ensure stays on top."""
         self._last_active_time = time.time()
+        if getattr(self, '_edge_peeked', False):
+            self._set_edge_peeked(False, manual=False)
         self.setWindowOpacity(1.0)
-        self._ensure_stays_on_top()
+        self._ensure_stays_on_top(force=True)
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        """Restore appropriate opacity when mouse leaves the floating player."""
+        """Restore appropriate opacity / schedule edge-peek when mouse leaves the floating player."""
+        self._last_hover_leave_time = time.time()
         self._sync_window_opacity()
         super().leaveEvent(event)
+
+    def wheelEvent(self, event):
+        """Ctrl+Scroll anywhere over the HUD adjusts active opacity live in ±5% increments."""
+        mods = event.modifiers() if hasattr(event, 'modifiers') else QApplication.keyboardModifiers()
+        if mods & Qt.KeyboardModifier.ControlModifier:
+            delta = event.angleDelta().y()
+            if delta != 0:
+                step = 0.05 if delta > 0 else -0.05
+                self.hud_opacity = round(max(0.20, min(1.00, getattr(self, 'hud_opacity', 1.0) + step)), 2)
+                self.setWindowOpacity(self.hud_opacity)
+                try:
+                    store = TTSSettingsStore(getattr(self, 'config_dir', CONFIG_DIR))
+                    store.save({'hud_opacity': f'{self.hud_opacity:.2f}'})
+                except Exception:
+                    pass
+                event.accept()
+                return
+        super().wheelEvent(event)
 
     def cycle_hud_profile(self):
         """Re-assert Complete Layout with all buttons enabled (Shift+P)."""
@@ -3383,18 +3811,15 @@ class FloatingPlayerWindow(QWidget):
     def _shrink_to_fit(self):
         """Force the frameless window to collapse its height back to the exact content size,
         preventing dead blank space when drawers/chunk boxes are closed, and restoring resting position."""
-        self.setMinimumHeight(0)
-        target_h = self.layout().sizeHint().height() if self.layout() else 72
-        self.resize(self.width(), max(50, target_h))
-        self.adjustSize()
+        self._relayout_window()
         anchor_y = getattr(self, '_anchor_y', None)
-        if anchor_y is not None:
+        if anchor_y is not None and not getattr(self, '_edge_peeked', False):
             screen = QApplication.screenAt(QPoint(self.x(), anchor_y)) or QApplication.primaryScreen()
             if screen is not None:
                 s_avail = screen.availableGeometry()
                 clamped_y = max(int(s_avail.top()) + 10, min(anchor_y, int(s_avail.bottom()) - self.height() - 10))
                 self.move(self.x(), clamped_y)
-        self._ensure_stays_on_top()
+        self._ensure_stays_on_top(force=False)
 
     def update_from_state(self, daemon_state: str):
         try:
@@ -3453,14 +3878,14 @@ class FloatingPlayerWindow(QWidget):
         if is_active and sid != self.user_dismissed_session and show_pref:
             if not self.isVisible():
                 self.show()
-                self._ensure_stays_on_top()
+                self._ensure_stays_on_top(force=True)
             else:
-                self._ensure_stays_on_top()
+                self._ensure_stays_on_top(force=False)
         elif not is_active and not should_stay_for_replay and not is_pinned:
             if self.isVisible() and not self.queue_window.isVisible():
                 self.hide()
         elif self.isVisible():
-            self._ensure_stays_on_top()
+            self._ensure_stays_on_top(force=False)
 
         if not self.isVisible():
             return
@@ -3490,6 +3915,7 @@ class FloatingPlayerWindow(QWidget):
             f"Scroll wheel: ±0.05x | Click: cycle | Right-click: menu"
         )
 
+        prev_q_vis = self.queue_banner.isVisible()
         if self.queue_window.is_playing_from_queue and self.queue_window.queue_items:
             q_idx = self.queue_window.current_index + 1
             q_tot = len(self.queue_window.queue_items)
@@ -3497,10 +3923,18 @@ class FloatingPlayerWindow(QWidget):
             self.queue_banner.setVisible(True)
         else:
             self.queue_banner.setVisible(False)
+        if self.queue_banner.isVisible() != prev_q_vis and not getattr(self, '_edge_peeked', False):
+            self._relayout_window()
 
-        # Update Timeline Scrubber
+        # Update Timeline Scrubber & YouTube-style Buffered Progress Bar
         dur = data['duration']
         cur = data['current_time']
+        tot_c = data['total_chunks']
+        comp_c = data['completed_chunks']
+        fail_c = data['failed_chunks']
+        pct = data['overall_progress']
+        is_buffering = bool(data.get('is_buffering', False))
+
         self.lbl_duration.setText(format_time(dur))
         if not self.slider.is_dragging():
             self.lbl_current.setText(format_time(cur))
@@ -3514,26 +3948,50 @@ class FloatingPlayerWindow(QWidget):
                 self.slider.setValue(0)
                 self.slider.blockSignals(False)
 
-        self.slider.setEnabled(dur > 0 and not data['is_loading'])
-        self.btn_back.setEnabled(dur > 0 and not data['is_loading'])
-        self.btn_fwd.setEnabled(dur > 0 and not data['is_loading'])
+        self.slider.set_buffer_state(
+            buffered_segments=data.get('buffered_segments', []),
+            buffered_ratio=data.get('buffered_ratio', 0.0),
+            is_loading=bool(data['is_loading']),
+            is_buffering=is_buffering,
+            theme=getattr(self, '_current_theme', 'dark'),
+        )
+
+        # Update slim edge-peek progress indicator when tucked
+        if hasattr(self, 'edge_progress_fill') and getattr(self, '_edge_peeked', False):
+            prog_ratio = max(0.0, min(1.0, (cur / dur) if dur > 0 else (pct / 100.0)))
+            fill_h = max(10, int(round(prog_ratio * 52)))
+            self.edge_progress_fill.setFixedHeight(fill_h)
+            fill_col = '#F59E0B' if (data['is_loading'] or is_buffering) else ('#10B981' if data['is_playing'] else '#6366F1')
+            self.edge_progress_fill.setStyleSheet(f'background-color: {fill_col}; border-radius: 3px;')
+
+        # Allow seeking along the full timeline as soon as chunks exist (even while remaining chunks download!)
+        can_seek = dur > 0 and (not data['is_loading'] or comp_c > 0)
+        self.slider.setEnabled(can_seek)
+        self.btn_back.setEnabled(can_seek)
+        self.btn_fwd.setEnabled(can_seek)
         if hasattr(self, 'btn_start'):
-            self.btn_start.setEnabled(dur > 0 and not data['is_loading'])
+            self.btn_start.setEnabled(can_seek)
         if hasattr(self, 'btn_end'):
-            self.btn_end.setEnabled(dur > 0 and not data['is_loading'])
+            self.btn_end.setEnabled(can_seek)
 
         # Update Hero Button, Status LED & State Hint
-        if data['is_loading']:
+        if data['is_loading'] or is_buffering:
             self.status_dot.setStyleSheet('color: #F59E0B; font-size: 11px;')
             if hasattr(self, 'status_led'):
                 self.status_led.setStyleSheet(
                     'background-color: #F59E0B; border: 1px solid rgba(245, 158, 11, 0.6); '
                     'border-radius: 4px;'
                 )
-                self.status_led.setToolTip('Status: Synthesizing neural speech…')
-            self.lbl_state_hint.setText('Synthesizing…')
+                self.status_led.setToolTip(
+                    f'Status: Buffering audio ({comp_c}/{tot_c} chunks ready)…' if tot_c > 0
+                    else 'Status: Extracting & synthesizing speech…'
+                )
+            self.lbl_state_hint.setText(f'Buffering {comp_c}/{tot_c}…' if tot_c > 0 else 'Preparing…')
             self.btn_play_pause.setIcon(lucide_icon('loader-2', '#FFFFFF', 16))
-            self.btn_play_pause.setToolTip('Generating neural speech…')
+            self.btn_play_pause.setToolTip(
+                f'Buffering audio ({comp_c}/{tot_c} chunks ready)…' if tot_c > 0
+                else 'Preparing neural speech…'
+            )
         elif data['is_at_end']:
             self.status_dot.setStyleSheet('color: #818CF8; font-size: 11px;')
             if hasattr(self, 'status_led'):
@@ -3555,7 +4013,8 @@ class FloatingPlayerWindow(QWidget):
                 self.status_led.setToolTip('Status: Playing audio')
             self.lbl_state_hint.setText('Playing')
             self.btn_play_pause.setIcon(lucide_icon('pause', '#FFFFFF', 16))
-            self.btn_play_pause.setToolTip('Pause (Space / Super+P)')
+            buf_tip = f' (Buffered {comp_c}/{tot_c})' if (tot_c > 1 and comp_c < tot_c) else ''
+            self.btn_play_pause.setToolTip(f'Pause (Space / Super+P){buf_tip}')
         else:
             self.status_dot.setStyleSheet('color: #38BDF8; font-size: 11px;')
             if hasattr(self, 'status_led'):
@@ -3568,40 +4027,36 @@ class FloatingPlayerWindow(QWidget):
             self.btn_play_pause.setIcon(lucide_icon('play', '#FFFFFF', 16))
             self.btn_play_pause.setToolTip('Resume (Space / Super+P)')
 
-        # Idle Transparency Management (strictly solid while playing/paused; fades only when idle / finished after delay)
+        # Opacity & Non-Intrusive Workflow Management
         self._sync_window_opacity(daemon_state, data)
 
-        # Update Chunked Progress UI section
-        tot_c = data['total_chunks']
-        comp_c = data['completed_chunks']
-        fail_c = data['failed_chunks']
-        pct = data['overall_progress']
-
-        if tot_c > 0 and (comp_c + fail_c < tot_c or data['is_loading']):
+        # Opt-in Legacy Chunked Progress Strip (disabled by default so the floating
+        # popup maintains a 100% constant height; buffer state renders inline in the scrubber!)
+        show_legacy_strip = getattr(self, '_cfg_show_chunks', True) and getattr(self, '_cfg_show_chunk_strip', False)
+        if show_legacy_strip and tot_c > 0 and (comp_c + fail_c < tot_c or data['is_loading']):
             self._chunks_completed_at = 0.0
-            if getattr(self, '_cfg_show_chunks', True) and not self.chunk_box.isVisible():
+            if not self.chunk_box.isVisible():
                 self.chunk_box.setVisible(True)
-                self.adjustSize()
+                self._relayout_window()
             self.lbl_chunk_phase.setText(f'Generating chunks ({comp_c}/{tot_c})…')
             self.lbl_chunk_pct.setText(f'{pct}%')
             bar_w = max(4, int((self.chunk_bar_bg.width() or 290) * (pct / 100.0)))
             self.chunk_bar_fill.setGeometry(0, 0, bar_w, 5)
             self._sync_chunk_pills(data['chunk_statuses'])
         else:
-            if self._chunks_completed_at == 0.0 and tot_c > 1:
+            if show_legacy_strip and self._chunks_completed_at == 0.0 and tot_c > 1 and self.chunk_box.isVisible():
                 self._chunks_completed_at = time.time()
                 self.lbl_chunk_phase.setText(f'All {tot_c} chunks ready')
                 self.lbl_chunk_pct.setText('100%')
                 self.chunk_bar_fill.setGeometry(0, 0, self.chunk_bar_bg.width() or 290, 5)
                 self._sync_chunk_pills(data['chunk_statuses'])
-            if self._chunks_completed_at > 0 and (time.time() - self._chunks_completed_at) > 1.8:
-                if self.chunk_box.isVisible():
-                    self.chunk_box.setVisible(False)
-                    self._shrink_to_fit()
-            elif tot_c <= 1 and not data['is_loading']:
-                if self.chunk_box.isVisible():
-                    self.chunk_box.setVisible(False)
-                    self._shrink_to_fit()
+            if self.chunk_box.isVisible() and (
+                not show_legacy_strip
+                or (self._chunks_completed_at > 0 and (time.time() - self._chunks_completed_at) > 1.8)
+                or (tot_c <= 1 and not data['is_loading'])
+            ):
+                self.chunk_box.setVisible(False)
+                self._shrink_to_fit()
 
         # Sync Interactive Transcript Window if visible
         if hasattr(self, 'transcript_window') and self.transcript_window.isVisible():
@@ -3853,15 +4308,14 @@ class FloatingPlayerWindow(QWidget):
             self._drawer_anim.finished.connect(self._on_drawer_anim_finished)
 
         self._drawer_anim.stop()
-        start_h = self.height()
+        start_h = max(62, self.height())
         if expand:
             self.tools_box.setVisible(True)
-            self.adjustSize()
-            end_h = self.sizeHint().height()
         else:
             self.tools_box.setVisible(False)
-            self.adjustSize()
-            end_h = self.sizeHint().height()
+        if self.layout():
+            self.layout().activate()
+        end_h = max(62, self.layout().sizeHint().height() if self.layout() else self.sizeHint().height())
 
         self._anim_expanding = expand
         self._drawer_anim.setStartValue(start_h)
@@ -3882,7 +4336,7 @@ class FloatingPlayerWindow(QWidget):
                 self.tools_box.setVisible(False)
                 self._shrink_to_fit()
             else:
-                self.adjustSize()
+                self._relayout_window()
         except Exception:
             pass
 
@@ -3951,10 +4405,16 @@ class FloatingPlayerWindow(QWidget):
 
     def _toggle_view_mode(self):
         play_haptic_click()
+        cur = getattr(self, 'hud_view_mode', 'compact').lower()
+        nxt = 'comfortable' if cur == 'compact' else 'compact'
+        self.hud_view_mode = nxt
+        # Auto-open tools drawer when switching to comfortable mode so button names are immediately visible
+        if nxt == 'comfortable' and hasattr(self, 'tools_box') and not self.tools_box.isVisible():
+            self._user_toggled_drawer = True
+            self.tools_box.setVisible(True)
+            if hasattr(self, 'btn_more'):
+                self.btn_more.setChecked(True)
         try:
-            cur = getattr(self, 'hud_view_mode', 'compact').lower()
-            nxt = 'comfortable' if cur == 'compact' else 'compact'
-            self.hud_view_mode = nxt
             store = TTSSettingsStore(getattr(self, 'config_dir', CONFIG_DIR))
             saved = store.save({'hud_view_mode': nxt})
             self.apply_button_settings(saved)
@@ -3988,18 +4448,39 @@ class FloatingPlayerWindow(QWidget):
 
         menu.addSeparator()
 
+        # Non-intrusive HUD workflow submenu
+        wf_menu = menu.addMenu("🎯  HUD Workflow Mode")
+        cur_wf = getattr(self, 'hud_workflow_mode', 'standard')
+        for wf_key, wf_label in (
+            ('standard', 'Standard (Solid While Playing)'),
+            ('unobtrusive', 'Unobtrusive Ghost (Dim While Playing)'),
+            ('edge_peek', 'Auto Edge-Peek (Tuck to Screen Edge)'),
+        ):
+            mark = '✓  ' if cur_wf == wf_key else '    '
+            act_wf = wf_menu.addAction(f"{mark}{wf_label}")
+            act_wf.triggered.connect(lambda _, m=wf_key: self.set_workflow_mode(m))
+
+        peek_lbl = "📌  Expand from Screen Edge (H)" if getattr(self, '_edge_peeked', False) else "📌  Tuck to Screen Edge (H)"
+        act_peek = menu.addAction(peek_lbl)
+        act_peek.triggered.connect(self.toggle_edge_peek)
+
+        act_dodge = menu.addAction("↔  Move to Opposite Corner (Shift+D / Middle-Click)")
+        act_dodge.triggered.connect(self.dodge_to_opposite_corner)
+
+        menu.addSeparator()
+
         act_min = menu.addAction("✕  Minimize to Traybar (Esc)")
         act_min.triggered.connect(self._on_close_clicked)
 
         menu.exec(event.globalPos())
-
-
 
     def _on_slider_hover_preview(self, ratio: float, global_pos: QPoint):
         from PyQt6.QtWidgets import QToolTip
         tot = getattr(self.controller, 'total_duration', 0.0) or 0.0
         target_sec = ratio * tot
         chunks = getattr(self.controller, 'chunks_meta', []) or []
+        durations = getattr(self.controller, 'chunk_durations', []) or []
+        statuses = getattr(self.controller, 'chunk_statuses', []) or []
 
         snippet = ''
         lang = ''
@@ -4008,7 +4489,7 @@ class FloatingPlayerWindow(QWidget):
             if tot > 0:
                 accum = 0.0
                 for idx, c in enumerate(chunks):
-                    dur = float(c.get('est_duration', 2.0))
+                    dur = durations[idx] if idx < len(durations) else float(c.get('est_duration', 2.0))
                     if accum + dur >= target_sec or idx == len(chunks) - 1:
                         snippet = str(c.get('text', '')).strip()
                         lang = str(c.get('lang', 'en')).upper()
@@ -4021,17 +4502,29 @@ class FloatingPlayerWindow(QWidget):
                 lang = str(chunks[idx].get('lang', 'en')).upper()
                 target_idx = idx
 
+        st_label = ''
+        if 0 <= target_idx < len(statuses):
+            st_val = statuses[target_idx]
+            st_map = {
+                'completed': '✓ Ready',
+                'processing': '⟳ Downloading…',
+                'pending': '○ Queued (click to prioritize)',
+                'failed': '✕ Failed',
+            }
+            st_label = f" · {st_map.get(st_val, st_val)}"
+
+        comp_cnt = sum(1 for s in statuses if s == 'completed')
+        buf_summary = f"  [Buffered {comp_cnt}/{len(statuses)}]" if statuses and comp_cnt < len(statuses) else ''
+
         if snippet:
             if len(snippet) > 85:
                 snippet = snippet[:82].rstrip() + '…'
             time_str = f"{format_time(target_sec)} / {format_time(tot)}"
-            tip = f"⏱ {time_str} (#{target_idx + 1})\n[{lang}] {snippet}"
+            tip = f"⏱ {time_str} (#{target_idx + 1}{st_label}){buf_summary}\n[{lang}] {snippet}"
         else:
-            tip = f"⏱ {format_time(target_sec)} / {format_time(tot)}"
+            tip = f"⏱ {format_time(target_sec)} / {format_time(tot)}{buf_summary}"
 
         QToolTip.showText(global_pos, tip, self.slider)
-
-
 
     def _on_ocr_clicked(self):
         subprocess.Popen(
@@ -4045,10 +4538,15 @@ class FloatingPlayerWindow(QWidget):
     def _on_open_settings(self):
         if subprocess.run(['pgrep', '-f', 'tts-settings'], capture_output=True).returncode == 0:
             return
+        log_path = os.path.join(RUNTIME_DIR, 'settings.log')
+        try:
+            log_f = open(log_path, 'a', encoding='utf-8')
+        except OSError:
+            log_f = subprocess.DEVNULL
         subprocess.Popen(
             ['bash', os.path.join(SCRIPT_DIR, 'tts-settings.sh')],
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=log_f,
             env=get_sanitized_env(),
         )
 
@@ -4120,6 +4618,14 @@ class FloatingPlayerWindow(QWidget):
             self._toggle_view_mode()
             event.accept()
             return
+        if key == Qt.Key.Key_H:
+            self.toggle_edge_peek()
+            event.accept()
+            return
+        if key == Qt.Key.Key_D and shift:
+            self.dodge_to_opposite_corner()
+            event.accept()
+            return
         if key == Qt.Key.Key_M or (key_txt and key_txt == hk_m):
             if hasattr(self, 'btn_more') and not self.btn_more.isHidden():
                 self._toggle_tools_drawer()
@@ -4156,7 +4662,15 @@ class FloatingPlayerWindow(QWidget):
 
     def mousePressEvent(self, event):
         self._last_active_time = time.time()
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self.dodge_to_opposite_corner()
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton:
+            if getattr(self, '_edge_peeked', False):
+                self._set_edge_peeked(False, manual=True)
+                event.accept()
+                return
             self.setFocus(Qt.FocusReason.MouseFocusReason)
             child = self.childAt(event.pos())
             if isinstance(child, (QPushButton, QSlider)):
@@ -4176,6 +4690,22 @@ class FloatingPlayerWindow(QWidget):
         if self._dragging:
             self._dragging = False
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+            # Magnetic screen-edge snapping (16px threshold) for crisp border docking
+            screen = QApplication.screenAt(self.pos()) or QApplication.primaryScreen()
+            if screen is not None:
+                s_avail = screen.availableGeometry()
+                nx, ny = self.x(), self.y()
+                snap = 16
+                if abs(nx - s_avail.left()) <= snap:
+                    nx = int(s_avail.left()) + 4
+                elif abs((nx + self.width()) - s_avail.right()) <= snap:
+                    nx = int(s_avail.right()) - self.width() - 4
+                if abs(ny - s_avail.top()) <= snap:
+                    ny = int(s_avail.top()) + 4
+                elif abs((ny + self.height()) - s_avail.bottom()) <= snap:
+                    ny = int(s_avail.bottom()) - self.height() - 4
+                if nx != self.x() or ny != self.y():
+                    self.move(nx, ny)
             is_expanded = (
                 (hasattr(self, 'tools_box') and self.tools_box.isVisible())
                 or (hasattr(self, 'chunk_box') and self.chunk_box.isVisible())

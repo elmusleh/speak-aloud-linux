@@ -7,7 +7,9 @@ This document establishes the technical guidelines and audio architecture for th
 ## 1. Audio Architecture
 - **Audio Output**: Interface cleanly with Linux audio servers (PipeWire / PulseAudio).
 - **TTS Engine Abstraction**: Provide modular driver interfaces for local TTS engines (Piper, Speech Dispatcher, Coqui).
-- **Latency & Streaming**: Stream synthesized audio buffers in real-time to avoid high startup latency on long text passages.
+- **Latency & Streaming**: Stream synthesized audio buffers in real-time using the single-process bounded `asyncio` streaming coordinator (`tts_synth_worker.py --stream-workdir`) with exclusive `seg_000`-first priority, strict ascending prefetch, dynamic `priority_idx` seek re-prioritization, and atomic MP3/status writes.
+- **Language Detection**: Use balanced multi-signal scoring (disjoint English/German function-word sets, umlaut density, `langdetect`, and block-level smoothing) — never short-circuit an entire sentence on a single umlaut or homograph.
+- **UI Event-Loop Hygiene**: Never spawn unthrottled synchronous subprocesses (`secret-tool`, `wmctrl`, etc.) inside the 150ms PyQt6 daemon tick loop.
 
 ---
 

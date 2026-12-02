@@ -49,6 +49,10 @@ This document records user preferences for `speak-aloud-linux`.
   - Word-level karaoke must be smooth and flicker-free during inter-word pauses (no white flash).
   - Width is adjustable as a percentage of screen width (40%–95%, default 80%), always horizontally centered.
   - Background color tightly wraps the text only (no giant empty bounding box).
+- **Stable Non-Intrusive HUD & YouTube-Style Buffered Timeline**:
+  - Floating HUD keeps a rock-solid constant height during extraction, downloading, and playback (no auto-expanding chunk pills strip; buffered/downloaded chunks render inline inside the timeline scrubber).
+  - Supports three predictable workflow modes (`standard`, `unobtrusive` ghost dimming while playing, `edge_peek` 14px screen-edge tab), plus instant Quick Dodge (`Shift+D` / middle-click), manual Edge-Peek (`H`), 16px magnetic edge snapping, and `Ctrl+Scroll` live opacity.
+  - Single German words, names, or umlauts embedded inside an English sentence must never switch the entire sentence to German audio.
 
 ---
 

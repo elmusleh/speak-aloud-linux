@@ -325,19 +325,32 @@ echo "$$" > "$RUNTIME_DIR/pid"
 
 # Temporary file management
 declare -a TEMP_FILES=()
+SYNTH_PID=""
+APPEND_PID=""
 cleanup_temp_files() {
     for temp_file in "${TEMP_FILES[@]}"; do
         rm -f "$temp_file" 2>/dev/null
     done
-    rm -f "$MPV_SOCKET" 2>/dev/null
+    if [ -n "$SYNTH_PID" ] && kill -0 "$SYNTH_PID" 2>/dev/null; then
+        kill -TERM "$SYNTH_PID" 2>/dev/null || true
+    fi
+    if [ -n "$APPEND_PID" ] && kill -0 "$APPEND_PID" 2>/dev/null; then
+        kill -TERM "$APPEND_PID" 2>/dev/null || true
+    fi
+    # Only touch shared runtime files if WE are still the active speak.sh owner
     if [ -f "$RUNTIME_DIR/pid" ]; then
         CUR_PID=$(cat "$RUNTIME_DIR/pid" 2>/dev/null)
         if [ "$CUR_PID" = "$$" ]; then
+            rm -f "$MPV_SOCKET" 2>/dev/null || true
             rm -f "$RUNTIME_DIR/pid" 2>/dev/null || true
+            echo "IDLE" > "$TTS_STATUS_FILE"
         fi
+    else
+        rm -f "$MPV_SOCKET" 2>/dev/null || true
+        echo "IDLE" > "$TTS_STATUS_FILE"
     fi
 }
-trap 'cleanup_temp_files; echo "IDLE" > "$TTS_STATUS_FILE"' EXIT
+trap 'cleanup_temp_files' EXIT
 
 create_temp_file() {
     local suffix="${1:-}"
@@ -461,15 +474,16 @@ SUMMARIZE_ARG="no"
 [ "${SUMMARIZE_MODE:-no}" = "yes" ] && SUMMARIZE_ARG="yes"
 
 # ── Optional: Per-App Speech Profile Rules ────────────────────────────────────
+APP_RULE_SPEED=""
 APP_RULES_FILE="$CONFIG_DIR/app_rules.json"
 if [ -f "$APP_RULES_FILE" ] && command -v xprop &>/dev/null && command -v xdotool &>/dev/null; then
     ACTIVE_WID=$(xdotool getactivewindow 2>/dev/null || true)
     if [ -n "$ACTIVE_WID" ]; then
         ACTIVE_CLASS=$(xprop -id "$ACTIVE_WID" WM_CLASS 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -d '"' | tr ',' ' ')
         for c in $ACTIVE_CLASS; do
-            RULE_SPD=$(python3 -c "import json; r = json.load(open('$APP_RULES_FILE')).get('$c', {}); print(r.get('speed', ''))" 2>/dev/null || true)
+            RULE_SPD=$(python3 -c "import json, sys; r = json.load(open(sys.argv[1])).get(sys.argv[2], {}); print(r.get('speed', ''))" "$APP_RULES_FILE" "$c" 2>/dev/null || true)
             if [ -n "$RULE_SPD" ] && [ -z "$OVERRIDE_SPEED" ]; then
-                INITIAL_SPEED="$RULE_SPD"
+                APP_RULE_SPEED="$RULE_SPD"
                 debug "Applied per-app rule for class '$c': speed $RULE_SPD"
                 break
             fi
@@ -696,62 +710,59 @@ PIDS=""
 for i in $(seq 0 $((SEG_COUNT - 1))); do
     PAD=$(printf "%03d" "$i")
     LANG=$(cat "$WORK_DIR/seg_${PAD}.lang")
-    SEG_TEXT=$(cat "$WORK_DIR/seg_${PAD}.txt")
-    AUDIO="$WORK_DIR/seg_${PAD}.mp3"
-    STATUS_PATH="$WORK_DIR/seg_${PAD}.status"
 
     if [ "$LANG" = "ar" ]; then VOICE="$AR_VOICE"; RATE="$AR_RATE"
     elif [ "$LANG" = "de" ]; then VOICE="$DE_VOICE"; RATE="$DE_RATE"
     else VOICE="$EN_VOICE"; RATE="$EN_RATE"; fi
 
-    printf '%s\n' "$RATE" > "$WORK_DIR/seg_${PAD}.rate"
-    printf '%s\n' "$VOICE" > "$WORK_DIR/seg_${PAD}.voice"
-
-    # If --speed was explicitly passed in GUI mode without per-language rate override, use _GUI_ cache key
-    CACHE_RATE_TAG="$RATE"
     if [ -n "$OVERRIDE_SPEED" ] && [ -z "$OVERRIDE_EN_RATE" ] && [ -z "$OVERRIDE_AR_RATE" ] && [ -z "$OVERRIDE_DE_RATE" ]; then
-        RATE=""
-        CACHE_RATE_TAG="_GUI_"
+        RATE="+0%"
     fi
 
+    printf '%s\n' "$RATE" > "$WORK_DIR/seg_${PAD}.rate"
+    printf '%s\n' "$VOICE" > "$WORK_DIR/seg_${PAD}.voice"
+done
+
+# Launch single YouTube-style bounded async streaming coordinator:
+# - Synthesizes seg_000 FIRST with exclusive network priority (<0.4s first sound)
+# - Prefetches seg_001, seg_002, ... strictly in ascending order with bounded concurrency
+# - Supports dynamic seek prioritization via $WORK_DIR/priority_idx
+STREAM_CONCURRENCY=3
+[ "$IS_ON_BATTERY" -eq 1 ] && STREAM_CONCURRENCY=2
+
+if [ -f "$SCRIPT_DIR/tts_synth_worker.py" ]; then
+    python3 "$SCRIPT_DIR/tts_synth_worker.py" \
+        --stream-workdir "$WORK_DIR" \
+        --seg-count "$SEG_COUNT" \
+        --pitch "${TTS_PITCH:-+0Hz}" \
+        --concurrency "$STREAM_CONCURRENCY" \
+        --socket "$SYNTH_SOCKET" \
+        --interrupt-flag "$INTERRUPT_FLAG" 200>&- &
+    SYNTH_PID=$!
+    PIDS="$SYNTH_PID"
+else
+    # Fallback sequential synthesis if worker module is missing
     (
-        # Chunk 0 has absolute priority: 0s delay to start playback immediately.
-        # Subsequent chunks stagger slightly (0.08s) so Chunk 0 claims socket & network first
-        if [ "$i" -gt 0 ]; then
-            if [ "$IS_ON_BATTERY" -eq 1 ]; then
-                sleep "$(awk -v n="$i" 'BEGIN{printf "%.2f", (n <= 4 ? n : 4) * 0.25}')"
-            else
-                sleep "$(awk -v n="$i" 'BEGIN{printf "%.2f", (n <= 6 ? n : 6) * 0.08}')"
-            fi
-        fi
-        echo "processing" > "$STATUS_PATH"
-        CACHED=$(cache_path "$VOICE" "$CACHE_RATE_TAG" "$SEG_TEXT")
-        if [ -f "$CACHED" ] && [ -s "$CACHED" ]; then
-            cp "$CACHED" "$AUDIO"
-            echo "completed" > "$STATUS_PATH"
-            debug "Segment $PAD: cache hit"
-        else
-            gen_ok=0
-            for _ in 1 2; do
-                if generate_audio "$VOICE" "$RATE" "$SEG_TEXT" "$AUDIO" "$LANG" 2>"$WORK_DIR/err_${PAD}.txt"; then
-                    gen_ok=1
-                    break
-                fi
-                sleep 0.15
-            done
-            if [ "$gen_ok" -eq 1 ] && [ -s "$AUDIO" ]; then
-                cache_store "$AUDIO" "$CACHED"
+        for i in $(seq 0 $((SEG_COUNT - 1))); do
+            [ -f "$INTERRUPT_FLAG" ] && exit 0
+            PAD=$(printf "%03d" "$i")
+            LANG=$(cat "$WORK_DIR/seg_${PAD}.lang")
+            SEG_TEXT=$(cat "$WORK_DIR/seg_${PAD}.txt")
+            VOICE=$(cat "$WORK_DIR/seg_${PAD}.voice")
+            RATE=$(cat "$WORK_DIR/seg_${PAD}.rate")
+            AUDIO="$WORK_DIR/seg_${PAD}.mp3"
+            STATUS_PATH="$WORK_DIR/seg_${PAD}.status"
+            echo "processing" > "$STATUS_PATH"
+            if generate_audio "$VOICE" "$RATE" "$SEG_TEXT" "$AUDIO" "$LANG" 2>"$WORK_DIR/err_${PAD}.txt" && [ -s "$AUDIO" ]; then
                 echo "completed" > "$STATUS_PATH"
-                debug "Segment $PAD: generation OK"
             else
                 echo "failed" > "$STATUS_PATH"
-                debug "Segment $PAD: generation FAILED"
-                exit 1
             fi
-        fi
+        done
     ) 200>&- &
-    PIDS="$PIDS $!"
-done
+    SYNTH_PID=$!
+    PIDS="$SYNTH_PID"
+fi
 
 # ── Wait for first MP3: strictly starting on seg_000 (early text) ────────────
 FIRST_FILE=""
@@ -846,7 +857,7 @@ if [ "$TTS_MODE" = "play" ]; then
     esac
     LANG_SPEED=$(read_cfg_first "" "$CONFIG_DIR/speed_${LANG_KEY}")
     GLOBAL_SPEED=$(read_cfg_first "1.0" "$CONFIG_DIR/global_speed")
-    INITIAL_SPEED="${OVERRIDE_SPEED:-${LANG_SPEED:-${GLOBAL_SPEED:-1.0}}}"
+    INITIAL_SPEED="${OVERRIDE_SPEED:-${APP_RULE_SPEED:-${LANG_SPEED:-${GLOBAL_SPEED:-1.0}}}}"
     # Validate speed float (0.25 to 3.0)
     if ! awk -v s="$INITIAL_SPEED" 'BEGIN{exit !(s+0 >= 0.25 && s+0 <= 3.0)}' 2>/dev/null; then
         INITIAL_SPEED="1.0"
@@ -860,15 +871,19 @@ if [ "$TTS_MODE" = "play" ]; then
     mpv "$FIRST_FILE" --no-terminal --idle --gapless-audio=yes --audio-stream-silence=yes --audio-buffer=0.25 --speed="$INITIAL_SPEED" "${MPV_AUDIO_FILTERS[@]}" --input-ipc-server="$MPV_SOCKET" 200>&- &
     MPV_PID=$!
 
-    # Record history entry in background
+    # Record history entry in background (safe env-var passing, no shell injection)
     (
+        TTS_HIST_SCRIPT_DIR="$SCRIPT_DIR" \
+        TTS_HIST_WORK_DIR="$WORK_DIR" \
+        TTS_HIST_TITLE="${WINDOW_TITLE:-}" \
+        TTS_HIST_LANG="${DETECTED_LANG:-en}" \
         python3 -c "
 import sys, os
-sys.path.insert(0, '$SCRIPT_DIR')
+sys.path.insert(0, os.environ['TTS_HIST_SCRIPT_DIR'])
 from tts_text_processor import record_spoken_history
-txt_path = '$WORK_DIR/seg_000.txt'
+txt_path = os.path.join(os.environ['TTS_HIST_WORK_DIR'], 'seg_000.txt')
 txt = open(txt_path, 'r', encoding='utf-8').read() if os.path.exists(txt_path) else ''
-record_spoken_history('$WINDOW_TITLE', txt, '$CURRENT_LANG', 0.0)
+record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get('TTS_HIST_LANG', 'en'), 0.0)
 " 2>/dev/null || true
     ) 200>&- &
 
@@ -910,10 +925,17 @@ record_spoken_history('$WINDOW_TITLE', txt, '$CURRENT_LANG', 0.0)
                         printf '{"command":["loadfile","%s","append"]}\n' "$SILENCE_FILE" \
                             | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null
                     fi
-                    if printf '{"command":["loadfile","%s","append-play"]}\n' "$NEXT_FILE" \
+                    # Respect paused state: use "append" if paused so background downloads
+                    # never unexpectedly unpause playback; use "append-play" otherwise so
+                    # mpv seamlessly resumes if it finished the previous chunk while buffering.
+                    APPEND_MODE="append-play"
+                    if echo '{"command":["get_property","pause"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
+                        APPEND_MODE="append"
+                    fi
+                    if printf '{"command":["loadfile","%s","%s"]}\n' "$NEXT_FILE" "$APPEND_MODE" \
                             | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null; then
                         CURRENT_IDX=$NEXT_IDX
-                        debug "Appended seg_${NEXT_PAD}.mp3 (in-order)"
+                        debug "Appended seg_${NEXT_PAD}.mp3 (in-order, mode=$APPEND_MODE)"
                     fi
                 fi
             elif [ "$NEXT_STATUS" = "failed" ]; then

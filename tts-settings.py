@@ -595,7 +595,7 @@ class TTSSettingsWindow(QDialog):
         self.chk_btn_mode_tag = QCheckBox("Speech Mode Badge (shows 'Speech' or 'Queued')")
         grid1.addWidget(self.chk_btn_mode_tag, 3, 0)
 
-        self.chk_show_chunks = QCheckBox("Chunk Synthesis Progress Strip (pills & % indicator)")
+        self.chk_show_chunks = QCheckBox("Inline Buffered Progress on Timeline Bar (YouTube-style)")
         grid1.addWidget(self.chk_show_chunks, 3, 1)
 
         self.chk_btn_close = QCheckBox("Close / Hide Button (✕ dismiss popup)")
@@ -603,6 +603,10 @@ class TTSSettingsWindow(QDialog):
 
         self.chk_btn_more = QCheckBox("More Tools Drawer Toggle Button (••• / Hotkey: M)")
         grid1.addWidget(self.chk_btn_more, 4, 1)
+
+        self.chk_show_chunk_strip = QCheckBox("Show Legacy Chunk Pills Strip below Player (expands popup height)")
+        self.chk_show_chunk_strip.setToolTip("Off by default to prevent popup height jumps; buffer status is shown directly inside the timeline progress bar.")
+        grid1.addWidget(self.chk_show_chunk_strip, 5, 0, 1, 2)
 
         layout.addLayout(grid1)
 
@@ -775,10 +779,36 @@ class TTSSettingsWindow(QDialog):
         jump_row.addStretch(1)
         layout.addLayout(jump_row)
 
-        # Section 3: Popup Opacity & Transparency
-        sec_op = QLabel("Popup Opacity & Transparency")
+        # Section 3: Popup Opacity, Transparency & Non-Intrusive Workflow
+        sec_op = QLabel("Popup Opacity, Transparency & Non-Intrusive Workflow")
         sec_op.setProperty("class", "sectionHeader")
         layout.addWidget(sec_op)
+
+        wf_row = QHBoxLayout()
+        lbl_wf = QLabel("Popup Behavior Mode:")
+        lbl_wf.setToolTip("Choose how the floating player stays out of your way while you read or work")
+        wf_row.addWidget(lbl_wf)
+        self.cb_workflow_mode = QComboBox()
+        self.cb_workflow_mode.addItem("Standard — Solid while playing, fade when finished", "standard")
+        self.cb_workflow_mode.addItem("Unobtrusive Ghost — Dim while playing so you can read through it", "unobtrusive")
+        self.cb_workflow_mode.addItem("Auto Edge-Peek — Tuck into a 14px screen-edge tab until hovered", "edge_peek")
+        wf_row.addWidget(self.cb_workflow_mode, 1)
+        layout.addLayout(wf_row)
+
+        unob_row = QHBoxLayout()
+        lbl_unob = QLabel("Unobtrusive Ghost Opacity:")
+        lbl_unob.setToolTip("Transparency while playing in Unobtrusive Ghost mode when mouse is away (10% - 85%)")
+        unob_row.addWidget(lbl_unob)
+        self.sl_unobtrusive_opacity = QSlider(Qt.Orientation.Horizontal)
+        self.sl_unobtrusive_opacity.setRange(10, 85)
+        self.sl_unobtrusive_opacity.setValue(30)
+        self.sl_unobtrusive_opacity.setSingleStep(5)
+        self.lbl_unobtrusive_opacity = QLabel("30%")
+        self.lbl_unobtrusive_opacity.setMinimumWidth(40)
+        self.sl_unobtrusive_opacity.valueChanged.connect(lambda v: self.lbl_unobtrusive_opacity.setText(f"{v}%"))
+        unob_row.addWidget(self.sl_unobtrusive_opacity, 1)
+        unob_row.addWidget(self.lbl_unobtrusive_opacity)
+        layout.addLayout(unob_row)
 
         op_row = QHBoxLayout()
         lbl_active_op = QLabel("Active Opacity (Playing/Paused):")
@@ -830,8 +860,9 @@ class TTSSettingsWindow(QDialog):
         idle_delay_row.addStretch(1)
         layout.addLayout(idle_delay_row)
 
-        op_hint = QLabel("When mouse hovers over the player, opacity automatically restores to 100%.")
+        op_hint = QLabel("Tip: Hover restores 100% opacity • Ctrl+Scroll tunes opacity live • Middle-Click / Shift+D flips corner • H tucks to screen edge.")
         op_hint.setStyleSheet("color: #94A3B8; font-size: 10px; font-style: italic;")
+        op_hint.setWordWrap(True)
         layout.addWidget(op_hint)
 
         # Section 4: Drawer Tools Display Order
@@ -1249,6 +1280,7 @@ class TTSSettingsWindow(QDialog):
         self.chk_btn_stop.setChecked(read_bool_cfg('hud_btn_stop', True))
         self.chk_show_progress.setChecked(read_bool_cfg('hud_show_progress', True))
         self.chk_show_chunks.setChecked(read_bool_cfg('hud_show_chunks', True))
+        self.chk_show_chunk_strip.setChecked(read_bool_cfg('hud_show_chunk_strip', False))
         self.chk_btn_close.setChecked(read_bool_cfg('hud_btn_close', True))
         self.chk_btn_more.setChecked(read_bool_cfg('hud_btn_more', True))
         self.chk_btn_transcript.setChecked(read_bool_cfg('hud_btn_transcript', True))
@@ -1294,7 +1326,17 @@ class TTSSettingsWindow(QDialog):
         # Refresh Audio Output Devices list
         self._refresh_audio_devices()
 
-        # Popup Opacity & Transparency
+        # Popup Opacity, Transparency & Workflow Mode
+        wf_mode = read_cfg('hud_workflow_mode', 'standard').lower()
+        idx_wf = self.cb_workflow_mode.findData(wf_mode)
+        self.cb_workflow_mode.setCurrentIndex(idx_wf if idx_wf >= 0 else 0)
+        try:
+            unob_val = float(read_cfg('hud_unobtrusive_opacity', '0.30'))
+            self.sl_unobtrusive_opacity.setValue(max(10, min(85, int(round(unob_val * 100)))))
+        except Exception:
+            self.sl_unobtrusive_opacity.setValue(30)
+        self.lbl_unobtrusive_opacity.setText(f"{self.sl_unobtrusive_opacity.value()}%")
+
         try:
             op_val = float(read_cfg('hud_opacity', '1.00'))
             self.sl_opacity.setValue(max(20, min(100, int(round(op_val * 100)))))
@@ -1401,6 +1443,9 @@ class TTSSettingsWindow(QDialog):
         btn_stop = 'yes' if self.chk_btn_stop.isChecked() else 'no'
         show_prog = 'yes' if self.chk_show_progress.isChecked() else 'no'
         show_chunks = 'yes' if self.chk_show_chunks.isChecked() else 'no'
+        show_chunk_strip = 'yes' if self.chk_show_chunk_strip.isChecked() else 'no'
+        hud_workflow_mode = self.cb_workflow_mode.currentData() or 'standard'
+        hud_unobtrusive_opacity = f"{self.sl_unobtrusive_opacity.value() / 100.0:.2f}"
         btn_close = 'yes' if self.chk_btn_close.isChecked() else 'no'
         btn_more = 'yes' if self.chk_btn_more.isChecked() else 'no'
         btn_transcript = 'yes' if self.chk_btn_transcript.isChecked() else 'no'
@@ -1505,6 +1550,9 @@ class TTSSettingsWindow(QDialog):
             'hud_btn_stop': btn_stop,
             'hud_show_progress': show_prog,
             'hud_show_chunks': show_chunks,
+            'hud_show_chunk_strip': show_chunk_strip,
+            'hud_workflow_mode': hud_workflow_mode,
+            'hud_unobtrusive_opacity': hud_unobtrusive_opacity,
             'hud_btn_close': btn_close,
             'hud_btn_more': btn_more,
             'hud_btn_transcript': btn_transcript,
@@ -1568,6 +1616,9 @@ class TTSSettingsWindow(QDialog):
         write_cfg('hud_btn_ocr', btn_ocr)
         write_cfg('hud_btn_audio_device', btn_audio_device)
         write_cfg('hud_opacity', hud_opacity)
+        write_cfg('hud_workflow_mode', hud_workflow_mode)
+        write_cfg('hud_unobtrusive_opacity', hud_unobtrusive_opacity)
+        write_cfg('hud_show_chunk_strip', show_chunk_strip)
         write_cfg('hud_idle_fading_enabled', hud_idle_fading)
         write_cfg('hud_idle_opacity', hud_idle_opacity)
         write_cfg('hud_idle_timeout_sec', hud_idle_timeout)

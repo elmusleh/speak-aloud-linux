@@ -152,6 +152,15 @@
 
 - [x] Settings window opens again (crash fixes)
 - [x] Button text mode radio options (comfortable/compact)
-- [ ] V/right-click auto-open drawer
-- [ ] Log settings launch stderr
-- [ ] Verify comfortable label widths
+- [x] V/right-click auto-open drawer
+- [x] Log settings launch stderr
+- [x] Verify comfortable label widths
+
+## Phase 19: Language Accuracy, YouTube-Style Progressive Streaming, Buffered Scrubber & Non-Intrusive HUD Workflow
+- [x] 1. Fixed false-positive German language detection (`tts_text_processor.py`): removed single-umlaut short-circuit and English homographs, added multi-signal scoring + block-level context smoothing
+- [x] 2. Built single-process bounded `asyncio` streaming coordinator (`tts_synth_worker.py --stream-workdir` + `speak.sh`): exclusive `seg_000`-first start, ascending bounded prefetch, dynamic seek `priority_idx`, atomic writes, instant interrupt cancellation
+- [x] 3. Added custom-painted 4-layer YouTube-style buffered progress bar (`ClickJumpSlider`), buffering playhead hold (no snap-back to 0:00), unbuffered seek prioritization, and `seek_relative()` (`tts_hud.py`)
+- [x] 4. Stabilized floating HUD layout (`_relayout_window()`), removed auto-expanding `chunk_box` height jumps, throttled `wmctrl`, and eliminated 150ms `secret-tool` keyring subprocess spam (`tts_hud.py`, `tts_text_processor.py`)
+- [x] 5. Added non-intrusive HUD workflow modes (`standard`, `unobtrusive`, `edge_peek`), Quick Dodge (`Shift+D` / middle-click), Edge-Peek (`H`), 16px magnetic edge snapping, and `Ctrl+Scroll` live opacity (`tts_hud.py`, `tts-daemon.py`, `tts-settings.py`)
+- [x] 6. Fixed `speak.sh` EXIT trap race condition, undefined `$CURRENT_LANG` / shell interpolation bugs, per-app speed precedence, and paused-state `append` vs `append-play`
+- [x] 7. Added 5 comprehensive automated tests in `tests/test_tts_suite.py` (79 total; 75/75 sandbox-runnable passing, `py_compile` & `shellcheck` clean)

@@ -134,13 +134,6 @@ This document tracks all **Post-Implementation Suggestions** generated across de
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: mpv `--audio-stream-silence=yes` and `--audio-buffer=0.25` already keep audio pipelines active and eliminate popping on 99% of modern hardware.
 
-19. **Hot-Corner Snap & Docking Edge Attachment for Floating Player** — Priority 62% (Nice to have) [Professionalism]
-    - **What**: Add magnetic edge snapping (within 15px) to screen edges and the top panel when dragging the player.
-    - **Why**: Makes positioning the HUD flush against window borders or display corners quick and precise without pixel-hunting.
-    - **How**: In `FloatingPlayerWindow.mouseMoveEvent`, calculate distance to `screen.availableGeometry()` borders and snap coordinates if `abs(pos - edge) < 15`.
-    - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: Arbitrary free-floating positioning works smoothly across multi-monitor setups; edge magnetic snapping is pure positioning polish.
-
 20. **Zero-SSML Strict Grammar Validator in Worker Pipeline** — Priority 85% (High value) [Best practices]
     - **What**: Add an assertive pre-synthesis assertion in `synthesize_segment_async` that validates zero unescaped `<` or `>` characters remain in the payload before calling `edge_tts`.
     - **Why**: Guarantees that future feature additions or third-party web scrapers can never accidentally inject markup that could be read aloud by neural voices.
@@ -175,13 +168,6 @@ This document tracks all **Post-Implementation Suggestions** generated across de
     - **How**: Add `skip_bracketed_citations` in `clean_and_filter_text()` using regex `\[\d+(?:[–,-]\d+)*\]` and `\[[A-Z][a-z]+(?:\s+et\s+al\.)?,\s*\d{4}\]`.
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: Some users studying academic papers prefer hearing citations; making this a configurable toggle is ideal when requested.
-
-25. **Dynamic Compact HUD Dock Snap & Screen Edge Peeking** — Priority 85% (High value) [Professionalism]
-    - **What**: When dragging the compact 315px player near any screen boundary (within 15px of top/bottom/left/right), magnetically snap it and optionally collapse it into an ultra-thin 6px peeking tab until mouse hover.
-    - **Why**: Even at 72px height, power users reading documents or working in dual-pane editors prefer zero occlusion of their text margins.
-    - **How**: In `mouseReleaseEvent`, compute distance to `screen.availableGeometry()` borders, snap coordinate to border edge if `< 15px`, and animate geometry.
-    - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: Awaiting user prioritization; the new 315×72px footprint is already compact enough for everyday reading.
 
 26. **Miniature In-Player Waveform Visualizer on Scrubber** — Priority 79% (High value) [Professionalism]
     - **What**: Render a lightweight amplitude micro-waveform directly inside the horizontal seek slider groove using ffmpeg peak levels computed during synthesis.
@@ -224,13 +210,6 @@ This document tracks all **Post-Implementation Suggestions** generated across de
     - **How**: Embed a mock `FloatingPlayerWindow` or rendered SVG canvas in `_build_buttons_tab()` in `tts-settings.py`.
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: Settings Studio already applies changes immediately to the live floating window via atomic JSON file watching.
-
-32. **HUD Scroll-Wheel Direct Opacity Adjustment with Modifier Key (<kbd>Ctrl+Wheel</kbd>)** — Priority 86% (High value) [Professionalism]
-    - **What**: Adjust the floating popup's opacity on the fly by holding <kbd>Ctrl</kbd> while scrolling the mouse wheel anywhere over the player background.
-    - **Why**: Lets users instantly tune transparency to match the exact darkness or brightness of the window or document underneath without opening Settings Studio.
-    - **How**: In `FloatingPlayerWindow.wheelEvent()`, check if `QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier`; adjust `self.hud_opacity` in ±5% steps, apply immediately, and persist to `TTSSettingsStore`.
-    - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: Awaiting user prioritization; Settings Studio active opacity slider already configures the baseline level smoothly.
 
 33. **Window Backdrop Blur Effect on Wayland / KDE / Hyprland (`kwin-blur` / `hyprland:blur`)** — Priority 82% (High value) [Professionalism]
     - **What**: Add optional native Gaussian frosted-glass backdrop blur behind the HUD window when opacity is set between 20% and 90%.
@@ -287,13 +266,6 @@ This document tracks all **Post-Implementation Suggestions** generated across de
     - **How**: Use `QTimeLine` or `QVariantAnimation` to animate `self.setFixedHeight` between collapsed height (72px) and expanded drawer height (118px).
     - **Status**: ✅ Implemented (Phase 17)
     - **Reason Deferred**: None; implemented in Phase 17 via `_animate_drawer()` with `QVariantAnimation` (180ms `OutCubic`).
-
-41. **Automatic Sticky Screen-Edge Docking on Minimization** — Priority 74% (High value) [Best practices]
-    - **What**: Add an option where minimizing the player slides it into a 4px peeking dock handle on the screen edge rather than hiding to the traybar.
-    - **Why**: Makes unhiding the player instantaneous with a simple mouse-over edge gesture without hunting for the traybar icon.
-    - **How**: Position the window at `avail.right() - 4` with `WA_AlwaysShowToolWindow` and expand on `enterEvent`.
-    - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: System tray minimization (`btn_close`) is standard on Linux desktops and frees the entire desktop surface.
 
 42. **Multi-Track Queue Drag-and-Drop Reordering in HUD Drawer** — Priority 71% (Nice to have) [Professionalism]
     - **What**: Allow reordering upcoming queue items by dragging and dropping them directly inside the compact HUD queue drawer.
@@ -589,6 +561,45 @@ This document tracks all **Post-Implementation Suggestions** generated across de
   - *Details*: Stripped all audio click/tick playback, removed `tts_anki.py` and all related action buttons/hotkeys.
 
 ### Post-Implementation Suggestions
-1. Log tts-settings.sh stderr to a file — Priority 75% (High value) [Professionalism]. Status: ⏳ Unimplemented. Reason Deferred: awaiting user prioritization.
-2. Auto-open drawer when toggling view mode (V) — Priority 60% (Nice to have) [Professionalism]. Status: ⏳ Unimplemented. Reason Deferred: awaiting user prioritization.
-3. Test comfortable-mode label truncation — Priority 55% (Nice to have) [Best practices]. Status: ⏳ Unimplemented. Reason Deferred: awaiting user prioritization.
+
+1. **Inline Bilingual Phrase Switching (Mid-Sentence Quote Mode)** — Priority 86% (High value) [Professionalism]
+   - **What**: Optionally pronounce an explicit multi-word foreign quote inside an English sentence (for example, `The law says "Die Würde des Menschen ist unantastbar."`) in the quoted language while keeping single foreign words in the main voice.
+   - **Why**: Today we rightly keep single German words inside English sentences in the English voice, but when a user reads a full quoted German clause inside an English paragraph, pronouncing the multi-word quote natively sounds much more natural.
+   - **How**: In `classify_non_arabic_block()` (`tts_text_processor.py`), detect quoted spans (`"..."` / `„..."`) with ≥3 words and strong German lexical dominance (`de_hits >= 2, en_hits == 0`) and emit them as separate segments only when the quote exceeds that threshold.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Awaiting user prioritization; sentence-level detection with single-word protection solves the primary false-positive issue without risking mid-sentence voice jitter on short quotes.
+
+2. **True Chunked Audio Streaming via Local HTTP / Named Pipe into `mpv`** — Priority 84% (High value) [Best practices]
+   - **What**: Stream MP3 audio bytes directly from `edge_tts.Communicate.stream()` into a localhost HTTP/FIFO stream as they arrive instead of waiting for the entire `seg_000.mp3` file to finish downloading.
+   - **Why**: Cuts time-to-first-sound on `seg_000` from ~350ms down to ~120ms and makes the player feel genuinely instantaneous even on slower Wi-Fi or mobile tethering.
+   - **How**: Add a lightweight `asyncio` local HTTP chunked endpoint inside `AsyncSynthServer` (`tts_synth_worker.py`) that pipes incoming Edge TTS audio chunks directly to `mpv` while teeing bytes to disk cache simultaneously.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Bounded `seg_000`-first synthesis already starts playback in under half a second and preserves exact segment-level seeking; true byte-streaming needs careful HTTP range-request handling so `mpv` seeking stays deterministic.
+
+3. **Global Desktop Hotkeys for Edge-Peek (`Super+H`) and Quick Dodge (`Super+Shift+D`)** — Priority 81% (High value) [Professionalism]
+   - **What**: Register system-wide shortcuts (not just when the floating HUD has keyboard focus) so you can tuck the player to the screen edge or flip it to the opposite corner from inside any browser or editor.
+   - **Why**: If the HUD is sitting over a button in your browser, you shouldn't even need to focus or hover over the HUD first—one global keystroke instantly moves it out of your way.
+   - **How**: Add a tiny IPC command socket (or signal file) in `tts-daemon.py` for `toggle_edge_peek` and `dodge_corner`, and wire optional desktop keybindings in `setup-tts-shortcuts.sh`.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Awaiting user confirmation of preferred global shortcut bindings to avoid colliding with existing Cinnamon/GNOME window-manager hotkeys.
+
+4. **Per-Session Language Override Pill on the Floating HUD** — Priority 75% (High value) [Professionalism]
+   - **What**: Add a tiny clickable language badge (`AUTO` / `EN` / `DE` / `AR`) in the HUD right-click menu or drawer that immediately re-speaks the current selection forced to a chosen language.
+   - **Why**: On rare ambiguous short snippets (like brand names or mixed code/prose), a 1-click override lets you instantly re-hear the passage in the exact voice you want without opening Settings Studio.
+   - **How**: Read the last spoken text from `$WORK_DIR/manifest.json` chunks and invoke `speak.sh --source-lang <lang> --text <full_text>` from a submenu in `FloatingPlayerWindow.contextMenuEvent`.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: The upgraded multi-signal detector already eliminates almost all misclassifications; a manual override pill is a clean convenience upgrade for edge cases.
+
+5. **Offline-First Local Piper Neural Warm Pool (Zero-Latency Fallback)** — Priority 78% (High value) [Best practices]
+   - **What**: Keep a single persistent `piper` worker process warm in memory (JSON-line stdin mode) when local ONNX voice models are installed, instead of spawning a new `piper` binary per chunk.
+   - **Why**: Loading an ONNX voice model from disk takes ~400–800ms per segment; a persistent process drops offline synthesis latency to ~40ms/segment so offline/local reading feels just as instant as online neural voices.
+   - **How**: Maintain a lazy persistent `subprocess.Popen(['piper', '--model', ..., '--json-input'])` pool inside `tts_synth_worker.py` with idle shutdown after 5 minutes to save RAM.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Requires verifying which Piper ONNX models are installed on the host and validating memory footprint vs idle auto-unload.
+
+6. **Self-Check Health CLI (`speak-aloud-doctor`) with Socket & Permission Audit** — Priority 70% (High value) [Security]
+   - **What**: Provide a single non-interactive command (`speak.sh --doctor`) that audits runtime directory permissions (`0700`), socket ownership (`0600`), active daemon health, stale lock/PID files, audio sink availability, and synthesis connectivity.
+   - **Why**: When anything misbehaves after an OS upgrade or audio server restart, one diagnostic command detects and auto-repairs stale locks, permissions, or broken sockets in under 2 seconds.
+   - **How**: Add `--doctor` flag to `speak.sh` invoking an expanded `generate_system_diagnostics()` check in `tts_text_processor.py` with optional `--fix` cleanup for stale runtime files.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Existing Settings Studio Diagnostics button covers basic checks; a standalone CLI doctor is best added once the user confirms desired auto-repair actions.

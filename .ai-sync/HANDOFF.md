@@ -1,40 +1,35 @@
 ---
 last_agent: Antigravity
-timestamp: 2026-11-11T19:18:00+01:00
+timestamp: 2026-12-02T02:56:00+01:00
 status: completed
-current_phase: "Phase 18: Streamlined Tools Drawer, Audio Output Device in Settings & Subtitles Overlay Polish"
-current_task: "Completely eliminated haptic sound feedback; deprecated and removed Anki exporter; streamlined tools drawer (removed + enqueue, bookmark, sleep timer); moved audio output device selector to Settings Studio; enhanced CC subtitles overlay (auto-dismiss on completion, flicker-free word karaoke pause tracking, user-adjustable width % centered, snug text-wrapping background); 74/74 tests passing."
+current_phase: "Phase 19: Language Accuracy, YouTube-Style Progressive Streaming, Buffered Scrubber & Non-Intrusive HUD Workflow"
+current_task: "Fixed single-German-word false-positive language switching; built YouTube-style early-first bounded async streaming coordinator with seek re-prioritization; added custom-painted buffered timeline scrubber and buffering playhead hold; eliminated popup shrink/expand layout jumps; added non-intrusive HUD workflow modes (Unobtrusive Ghost, Auto Edge-Peek, Quick Dodge, Magnetic Snap, Ctrl+Wheel); fixed secret-tool/wmctrl tick spam, speak.sh EXIT trap race, and Bluetooth reconnect seek_relative bug."
 stop_reason: completed
 ---
 ## What Was Completed
 
-1. **Haptic Sound Feedback Completely Removed**:
-   - Replaced `play_haptic_click()` with a silent no-op (`pass`).
-   - Removed audio playback commands (`paplay`, `pw-play`, `canberra-gtk-play`) and stripped `chk_haptic_feedback` toggle from Settings Studio.
+1. **Fixed Single-German-Word False-Positive Language Detection (`tts_text_processor.py`)**:
+   - Removed the aggressive `if _has_umlaut(sent): return 'de'` short-circuit and stripped English homographs (`an`, `am`, `die`, `um`, `in`, `war`, `was`, `man`, `so`, `hat`) from `FALLBACK_DE_WORDS`.
+   - Implemented balanced multi-signal scoring (`STRICT_EN_WORDS`, `FALLBACK_DE_WORDS`, `WEAK_DE_WORDS`, `ENGLISH_UMLAUT_LOANWORDS`, umlaut density, `langdetect`) plus block-level context smoothing while preserving Arabic-adjacent digit attachment (`2026.`).
 
-2. **Anki Flashcard Export Feature Completely Removed**:
-   - Deleted `tts_anki.py` completely.
-   - Removed `btn_anki`, `_on_anki_clicked()`, hotkey <kbd>A</kbd>, and Anki deck/model settings controls.
+2. **YouTube-Style Early-First Priority Streaming Coordinator (`tts_synth_worker.py`, `speak.sh`)**:
+   - Added `stream_workdir_async()` and `--stream-workdir` CLI mode replacing `speak.sh`'s unbounded N-process fork-bomb.
+   - Guarantees exclusive `seg_000`-first synthesis for instant playback start, bounded in-order sliding-window prefetch (3 on AC, 2 on battery), dynamic seek jump-ahead via `$WORK_DIR/priority_idx`, atomic MP3/status writes, and instant `interrupt_flag` cancellation.
+   - Fixed `speak.sh` EXIT trap race (only clears `mpv.sock`/`status` if still PID owner), `$CURRENT_LANG` → `$DETECTED_LANG` + safe env-var history recording, per-app speed rule precedence, and `append` vs `append-play` when paused.
 
-3. **Streamlined More Tools Drawer (3 Dots)**:
-   - Removed the confusing `+` quick enqueue button (`btn_enqueue`); queue management is cleanly handled in the dedicated Playback Queue dialog (`btn_queue`).
-   - Removed Bookmark button (`btn_bookmark`, `_on_bookmark_clicked()`, hotkey <kbd>B</kbd>) and Sleep Timer button (`btn_sleep`, timer loops, hotkey <kbd>Z</kbd>).
-   - Retained only primary utility tools: Live Transcript (<kbd>T</kbd>), Subtitles (<kbd>C</kbd>), Queue (<kbd>Q</kbd>), OCR (<kbd>O</kbd>), Save MP3, and Settings Studio.
+3. **YouTube-Style Buffered Progress Bar & Timeline Stability (`tts_hud.py`)**:
+   - Upgraded `ClickJumpSlider` with custom 4-layer `paintEvent` (track groove, downloaded/buffered intervals + pulsing amber active-download frontier + initial extraction shimmer, indigo played fill, crisp thumb handle) and chunk-readiness hover tooltips.
+   - Fixed `MPVTimelineController.refresh()` to hold `current_time` during mid-stream `core-idle` buffering instead of snapping back to `0:00`, added `seek_relative()` (fixing `tts-daemon.py` Bluetooth reconnect crash), and added unbuffered seek priority signaling.
 
-4. **Audio Output Device Management in Settings Studio**:
-   - Removed `btn_audio_device` from the floating popup drawer.
-   - Added native PipeWire (`wpctl status`) and PulseAudio (`pactl list short sinks`) output sink detection to Settings Studio (`tts-settings.py`).
-   - Added a dropdown selector with a "Refresh" button in the Voices/Audio settings tab, showing default status and switching system playback sink via `wpctl set-default <id>`.
+4. **Stable Constant-Height HUD & Non-Intrusive Workflow (`tts_hud.py`, `tts-daemon.py`, `tts-settings.py`)**:
+   - Eliminated popup shrinking/expanding jumps during extraction/download by showing buffer progress inline on the main scrubber (legacy chunk pills strip is now opt-in via `hud_show_chunk_strip=yes`).
+   - Added deterministic `_relayout_window()`, fixed drawer animation 1-frame snap, auto-opened drawer when switching to comfortable mode (`V`), dynamically sized comfortable mode width, and logged `tts-settings.sh` stderr to `$RUNTIME_DIR/settings.log`.
+   - Added `hud_workflow_mode` (`standard`, `unobtrusive`, `edge_peek`), Edge-Peek (`H`), Quick Dodge (`Shift+D` / middle-click), 16px magnetic edge snapping, and `Ctrl+Scroll` live opacity.
+   - Eliminated 150ms tick subprocess spam: gated `secret-tool` keyring lookup in `TTSSettingsStore.load()` with 30s TTL cache and throttled `wmctrl` on background ticks.
 
-5. **Closed Captions (`CC`) Subtitle Overlay Enhancements**:
-   - *Auto-Dismiss*: Subtitle window immediately clears and disappears as soon as audio playback finishes, stops, or enters idle.
-   - *Fixed Word Refresh / White Flicker Bug*: Fixed karaoke word boundary tracking so during pauses between words, the preceding word remains highlighted and prior text remains dimmed, eliminating the white flash between every spoken word.
-   - *User-Adjustable Width Percentage*: Added `subtitles_width_percent` slider (40% to 95%, default 80%) in Settings Studio; window dynamically adjusts max width to screen percentage and is always centered horizontally (`geo.left() + (geo.width() - w) // 2`).
-   - *Snug Text-Wrapping Background*: Card size policy set to `Maximum`/`Preferred` with `AlignCenter` so the translucent background pill hugs the rendered text tightly.
-
-6. **Automated Verification**:
-   - All 74 unit/integration tests passing (`pytest tests/test_tts_suite.py`).
-   - Python compilation clean across all modules (`python3 -m py_compile`).
+5. **Verification**:
+   - Added 5 new test suites in `tests/test_tts_suite.py` (79 total; 75/75 sandbox-runnable tests passing, 4 skipped only due to sandbox no-DBus/no-network).
+   - `python3 -m py_compile` clean across all modules; `shellcheck -S warning` zero warnings across all `.sh` scripts.
 
 ## Work In Progress
 
@@ -42,31 +37,21 @@ None.
 
 ## Next Steps
 
-Review post-implementation suggestions in final response.
+- Restart `speak-aloud-daemon.service` on the host desktop (`systemctl --user restart speak-aloud-daemon.service`) so the running daemon picks up the upgraded HUD, streaming worker, and Settings Studio.
+- Review the 6 new post-implementation suggestions in `SUGGESTIONS.md`.
 
-## Files Modified/Created/Removed
+## Files Modified
 
-- `speak-aloud-linux/tts_hud.py` (modified)
-- `speak-aloud-linux/tts-settings.py` (modified)
-- `speak-aloud-linux/tests/test_tts_suite.py` (modified)
-- `speak-aloud-linux/CHANGELOG.md` (modified)
-- `speak-aloud-linux/PREFERENCES.md` (modified)
-- `speak-aloud-linux/SUGGESTIONS.md` (modified)
-- `speak-aloud-linux/.ai-sync/PROGRESS.md` (modified)
-- `speak-aloud-linux/.ai-sync/HANDOFF.md` (modified)
-- `speak-aloud-linux/tts_anki.py` (deleted)
+- `speak-aloud-linux/tts_text_processor.py`
+- `speak-aloud-linux/tts_synth_worker.py`
+- `speak-aloud-linux/speak.sh`
+- `speak-aloud-linux/tts_hud.py`
+- `speak-aloud-linux/tts-daemon.py`
+- `speak-aloud-linux/tts-settings.py`
+- `speak-aloud-linux/tests/test_tts_suite.py`
+- `speak-aloud-linux/CHANGELOG.md`
 - `speak-aloud-linux/PREFERENCES.md`
+- `speak-aloud-linux/GUIDELINES.md`
 - `speak-aloud-linux/SUGGESTIONS.md`
-- `.ai-sync/PROGRESS.md`
-- `.ai-sync/HANDOFF.md`
-- `.ai-sync/PLAN.md`
-
-## Blockers
-
-None.
-
-## Session Update 2026-11-11 (settings fix + button text mode)
-- Fixed Settings crashes (List import, btn_audio_device NameError). 74 tests pass, shellcheck clean, daemon restarted.
-- Button text option lives in Settings -> Popup Buttons; saved config has hud_view_mode=compact (hides text; buttons are in the collapsed drawer). Hotkey V toggles.
-- Next: make V/right-click auto-open drawer; log tts-settings.sh stderr instead of DEVNULL; check comfortable-mode label widths (380-480); write walkthrough.
-- Note: if tts_anki.py shows deleted, run git checkout HEAD -- tts_anki.py.
+- `speak-aloud-linux/.ai-sync/PROGRESS.md`
+- `speak-aloud-linux/.ai-sync/HANDOFF.md`

@@ -2176,6 +2176,297 @@ def test_minimal_preset_and_deck_context_menu_prevents_dead_end(tmp_path, monkey
     player.hide()
 
 
+def test_single_german_word_in_english_sentence_stays_english():
+    """Verify a single German word, umlaut, or homograph in an English sentence never flips audio to German."""
+    en_cases = [
+        "The Schrödinger equation explains quantum mechanics in modern physics.",
+        "In this paper we analyze Schadenfreude and über-optimization across distributed systems.",
+        "I visited München, Köln, and Düsseldorf last summer with my friends.",
+        "The word Straße means street in German, while Bücher means books.",
+        "I am an engineer working on audio software.",
+        "Do not die on this hill when reviewing code.",
+        "That was a naïve assumption about latency.",
+        "We should read the Bürgermeister report before Monday.",
+        "This is a long English paragraph about distributed systems. See: Grundlagen. It continues in English right after.",
+    ]
+    for txt in en_cases:
+        segs = tp.segment_by_language(txt, source_lang='auto')
+        langs = [lang for lang, _ in segs]
+        assert langs == ['en'], f"Expected ['en'] for {txt!r}, got {segs!r}"
+
+    de_cases = [
+        "Der Server startet das Python Skript für die API automatisch.",
+        "Das System funktioniert ohne Probleme und ist sehr schnell.",
+        "Guten Morgen! Wie geht es dir heute?",
+        "Ich habe keine Zeit für diese Aufgabe.",
+    ]
+    for txt in de_cases:
+        segs = tp.segment_by_language(txt, source_lang='auto')
+        langs = [lang for lang, _ in segs]
+        assert langs == ['de'], f"Expected ['de'] for {txt!r}, got {segs!r}"
+
+
+def test_youtube_style_streaming_coordinator_order_and_seek_priority(tmp_path):
+    """Verify stream_workdir_async enforces exclusive seg_000-first priority, bounded concurrency,
+    dynamic seek priority_idx re-ordering, and immediate interrupt_flag cancellation."""
+    import asyncio
+    import tts_synth_worker as sw
+
+    async def _run():
+        wdir = str(tmp_path / 'stream_work')
+        os.makedirs(wdir, exist_ok=True)
+        for i in range(6):
+            (tmp_path / 'stream_work' / f'seg_{i:03d}.txt').write_text(f'Sentence {i}', encoding='utf-8')
+            (tmp_path / 'stream_work' / f'seg_{i:03d}.lang').write_text('en', encoding='utf-8')
+            (tmp_path / 'stream_work' / f'seg_{i:03d}.status').write_text('pending', encoding='utf-8')
+
+        active = 0
+        peak = 0
+
+        async def mock_synth(idx, info, out_path):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            if idx == 0:
+                assert active == 1  # seg_000 runs with zero competing requests
+            await asyncio.sleep(0.02)
+            with open(out_path, 'wb') as f:
+                f.write(b'ID3\x03' + (b'A' * 512))
+            if idx == 1:
+                (tmp_path / 'stream_work' / 'priority_idx').write_text('4\n', encoding='utf-8')
+            active -= 1
+            return {'ok': True}
+
+        res = await sw.stream_workdir_async(
+            workdir=wdir,
+            seg_count=6,
+            concurrency=2,
+            socket_path='',
+            use_cache=False,
+            espeak_fallback=False,
+            synth_fn=mock_synth,
+        )
+        assert res['ok'] is True
+        assert res['order'][0] == 0
+        assert res['order'][1] == 1
+        assert peak <= 2
+        assert res['order'].index(4) < res['order'].index(3)
+
+        # Verify interrupt_flag stops immediately
+        wdir2 = str(tmp_path / 'stream_cancel')
+        os.makedirs(wdir2, exist_ok=True)
+        flag = str(tmp_path / 'interrupt')
+        (tmp_path / 'interrupt').write_text('1', encoding='utf-8')
+        for i in range(4):
+            (tmp_path / 'stream_cancel' / f'seg_{i:03d}.txt').write_text(f'S {i}', encoding='utf-8')
+            (tmp_path / 'stream_cancel' / f'seg_{i:03d}.lang').write_text('en', encoding='utf-8')
+            (tmp_path / 'stream_cancel' / f'seg_{i:03d}.status').write_text('pending', encoding='utf-8')
+        res_cancel = await sw.stream_workdir_async(
+            workdir=wdir2,
+            seg_count=4,
+            concurrency=2,
+            socket_path='',
+            interrupt_flag=flag,
+            use_cache=False,
+            espeak_fallback=False,
+            synth_fn=mock_synth,
+        )
+        assert res_cancel['interrupted'] is True
+        assert res_cancel['completed'] == 0
+
+    asyncio.run(_run())
+
+
+def test_youtube_buffered_scrubber_and_buffering_hold(tmp_path, monkeypatch):
+    """Verify YouTube-style buffered segments, buffering playhead hold (no snap-back to 0:00),
+    unbuffered seek priority_idx signaling, seek_relative, and custom ClickJumpSlider painting."""
+    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtGui import QPixmap
+    _app = QApplication.instance() or QApplication([])
+    import tts_hud
+    from tts_hud import ClickJumpSlider, MPVTimelineController
+
+    work_dir = tmp_path / 'work'
+    work_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(tts_hud, 'WORK_DIR', str(work_dir))
+    sock_path = tmp_path / 'fake_mpv.sock'
+    sock_path.write_text('', encoding='utf-8')
+    monkeypatch.setattr(tts_hud, 'MPV_SOCKET', str(sock_path))
+
+    manifest = {
+        'session_id': 'sess_buf_test',
+        'title': 'Buffer Test',
+        'chunks': [
+            {'id': 0, 'lang': 'en', 'est_duration': 4.0, 'text': 'First sentence.'},
+            {'id': 1, 'lang': 'en', 'est_duration': 4.0, 'text': 'Second sentence.'},
+            {'id': 2, 'lang': 'en', 'est_duration': 4.0, 'text': 'Third sentence.'},
+            {'id': 3, 'lang': 'en', 'est_duration': 4.0, 'text': 'Fourth sentence.'},
+        ],
+    }
+    (work_dir / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+    (work_dir / 'seg_000.mp3').write_bytes(b'ID3\x03' + (b'x' * 24000))  # ~4.0s
+    (work_dir / 'seg_000.status').write_text('completed\n', encoding='utf-8')
+    (work_dir / 'seg_001.status').write_text('processing\n', encoding='utf-8')
+    (work_dir / 'seg_002.status').write_text('pending\n', encoding='utf-8')
+    (work_dir / 'seg_003.status').write_text('pending\n', encoding='utf-8')
+
+    ctrl = MPVTimelineController()
+
+    # Step 1: Actively playing chunk 0 at 3.2s
+    mpv_props = {'pause': False, 'playlist-pos': 0, 'time-pos': 3.2, 'core-idle': False, 'filename': 'seg_000.mp3', 'speed': 1.0}
+    monkeypatch.setattr(ctrl, 'mpv_get', lambda prop, default=None: mpv_props.get(prop, default))
+    d1 = ctrl.refresh('PLAYING')
+    assert abs(d1['current_time'] - 3.2) < 0.05
+    assert d1['is_buffering'] is False
+    assert len(d1['buffered_segments']) == 4
+    assert d1['buffered_segments'][0][2] == 'completed'
+    assert d1['buffered_segments'][1][2] == 'processing'
+    assert 0.20 <= d1['buffered_ratio'] <= 0.30
+
+    # Step 2: mpv hits core-idle waiting for seg_001 -> must HOLD current_time (~3.2s) instead of snapping to 0:00!
+    mpv_props.update({'core-idle': True, 'filename': '', 'time-pos': None})
+    d2 = ctrl.refresh('PLAYING')
+    assert d2['is_buffering'] is True
+    assert d2['current_time'] >= 3.0
+
+    # Step 3: Seeking to unbuffered chunk 3 writes priority_idx=3 and records deferred seek
+    ctrl.seek_global(14.0)
+    assert (work_dir / 'priority_idx').read_text(encoding='utf-8').strip() == '3'
+    assert ctrl._pending_seek_target is not None and ctrl._pending_seek_target[0] == 3
+
+    # Step 4: seek_relative exists and delegates cleanly (fixes Bluetooth reconnect AttributeError)
+    ctrl.seek_relative(-2.0)
+    assert ctrl.current_time <= 12.5
+
+    # Step 5: ClickJumpSlider custom paintEvent renders cleanly across states
+    slider = ClickJumpSlider()
+    slider.resize(220, 18)
+    slider.setValue(350)
+    slider.set_buffer_state(d1['buffered_segments'], d1['buffered_ratio'], is_loading=False, is_buffering=True, theme='dark')
+    pm = QPixmap(slider.size())
+    slider.render(pm)
+    assert not pm.isNull()
+    slider.set_buffer_state([], 0.0, is_loading=True, is_buffering=False, theme='light')
+    slider.render(pm)
+    assert not pm.isNull()
+
+
+def test_hud_stable_height_no_download_layout_jump(tmp_path, monkeypatch):
+    """Verify floating HUD keeps a rock-solid constant height across extracting -> downloading -> playing
+    without unexpectedly expanding chunk_box, and throttles wmctrl on background ticks."""
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+    import tts_hud
+    from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
+
+    work_dir = tmp_path / 'work'
+    work_dir.mkdir(parents=True, exist_ok=True)
+    cfg_dir = tmp_path / 'cfg'
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(tts_hud, 'WORK_DIR', str(work_dir))
+    monkeypatch.setattr(tts_hud, 'CONFIG_DIR', str(cfg_dir))
+    monkeypatch.setattr(tts_hud, 'MPV_SOCKET', str(tmp_path / 'nonexistent.sock'))
+
+    wmctrl_calls = []
+    monkeypatch.setattr('subprocess.Popen', lambda args, **kw: wmctrl_calls.append(args) or None)
+
+    ctrl = MPVTimelineController()
+    qw = QueueManagerWindow()
+    player = FloatingPlayerWindow(ctrl, qw, config_dir=str(cfg_dir))
+    player.show()
+    base_h = player.height()
+
+    # Transition 1: Extracting (0 chunks, GENERATING)
+    player.update_from_state('GENERATING')
+    assert player.chunk_box.isVisible() is False
+    assert abs(player.height() - base_h) <= 2
+
+    # Transition 2: Multi-chunk downloading (1/4 ready) -> chunk_box stays hidden, slider renders buffer!
+    manifest = {
+        'session_id': 'sess_stable_h',
+        'title': 'Stable Height Test',
+        'chunks': [{'id': i, 'lang': 'en', 'est_duration': 3.0, 'text': f'Chunk {i}.'} for i in range(4)],
+    }
+    (work_dir / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+    (work_dir / 'seg_000.status').write_text('completed\n', encoding='utf-8')
+    (work_dir / 'seg_001.status').write_text('processing\n', encoding='utf-8')
+    (work_dir / 'seg_002.status').write_text('pending\n', encoding='utf-8')
+    (work_dir / 'seg_003.status').write_text('pending\n', encoding='utf-8')
+
+    wmctrl_before = len([c for c in wmctrl_calls if 'wmctrl' in str(c)])
+    secret_before = len([c for c in wmctrl_calls if 'secret-tool' in str(c)])
+    for _ in range(5):
+        player.update_from_state('PLAYING')
+    assert player.chunk_box.isVisible() is False
+    assert abs(player.height() - base_h) <= 2
+    # Throttled wmctrl and keyring lookup must NOT spawn processes on every 150ms polling tick
+    assert len([c for c in wmctrl_calls if 'wmctrl' in str(c)]) == wmctrl_before
+    assert len([c for c in wmctrl_calls if 'secret-tool' in str(c)]) == secret_before
+
+    player.hide()
+
+
+def test_non_intrusive_workflow_modes_edge_peek_and_quick_dodge(tmp_path, monkeypatch):
+    """Verify unobtrusive ghost dimming, edge-peek tuck/expand (Hotkey H), quick dodge corner flip
+    (Shift+D), and Settings Studio persistence of hud_workflow_mode."""
+    import time
+    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QKeyEvent
+    _app = QApplication.instance() or QApplication([])
+    import tts_hud
+    from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
+    from tts_text_processor import TTSSettingsStore
+
+    cfg_dir = tmp_path / 'cfg'
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(tts_hud, 'CONFIG_DIR', str(cfg_dir))
+    monkeypatch.setattr('tts_text_processor.CONFIG_DIR', str(cfg_dir))
+    monkeypatch.setattr(tts_hud, 'MPV_SOCKET', str(tmp_path / 'nonexistent.sock'))
+    monkeypatch.setattr(tts_hud, 'WORK_DIR', str(tmp_path / 'work'))
+
+    # 1. Schema validation of new workflow keys
+    store = TTSSettingsStore(str(cfg_dir))
+    saved = store.save({'hud_workflow_mode': 'unobtrusive', 'hud_unobtrusive_opacity': '0.35', 'hud_show_chunk_strip': 'no'})
+    assert saved['hud_workflow_mode'] == 'unobtrusive'
+    assert saved['hud_unobtrusive_opacity'] == '0.35'
+    assert saved['hud_show_chunk_strip'] == 'no'
+
+    ctrl = MPVTimelineController()
+    qw = QueueManagerWindow()
+    player = FloatingPlayerWindow(ctrl, qw, config_dir=str(cfg_dir))
+    player.apply_button_settings(saved)
+    player.show()
+
+    # 2. Unobtrusive mode dims gently while playing once mouse has been away >= 2s
+    player._last_hover_leave_time = time.time() - 5.0
+    player._sync_window_opacity('PLAYING', {'is_playing': True, 'is_loading': False, 'is_at_end': False})
+    assert abs(player.windowOpacity() - 0.35) < 0.05
+
+    # 3. Hotkey H toggles Edge-Peek (collapses into sleek edge handle, then restores full deck)
+    assert player._edge_peeked is False
+    ev_h = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_H, Qt.KeyboardModifier.NoModifier, 'h')
+    player.keyPressEvent(ev_h)
+    assert player._edge_peeked is True
+    assert player.edge_handle.isVisible() is True
+    assert player.deck.isVisible() is False
+    assert player.width() <= 28
+
+    player.keyPressEvent(ev_h)
+    assert player._edge_peeked is False
+    assert player.deck.isVisible() is True
+    assert player.width() == 315
+
+    # 4. Shift+D Quick Dodge flips HUD to opposite horizontal corner
+    orig_x = player.x()
+    ev_dodge = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_D, Qt.KeyboardModifier.ShiftModifier, 'D')
+    player.keyPressEvent(ev_dodge)
+    assert player.x() != orig_x
+
+    player.hide()
+
+
+
 
 
 

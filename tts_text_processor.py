@@ -780,8 +780,8 @@ def get_or_create_cache_encryption_key() -> bytes:
     # 3. Generate fresh Fernet key
     from cryptography.fernet import Fernet
     new_key = Fernet.generate_key()
-    os.makedirs(CONFIG_DIR, mode=0o700, exist_ok=True)
     try:
+        os.makedirs(os.path.dirname(os.path.abspath(CACHE_KEY_PATH)), mode=0o700, exist_ok=True)
         with open(CACHE_KEY_PATH, 'wb') as f:
             f.write(new_key)
         os.chmod(CACHE_KEY_PATH, 0o600)
@@ -993,6 +993,9 @@ class TTSSettingsStore:
         'hud_btn_stop': 'yes',
         'hud_show_progress': 'yes',
         'hud_show_chunks': 'yes',
+        'hud_show_chunk_strip': 'no',
+        'hud_workflow_mode': 'standard',
+        'hud_unobtrusive_opacity': '0.30',
         'hud_btn_more': 'yes',
         'hud_btn_close': 'yes',
         'hud_btn_enqueue': 'yes',
@@ -1030,6 +1033,7 @@ class TTSSettingsStore:
         'subtitles_bg_opacity': '0.85',
         'subtitles_karaoke': 'yes',
         'subtitles_click_through': 'yes',
+        'subtitles_width_percent': '80',
     }
 
     def __init__(self, config_dir: Optional[str] = None):
@@ -1116,6 +1120,13 @@ class TTSSettingsStore:
             'hud_btn_stop': _norm_yes_no(src.get('hud_btn_stop'), True),
             'hud_show_progress': _norm_yes_no(src.get('hud_show_progress'), True),
             'hud_show_chunks': _norm_yes_no(src.get('hud_show_chunks'), True),
+            'hud_show_chunk_strip': _norm_yes_no(src.get('hud_show_chunk_strip'), False),
+            'hud_workflow_mode': (
+                _sanitize_str(src.get('hud_workflow_mode'), 24, 'standard').lower()
+                if _sanitize_str(src.get('hud_workflow_mode'), 24, 'standard').lower() in ('standard', 'unobtrusive', 'edge_peek')
+                else 'standard'
+            ),
+            'hud_unobtrusive_opacity': f"{_parse_float_clamped(src.get('hud_unobtrusive_opacity'), 0.10, 0.85, 0.30):.2f}",
             'hud_btn_more': _norm_yes_no(src.get('hud_btn_more'), True),
             'hud_btn_close': _norm_yes_no(src.get('hud_btn_close'), True),
             'hud_btn_enqueue': _norm_yes_no(src.get('hud_btn_enqueue'), True),
@@ -1140,6 +1151,7 @@ class TTSSettingsStore:
             'subtitles_bg_opacity': f"{_parse_float_clamped(src.get('subtitles_bg_opacity'), 0.10, 1.00, 0.85):.2f}",
             'subtitles_karaoke': _norm_yes_no(src.get('subtitles_karaoke'), True),
             'subtitles_click_through': _norm_yes_no(src.get('subtitles_click_through'), True),
+            'subtitles_width_percent': str(_parse_int_clamped(src.get('subtitles_width_percent'), 40, 95, 80)),
             'hud_opacity': f"{_parse_float_clamped(src.get('hud_opacity'), 0.20, 1.00, 1.00):.2f}",
             'hud_idle_fading_enabled': _norm_yes_no(src.get('hud_idle_fading_enabled'), True),
             'hud_idle_opacity': f"{_parse_float_clamped(src.get('hud_idle_opacity'), 0.05, 1.00, 0.15):.2f}",
@@ -1173,7 +1185,10 @@ class TTSSettingsStore:
 
     def load(self) -> Dict[str, str]:
         """Load settings from settings.json and overlay any flat config files."""
-        os.makedirs(self.config_dir, mode=0o700, exist_ok=True)
+        try:
+            os.makedirs(self.config_dir, mode=0o700, exist_ok=True)
+        except OSError:
+            pass
         merged: Dict[str, Any] = dict(self.DEFAULTS)
 
         # First read legacy flat files as base fallback
@@ -1208,9 +1223,17 @@ class TTSSettingsStore:
                 except OSError:
                     pass
 
-        # If API key in files is empty or masked as [KEYRING], attempt retrieval from system keyring
-        if not merged.get('translate_api_key') or merged.get('translate_api_key') == '[KEYRING]':
-            kr_key = get_keyring_api_key()
+        # Only query desktop keyring when translation is actually enabled or explicitly
+        # backed by [KEYRING], preventing synchronous secret-tool spawns on every HUD tick.
+        raw_trans_val = str(merged.get('translate_api_key') or '').strip()
+        trans_enabled = _norm_yes_no(merged.get('translate_enabled'), False) == 'yes'
+        if raw_trans_val == '[KEYRING]' or (trans_enabled and not raw_trans_val):
+            now_kr = time.time()
+            cached_ts = getattr(TTSSettingsStore, '_keyring_cache_ts', 0.0)
+            if (now_kr - cached_ts) >= 30.0:
+                TTSSettingsStore._keyring_cache_val = get_keyring_api_key()
+                TTSSettingsStore._keyring_cache_ts = now_kr
+            kr_key = getattr(TTSSettingsStore, '_keyring_cache_val', None)
             if kr_key:
                 merged['translate_api_key'] = kr_key
 
@@ -1256,12 +1279,47 @@ ARABIC_RUN_RE = re.compile(
 
 GERMAN_CHARS_RE = re.compile(r'[äöüßÄÖÜẞ]')
 
+# Unambiguously German function/high-frequency words (excludes English homographs
+# such as "an", "am", "die", "in", "is", "man", "so", "um", "war", "was", "hat").
 FALLBACK_DE_WORDS = {
-    'der', 'die', 'das', 'den', 'dem', 'des', 'ein', 'eine', 'und', 'mit',
-    'zu', 'von', 'bei', 'nach', 'ist', 'sind', 'du', 'ich', 'wir', 'nicht',
-    'an', 'am', 'im', 'zum', 'zur', 'für', 'oder', 'aber', 'wenn', 'dass',
-    'wird', 'werden', 'haben', 'kann', 'soll', 'muss', 'ja', 'nein', 'auch',
-    'auf', 'für', 'über', 'unter', 'durch', 'gegen', 'ohne', 'um',
+    'der', 'das', 'den', 'dem', 'des', 'ein', 'eine', 'einen', 'einem', 'einer', 'eines',
+    'und', 'mit', 'zu', 'von', 'vom', 'bei', 'beim', 'nach', 'ist', 'sind', 'seid', 'bist',
+    'du', 'ich', 'wir', 'ihr', 'euch', 'uns', 'sich', 'mich', 'dich', 'mir', 'dir',
+    'nicht', 'kein', 'keine', 'keinen', 'keinem', 'keiner', 'im', 'zum', 'zur',
+    'für', 'oder', 'aber', 'wenn', 'dass', 'weil', 'obwohl', 'jedoch', 'sondern', 'denn',
+    'wird', 'werden', 'wurde', 'wurden', 'habe', 'haben', 'habt', 'hatte', 'hatten',
+    'kann', 'kannst', 'können', 'könnte', 'soll', 'sollen', 'sollte', 'muss', 'müssen',
+    'musste', 'darf', 'dürfen', 'möchte', 'möchten', 'willst', 'wollen',
+    'ja', 'nein', 'auch', 'auf', 'über', 'unter', 'durch', 'gegen', 'ohne', 'zwischen',
+    'aus', 'seit', 'bis', 'vor', 'hinter', 'neben', 'dieser', 'diese', 'dieses', 'diesem',
+    'diesen', 'welche', 'welcher', 'welches', 'sehr', 'mehr', 'hier', 'dort', 'heute',
+    'morgen', 'gestern', 'immer', 'schon', 'noch', 'nur', 'wie', 'wo', 'wer', 'warum',
+    'bitte', 'danke', 'vielen', 'dank', 'hallo', 'guten', 'schönen', 'geht', 'gibt',
+    'ihre', 'ihren', 'ihrem', 'seine', 'seinen', 'meine', 'meinen', 'deine', 'unser', 'unsere',
+}
+
+# Weak German words that also exist in English (only counted alongside other German cues)
+WEAK_DE_WORDS = {'die', 'an', 'am', 'in', 'man', 'so', 'um', 'war', 'was', 'hat', 'es', 'sie'}
+
+# Unambiguously English function/high-frequency words (excludes German homographs)
+STRICT_EN_WORDS = {
+    'the', 'and', 'are', 'were', 'have', 'has', 'had', 'that', 'this', 'these', 'those',
+    'with', 'from', 'for', 'they', 'them', 'their', 'there', 'would', 'could', 'should',
+    'shall', 'been', 'being', 'which', 'what', 'where', 'when', 'why', 'how', 'about',
+    'into', 'through', 'during', 'before', 'after', 'above', 'below', 'between', 'because',
+    'while', 'until', 'although', 'though', 'very', 'just', 'only', 'than', 'then', 'some',
+    'such', 'each', 'every', 'both', 'few', 'more', 'most', 'other', 'out', 'over', 'under',
+    'again', 'further', 'once', 'here', 'your', 'our', 'his', 'her', 'its', 'who', 'whom',
+    'whose', 'does', 'did', 'doing', 'done', 'not', 'cannot', 'you', 'she', 'him', 'we',
+    'they', 'it', 'is', 'of', 'to', 'by', 'on', 'at', 'as', 'or', 'if', 'but', 'my',
+    'yes', 'no', 'please', 'thanks', 'thank', 'hello', 'will', 'can', 'may', 'might',
+}
+
+# English words commonly spelled with diaeresis/umlauts that should never trigger German
+ENGLISH_UMLAUT_LOANWORDS = {
+    'naïve', 'naïvely', 'naïveté', 'coöperate', 'coöperation', 'coördinate',
+    'reëlect', 'zoölogy', 'brontë', 'chloë', 'noël', 'über', 'doppelgänger',
+    'schadenfreude', 'führers', 'schrödinger', 'gödel', 'möbius', 'müller',
 }
 
 ABBREV_RE = re.compile(
@@ -1745,17 +1803,62 @@ def _has_umlaut(text: str) -> bool:
     return bool(GERMAN_CHARS_RE.search(text))
 
 
-def _fallback_detect(text: str) -> str:
-    words = re.findall(r'\b\w+\b', text.lower())
-    if not words:
+def _analyze_latin_sentence(sent: str) -> Dict[str, Any]:
+    """Extract lexical & orthographic signals for EN vs DE classification."""
+    alpha_words = re.findall(r'[^\W\d_]+', sent, flags=re.UNICODE)
+    lower_words = [w.lower() for w in alpha_words]
+    total = len(lower_words)
+    de_hits = sum(1 for w in lower_words if w in FALLBACK_DE_WORDS)
+    weak_de_hits = sum(1 for w in lower_words if w in WEAK_DE_WORDS)
+    en_hits = sum(1 for w in lower_words if w in STRICT_EN_WORDS)
+    umlaut_words = sum(
+        1 for w in lower_words
+        if GERMAN_CHARS_RE.search(w) and w not in ENGLISH_UMLAUT_LOANWORDS
+    )
+    return {
+        'total': total,
+        'de_hits': de_hits,
+        'weak_de_hits': weak_de_hits,
+        'en_hits': en_hits,
+        'umlaut_words': umlaut_words,
+    }
+
+
+def _fallback_detect(text: str, default_lang: str = 'en') -> str:
+    sig = _analyze_latin_sentence(text)
+    total = sig['total']
+    if total == 0:
+        return default_lang
+    de_hits = sig['de_hits']
+    weak_de = sig['weak_de_hits']
+    en_hits = sig['en_hits']
+    umlaut_w = sig['umlaut_words']
+
+    # Clear English grammatical dominance always stays English, even with borrowed German terms
+    if en_hits >= 2 and en_hits > de_hits * 1.5:
         return 'en'
-    de_count = sum(1 for w in words if w in FALLBACK_DE_WORDS)
-    if de_count >= max(1, len(words) // 4):
+    if en_hits >= 1 and de_hits == 0 and (umlaut_w == 0 or total >= 4):
+        return 'en'
+
+    # Strong German evidence
+    if de_hits >= 2 and de_hits > en_hits:
         return 'de'
-    return 'en'
+    if de_hits >= 1 and en_hits == 0 and (de_hits + weak_de >= 1):
+        return 'de'
+    if umlaut_w >= 1 and en_hits == 0:
+        # Short pure-umlaut German fragment (e.g. "Schönen Abend", "Straße")
+        if total <= 3 or umlaut_w >= 2 or (de_hits + weak_de) >= 1:
+            return 'de'
+    return default_lang
 
 
 def classify_non_arabic_block(chunk: str):
+    """
+    Classify non-Arabic sentences as English ('en') or German ('de') using balanced
+    multi-signal scoring (strict function-word ratios, umlaut density, langdetect
+    probabilities, and block-level context smoothing) so a single German word or
+    umlaut inside an English sentence never flips the entire sentence to German.
+    """
     chunk = chunk.strip()
     if not chunk:
         return []
@@ -1764,34 +1867,115 @@ def classify_non_arabic_block(chunk: str):
     if not sentences:
         sentences = [chunk]
 
-    results = []
+    # Pass 1: Score each sentence independently with confidence tags ('strong' vs 'weak')
+    scored = []
     for sent in sentences:
-        if _has_umlaut(sent):
-            results.append(('de', sent))
+        sig = _analyze_latin_sentence(sent)
+        total = sig['total']
+        de_hits = sig['de_hits']
+        weak_de = sig['weak_de_hits']
+        en_hits = sig['en_hits']
+        umlaut_w = sig['umlaut_words']
+
+        if total == 0:
+            # Keep pure digit/punctuation tokens separate so Pass 3 can attach
+            # numbers (e.g. "2026.") directly to adjacent Arabic runs.
+            scored.append(('non_letter', 'en', sent))
             continue
 
-        words = re.findall(r'\b\w+\b', sent)
-        if len(words) < 4:
-            results.append((_fallback_detect(sent), sent))
+        # Rule 1: Strong English lexical dominance (prevents 1-2 German words/names
+        # like "Schrödinger", "München", "über", "Straße" from flipping an English sentence)
+        if total >= 4 and en_hits >= 2 and en_hits >= (de_hits * 2) and (de_hits == 0 or en_hits >= de_hits + 2):
+            scored.append(('strong', 'en', sent))
             continue
 
+        # Rule 2: Strong German lexical dominance (even if sentence contains English tech terms)
+        if total >= 4 and de_hits >= 2 and de_hits >= (en_hits * 2) and (en_hits == 0 or de_hits >= en_hits + 2):
+            scored.append(('strong', 'de', sent))
+            continue
+
+        # Rule 3: Short sentences (< 4 words)
+        if total < 4:
+            if en_hits > 0 and de_hits == 0:
+                scored.append(('strong', 'en', sent))
+            elif de_hits > 0 and en_hits == 0:
+                scored.append(('strong', 'de', sent))
+            elif umlaut_w >= 1 and en_hits == 0:
+                # Single umlaut word with no English cues: weak DE if 1 word, strong DE if 2+ words/umlauts
+                conf = 'strong' if (umlaut_w >= 2 or (de_hits + weak_de) >= 1 or total >= 2) else 'weak'
+                scored.append((conf, 'de', sent))
+            else:
+                scored.append(('neutral', 'en', sent))
+            continue
+
+        # Rule 4: Full sentence (>= 4 words) with mixed/subtle signals -> combine langdetect + lexical evidence
+        de_prob = 0.0
+        en_prob = 0.0
         try:
             from langdetect import DetectorFactory, detect_langs
             DetectorFactory.seed = 0
             probs = detect_langs(sent)
             de_prob = next((p.prob for p in probs if p.lang == 'de'), 0.0)
-            lower_words = [w.lower() for w in words]
-            has_de_word = any(w in FALLBACK_DE_WORDS for w in lower_words)
-            # Require at least one German function word so English technical jargon
-            # ("Gaussian blur, Sobel gradient") is never misclassified as German.
-            is_de = de_prob >= 0.70 and has_de_word
-            results.append(('de' if is_de else 'en', sent))
+            en_prob = next((p.prob for p in probs if p.lang == 'en'), 0.0)
         except Exception:
-            results.append((_fallback_detect(sent), sent))
+            fb = _fallback_detect(sent)
+            scored.append(('weak', fb, sent))
+            continue
+
+        # Compute balanced German vs English composite score
+        umlaut_ratio = umlaut_w / float(max(1, total))
+        # A single umlaut in a long English sentence is NOT German unless supported by DE grammar/langdetect
+        has_de_grammar = (de_hits >= 1) or (de_hits == 0 and weak_de >= 2 and en_hits == 0)
+        if en_hits >= 2 and en_hits > de_hits and de_prob < 0.85:
+            scored.append(('strong', 'en', sent))
+        elif de_prob >= 0.75 and (has_de_grammar or umlaut_w >= 2) and en_hits <= de_hits:
+            scored.append(('strong', 'de', sent))
+        elif de_prob >= 0.55 and de_hits >= 1 and umlaut_w >= 1 and en_hits == 0:
+            scored.append(('strong', 'de', sent))
+        elif umlaut_ratio >= 0.35 and en_hits == 0 and en_prob < 0.50:
+            scored.append(('strong', 'de', sent))
+        elif en_prob >= 0.65 and de_hits == 0:
+            scored.append(('strong', 'en', sent))
+        else:
+            # Ambiguous sentence -> lean on lexical balance
+            if de_hits > en_hits and de_prob >= 0.45:
+                scored.append(('weak', 'de', sent))
+            elif en_hits > de_hits:
+                scored.append(('weak', 'en', sent))
+            else:
+                scored.append(('neutral', 'de' if (de_prob > en_prob and has_de_grammar) else 'en', sent))
+
+    # Pass 2: Block-level context smoothing so neutral/single-word fragments
+    # inherit the dominant language of surrounding sentences instead of flickering.
+    strong_en = sum(1 for c, l, _ in scored if c == 'strong' and l == 'en')
+    strong_de = sum(1 for c, l, _ in scored if c == 'strong' and l == 'de')
+    dominant = 'de' if strong_de > strong_en else 'en'
+
+    results = []
+    for idx, (conf, lang, sent) in enumerate(scored):
+        if conf == 'non_letter':
+            results.append(('__num__', sent))
+            continue
+        if conf == 'neutral':
+            # Prefer immediate neighbor if strong, otherwise block dominant
+            if results and results[-1][0] in ('en', 'de'):
+                lang = results[-1][0]
+            else:
+                lang = dominant
+        elif conf == 'weak' and len(scored) >= 2:
+            # Avoid flipping for a single 1-word weak fragment inside a homogeneous block
+            if lang != dominant and len(re.findall(r'[^\W\d_]+', sent)) <= 2:
+                prev_lang = results[-1][0] if (results and results[-1][0] in ('en', 'de')) else dominant
+                next_lang = scored[idx + 1][1] if (idx + 1 < len(scored) and scored[idx + 1][0] == 'strong') else dominant
+                if prev_lang == dominant and next_lang == dominant:
+                    lang = dominant
+        results.append((lang, sent))
 
     merged = []
     for lang, t in results:
-        if merged and merged[-1][0] == lang:
+        if lang == '__num__':
+            merged.append(('en', t))
+        elif merged and merged[-1][0] == lang and not is_non_letter_chunk(merged[-1][1]):
             merged[-1] = (lang, merged[-1][1] + ' ' + t)
         else:
             merged.append((lang, t))

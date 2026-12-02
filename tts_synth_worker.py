@@ -767,10 +767,393 @@ def ping_synth_server(socket_path: Optional[str] = None) -> bool:
     return False
 
 
+def _atomic_write_status(status_path: str, value: str) -> None:
+    """Atomically write a segment status file ('pending'|'processing'|'completed'|'failed')."""
+    try:
+        from tts_text_processor import atomic_write_text
+        atomic_write_text(status_path, value + '\n', mode=0o600)
+    except Exception:
+        try:
+            tmp = f'{status_path}.tmp.{os.getpid()}'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                f.write(value + '\n')
+            os.replace(tmp, status_path)
+        except OSError:
+            pass
+
+
+def _synthesize_espeak_fallback(text: str, output_path: str, lang: str = 'en') -> bool:
+    """Last-resort offline espeak-ng synthesis so segments never silently vanish."""
+    espeak = shutil.which('espeak-ng') or shutil.which('espeak')
+    if not espeak or not text or not text.strip():
+        return False
+    parent = os.path.dirname(os.path.abspath(output_path))
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    fd_wav, tmp_wav = tempfile.mkstemp(prefix='.espeak_', suffix='.wav', dir=parent)
+    os.close(fd_wav)
+    fd_mp3, tmp_mp3 = tempfile.mkstemp(prefix='.espeak_', suffix='.mp3', dir=parent)
+    os.close(fd_mp3)
+    try:
+        proc = subprocess.run(
+            [espeak, '-v', lang or 'en', '-w', tmp_wav, text],
+            capture_output=True,
+            timeout=15.0,
+        )
+        if proc.returncode != 0 or not os.path.isfile(tmp_wav) or os.path.getsize(tmp_wav) <= 128:
+            return False
+        ffmpeg = shutil.which('ffmpeg')
+        if ffmpeg:
+            conv = subprocess.run(
+                [ffmpeg, '-y', '-loglevel', 'error', '-i', tmp_wav, '-codec:a', 'libmp3lame', '-b:a', '48k', tmp_mp3],
+                capture_output=True,
+                timeout=15.0,
+            )
+            if conv.returncode == 0 and os.path.isfile(tmp_mp3) and os.path.getsize(tmp_mp3) > 128:
+                os.replace(tmp_mp3, output_path)
+                return True
+        os.replace(tmp_wav, output_path)
+        return True
+    except Exception:
+        return False
+    finally:
+        for p in (tmp_wav, tmp_mp3):
+            if os.path.exists(p):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+
+
+async def _request_synth_async(
+    payload: Dict[str, Any],
+    socket_path: str,
+    timeout: float = 22.0,
+) -> Optional[Dict[str, Any]]:
+    """Non-blocking UNIX socket synthesis request for concurrent streaming workers."""
+    if not socket_path or not os.path.exists(socket_path):
+        return None
+    writer = None
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_unix_connection(socket_path),
+            timeout=min(3.0, timeout),
+        )
+        writer.write((json.dumps(payload) + '\n').encode('utf-8'))
+        await writer.drain()
+        raw = await asyncio.wait_for(reader.readline(), timeout=timeout)
+        if raw:
+            resp = json.loads(raw.decode('utf-8', errors='replace').strip())
+            if isinstance(resp, dict) and resp.get('ok'):
+                return resp
+    except Exception:
+        return None
+    finally:
+        if writer is not None:
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+    return None
+
+
+def _read_priority_idx(workdir: str) -> Optional[int]:
+    """Read optional user-requested seek target segment index from workdir/priority_idx."""
+    pfile = os.path.join(workdir, 'priority_idx')
+    if not os.path.isfile(pfile):
+        return None
+    try:
+        with open(pfile, 'r', encoding='utf-8') as f:
+            raw = f.read().strip()
+        if raw.isdigit():
+            return int(raw)
+    except Exception:
+        pass
+    return None
+
+
+async def stream_workdir_async(
+    workdir: str,
+    seg_count: Optional[int] = None,
+    pitch: str = '+0Hz',
+    concurrency: int = 3,
+    socket_path: Optional[str] = None,
+    interrupt_flag: Optional[str] = None,
+    use_cache: bool = True,
+    espeak_fallback: bool = True,
+    synth_fn: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    YouTube-style early-first priority streaming coordinator for a session workdir.
+
+    Design guarantees:
+    1. Instant cache check: already-cached segments complete in <1ms.
+    2. Strict seg_000 exclusive priority: synthesizes chunk 0 FIRST with zero competing
+       network requests so mpv begins speaking sentence #1 immediately.
+    3. Bounded in-order sliding-window prefetch (default concurrency=3 on AC, 2 on battery):
+       pulls strictly ascending segments (seg_001, seg_002, ...) to avoid Edge TTS 429
+       rate-limit storms and CPU spikes on long documents.
+    4. Dynamic seek re-prioritization: monitors `workdir/priority_idx` so clicking ahead on
+       an unbuffered region of the timeline jumps those chunks to the front of the queue.
+    5. Atomic MP3 and status writes + instant cancellation on `interrupt_flag`.
+    """
+    if seg_count is None:
+        manifest_path = os.path.join(workdir, 'manifest.json')
+        if os.path.isfile(manifest_path):
+            try:
+                with open(manifest_path, 'r', encoding='utf-8') as f:
+                    seg_count = int(json.load(f).get('total_chunks', 0))
+            except Exception:
+                seg_count = 0
+        else:
+            seg_count = len([f for f in os.listdir(workdir) if f.startswith('seg_') and f.endswith('.txt')])
+
+    seg_count = max(0, int(seg_count or 0))
+    if seg_count == 0:
+        return {'ok': True, 'total': 0, 'completed': 0, 'failed': 0, 'interrupted': False, 'order': []}
+
+    spath = socket_path if socket_path is not None else get_synth_socket_path()
+    norm_pitch = format_pitch_str(pitch) if pitch else '+0Hz'
+    max_workers = max(1, min(6, int(concurrency or 3)))
+
+    def _is_interrupted() -> bool:
+        return bool(interrupt_flag and os.path.exists(interrupt_flag))
+
+    def _load_seg_info(idx: int) -> Dict[str, str]:
+        pad = f'{idx:03d}'
+        def _rd(ext: str, default: str = '') -> str:
+            p = os.path.join(workdir, f'seg_{pad}.{ext}')
+            try:
+                with open(p, 'r', encoding='utf-8') as f:
+                    return f.read().strip()
+            except OSError:
+                return default
+        lang = _rd('lang', 'en') or 'en'
+        default_voice = {
+            'ar': 'ar-SA-HamedNeural',
+            'de': 'de-DE-ConradNeural',
+        }.get(lang, 'en-US-ChristopherNeural')
+        return {
+            'idx': str(idx),
+            'pad': pad,
+            'text': _rd('txt', ''),
+            'lang': lang,
+            'voice': _rd('voice', default_voice) or default_voice,
+            'rate': _rd('rate', '+0%') or '+0%',
+            'audio': os.path.join(workdir, f'seg_{pad}.mp3'),
+            'status': os.path.join(workdir, f'seg_{pad}.status'),
+            'err': os.path.join(workdir, f'err_{pad}.txt'),
+        }
+
+    completed: set = set()
+    failed: set = set()
+    processing_order: List[int] = []
+    pending: List[int] = list(range(seg_count))
+
+    async def _process_one(idx: int) -> bool:
+        if _is_interrupted():
+            return False
+        info = _load_seg_info(idx)
+        audio_path = info['audio']
+        status_path = info['status']
+        if os.path.isfile(audio_path) and os.path.getsize(audio_path) > 128:
+            _atomic_write_status(status_path, 'completed')
+            completed.add(idx)
+            return True
+
+        _atomic_write_status(status_path, 'processing')
+        processing_order.append(idx)
+
+        # Write to an atomic temporary file in workdir so mpv/HUD never read a partial MP3
+        fd_tmp, tmp_audio = tempfile.mkstemp(prefix=f'.stream_{info["pad"]}_', suffix='.mp3', dir=workdir)
+        os.close(fd_tmp)
+        ok = False
+        err_msg = ''
+        try:
+            if synth_fn is not None:
+                res = await synth_fn(idx, info, tmp_audio)
+                ok = bool(isinstance(res, dict) and res.get('ok'))
+                err_msg = str(res.get('error', '')) if isinstance(res, dict) else ''
+            else:
+                res = None
+                if spath and os.path.exists(spath):
+                    res = await _request_synth_async(
+                        {
+                            'action': 'synth',
+                            'text': info['text'],
+                            'voice': info['voice'],
+                            'rate': info['rate'],
+                            'pitch': norm_pitch,
+                            'output': tmp_audio,
+                            'lang': info['lang'],
+                        },
+                        socket_path=spath,
+                    )
+                if not res or not res.get('ok'):
+                    res = await synthesize_segment_async(
+                        text=info['text'],
+                        voice=info['voice'],
+                        rate=info['rate'],
+                        pitch=norm_pitch,
+                        output_path=tmp_audio,
+                        lang=info['lang'],
+                        use_cache=use_cache,
+                    )
+                ok = bool(res and res.get('ok'))
+                err_msg = str(res.get('error', '')) if isinstance(res, dict) else ''
+
+                # Last-resort offline espeak-ng fallback
+                if (not ok or not os.path.isfile(tmp_audio) or os.path.getsize(tmp_audio) <= 128) and espeak_fallback and not _is_interrupted():
+                    loop = asyncio.get_running_loop()
+                    if await loop.run_in_executor(None, _synthesize_espeak_fallback, info['text'], tmp_audio, info['lang']):
+                        ok = True
+                        err_msg = ''
+
+            if ok and os.path.isfile(tmp_audio) and os.path.getsize(tmp_audio) > 128:
+                tmp_words = os.path.splitext(tmp_audio)[0] + '.words.json'
+                dst_words = os.path.splitext(audio_path)[0] + '.words.json'
+                if os.path.isfile(tmp_words):
+                    try:
+                        os.replace(tmp_words, dst_words)
+                    except OSError:
+                        pass
+                os.replace(tmp_audio, audio_path)
+                _atomic_write_status(status_path, 'completed')
+                completed.add(idx)
+                failed.discard(idx)
+                return True
+            else:
+                if err_msg:
+                    try:
+                        with open(info['err'], 'w', encoding='utf-8') as ef:
+                            ef.write(err_msg + '\n')
+                    except OSError:
+                        pass
+                _atomic_write_status(status_path, 'failed')
+                failed.add(idx)
+                return False
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            try:
+                with open(info['err'], 'w', encoding='utf-8') as ef:
+                    ef.write(str(exc) + '\n')
+            except OSError:
+                pass
+            _atomic_write_status(status_path, 'failed')
+            failed.add(idx)
+            return False
+        finally:
+            if os.path.exists(tmp_audio):
+                try:
+                    os.unlink(tmp_audio)
+                except OSError:
+                    pass
+
+    # Phase 0: Instant materialization for any already-cached chunks (zero network cost)
+    if use_cache and synth_fn is None:
+        for idx in list(pending):
+            if _is_interrupted():
+                break
+            info = _load_seg_info(idx)
+            norm_rate = _format_rate_str(info['rate']) if info['rate'] else '+0%'
+            cpath = get_audio_cache_path(info['text'], info['voice'], norm_rate, norm_pitch)
+            if os.path.isfile(cpath) and os.path.getsize(cpath) > 128:
+                try:
+                    with open(cpath, 'rb') as cf:
+                        raw_bytes = cf.read()
+                    if raw_bytes.startswith(b'gAAAAA'):
+                        try:
+                            raw_bytes = decrypt_audio_data(raw_bytes)
+                        except Exception:
+                            pass
+                    fd_c, tmp_c = tempfile.mkstemp(prefix=f'.cache_{info["pad"]}_', suffix='.mp3', dir=workdir)
+                    os.close(fd_c)
+                    with open(tmp_c, 'wb') as out_f:
+                        out_f.write(raw_bytes)
+                    os.replace(tmp_c, info['audio'])
+                    cwords = os.path.splitext(cpath)[0] + '.words.json'
+                    if os.path.isfile(cwords):
+                        shutil.copyfile(cwords, os.path.splitext(info['audio'])[0] + '.words.json')
+                    _atomic_write_status(info['status'], 'completed')
+                    completed.add(idx)
+                    pending.remove(idx)
+                except Exception:
+                    pass
+
+    if _is_interrupted():
+        return {
+            'ok': False,
+            'total': seg_count,
+            'completed': len(completed),
+            'failed': len(failed),
+            'interrupted': True,
+            'order': processing_order,
+        }
+
+    # Phase 1: Exclusive seg_000 priority so playback starts immediately with zero contention
+    if 0 in pending:
+        pending.remove(0)
+        await _process_one(0)
+
+    # Phase 2: Bounded sliding-window worker pool with strict ascending + dynamic seek priority
+    if pending and not _is_interrupted():
+        lock = asyncio.Lock()
+
+        def _pop_next_unlocked() -> Optional[int]:
+            if not pending:
+                return None
+            prio = _read_priority_idx(workdir)
+            if prio is not None and 0 <= prio < seg_count:
+                # Prefer the requested seek segment and those immediately following it
+                candidates = [i for i in pending if i >= prio]
+                if candidates:
+                    chosen = min(candidates)
+                    pending.remove(chosen)
+                    return chosen
+            # Default: strictly lowest-index pending segment (YouTube sequential buffering)
+            chosen = min(pending)
+            pending.remove(chosen)
+            return chosen
+
+        async def _worker():
+            while not _is_interrupted():
+                async with lock:
+                    nxt = _pop_next_unlocked()
+                if nxt is None:
+                    break
+                await _process_one(nxt)
+
+        worker_count = min(max_workers, len(pending))
+        tasks = [asyncio.create_task(_worker()) for _ in range(worker_count)]
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    # Phase 3: One clean retry pass for any transiently failed segments (in ascending order)
+    if failed and not _is_interrupted():
+        for idx in sorted(list(failed)):
+            if _is_interrupted():
+                break
+            await asyncio.sleep(0.15)
+            await _process_one(idx)
+
+    return {
+        'ok': len(failed) == 0 and not _is_interrupted(),
+        'total': seg_count,
+        'completed': len(completed),
+        'failed': len(failed),
+        'interrupted': _is_interrupted(),
+        'order': processing_order,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description='Speak a Loud Async Synthesis Worker & Client.')
     parser.add_argument('--server', action='store_true', help='Run persistent UNIX socket server')
     parser.add_argument('--ping', action='store_true', help='Check if synth server is alive')
+    parser.add_argument('--stream-workdir', default='', help='Stream-synthesize all segments in workdir in priority order')
+    parser.add_argument('--seg-count', type=int, default=0, help='Total segment count for --stream-workdir')
+    parser.add_argument('--concurrency', type=int, default=3, help='Bounded parallel worker count for --stream-workdir')
+    parser.add_argument('--interrupt-flag', default='', help='Path to interrupt flag file for immediate cancellation')
     parser.add_argument('--text', default='', help='Text to synthesize')
     parser.add_argument('--text-file', default='', help='Path to text file to synthesize')
     parser.add_argument('--voice', default='en-US-ChristopherNeural', help='Edge TTS voice ID')
@@ -791,6 +1174,19 @@ def main() -> int:
         ok = ping_synth_server(socket_path=spath)
         print('ok' if ok else 'down')
         return 0 if ok else 1
+
+    if args.stream_workdir:
+        res = asyncio.run(
+            stream_workdir_async(
+                workdir=args.stream_workdir,
+                seg_count=args.seg_count or None,
+                pitch=args.pitch,
+                concurrency=args.concurrency,
+                socket_path=spath,
+                interrupt_flag=args.interrupt_flag or None,
+            )
+        )
+        return 0 if res.get('ok') or res.get('interrupted') else 1
 
     if not args.output:
         parser.error('--output is required for synthesis')
