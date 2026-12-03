@@ -2,6 +2,14 @@
 
 ## 2026-12-03
 
+- **Phase 22: Speed-Adjusted Countdown, Color-Tinted Duration, Wall-Clock ETA, H:MM:SS & Queue Runtime Summary (`tts_hud.py`, `tests/test_tts_suite.py`)**:
+  - **Auto `H:MM:SS` Formatting (`format_time`)**: Passages ≥60 minutes now automatically render as `H:MM:SS` (e.g. `1:10:00 (35:00)` at `2x`) while keeping `M:SS` under an hour.
+  - **Theme-Aware Speed Color Cues (`format_duration_with_speed_html`)**: Parenthesized speed-adjusted durations tint subtly indigo (`#818CF8` dark / `#4F46E5` light) when sped up (`>1.0x`) and amber (`#F59E0B` dark / `#D97706` light) when slowed down (`<1.0x`).
+  - **Clickable Speed-Adjusted Remaining Countdown (`lbl_duration`)**: Left-clicking `lbl_duration` toggles between total duration `2:00 (1:00)` and live speed-adjusted remaining time `-0:45`, updating live during playback, speed changes, and scrubber drags.
+  - **Wall-Clock Finish ETA Tooltip**: Hovering `lbl_duration` now displays the real local finish time (`Finishes at HH:MM`) calculated from remaining duration divided by active speed.
+  - **Playback Queue Speed-Adjusted Runtime Header (`QueueManagerWindow`)**: Added `runtime_lbl` next to the queue count badge showing `~total (speed_adjusted)` synced automatically with the floating player's active speed.
+  - **Automated Verification**: Expanded `test_speed_adjusted_total_duration_display` covering all 5 enhancements (`82/82` sandbox-runnable tests passing, `86` total).
+
 - **Speed-Adjusted Total Duration Display in Floating HUD (`tts_hud.py`, `tests/test_tts_suite.py`)**:
   - Added `format_duration_with_speed(seconds, speed)` and `FloatingPlayerWindow._refresh_duration_label()` so `lbl_duration` displays the speed-adjusted finish duration in parentheses next to the base total time whenever playback speed differs from `1.0x` (e.g., `2:00 (1:00)` at `2x`, `2:00 (1:20)` at `1.5x`, `2:00 (2:40)` at `0.75x`, and clean `2:00` at `1.0x`).
   - Wired instant updates on speed click cycle, scroll-wheel fine adjustment, right-click speed menu selection, keyboard speed stepping (`[`/`]`), and scrubber hover preview tooltips, plus a descriptive `lbl_duration` tooltip.

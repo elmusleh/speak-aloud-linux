@@ -597,37 +597,37 @@ This document tracks all **Post-Implementation Suggestions** generated across de
    - **Status**: ⏳ Unimplemented
    - **Reason Deferred**: The token is already confined to `127.0.0.1` inside a `0700` user-only runtime directory with `0600` file permissions; daily rotation is defense-in-depth polish.
 
-6. **Clickable Speed-Adjusted Remaining Countdown (`-0:45`) on `lbl_duration`** — Priority 84% (High value) [Professionalism]
-   - **What**: Allow clicking `lbl_duration` to toggle between total duration `2:00 (1:00)` and real-time remaining countdown `-0:45` adjusted for current playback speed.
-   - **Why**: While listening to a long article mid-way through, seeing exactly how many seconds remain at `1.75x` or `2x` is often more immediately useful than total duration.
-   - **How**: Make `lbl_duration` handle `mousePressEvent` toggling `self._show_remaining_time`, rendering `f"-{format_time(max(0.0, (dur - cur) / spd))}"` when active.
+6. **Ambient Elevation Shadow, Circular Hero Play Button & Animated Loading Spinner** — Priority 83% (High value) [Professionalism]
+   - **What**: Add a soft drop shadow + subtle top specular border to `#playerDeck`, style `btn_play_pause` as a crisp circular pill with `:pressed` tactile feedback, and animate the `loader-2` icon smoothly during loading/buffering.
+   - **Why**: Gives the floating player clear visual separation over dark IDEs/terminals and makes loading vs playing unmistakably clear at a glance.
+   - **How**: Attach `QGraphicsDropShadowEffect` to `self.deck`, round `transportHeroBtn` to `32×32 (radius 16px)`, and drive `self._spin_angle` in a lightweight 60ms timer only while `is_loading` or `is_buffering` is True.
    - **Status**: ⏳ Unimplemented
-   - **Reason Deferred**: Awaiting user preference; total duration `2:00 (1:00)` directly matches the requested format cleanly without extra click state.
+   - **Reason Deferred**: Awaiting user prioritization after the duration/countdown enhancements.
 
-7. **Subtle Color Cue on Parenthesized Speed-Adjusted Time (Faster vs Slower)** — Priority 76% (High value) [Professionalism]
-   - **What**: Render the parenthesized duration in a muted indigo/emerald tint when sped up (`>1.0x`) and subtle amber when slowed down (`<1.0x`) via rich-text HTML in `lbl_duration`.
-   - **Why**: Makes the base duration and adjusted finish time visually distinct at a single glance on the compact 315px HUD.
-   - **How**: Format `lbl_duration` with `<span>` styling tinted according to `speed > 1.0` vs `speed < 1.0`.
+7. **Auto-Avoid Cursor on `Super+S` Trigger (Smart Corner Nudge)** — Priority 81% (High value) [Best practices]
+   - **What**: When new speech starts, check `QCursor.pos()` and automatically flip the floating HUD to the opposite corner if it would appear within 40px of where you just highlighted text.
+   - **Why**: Ensures the popup never spawns directly on top of the paragraph you are actively reading or selecting.
+   - **How**: In `FloatingPlayerWindow._update_from_state_internal()`, on new `session_id`, inspect `self.frameGeometry().adjusted(-40, -40, 40, 40).contains(QCursor.pos())` and call `dodge_to_opposite_corner()` when enabled.
    - **Status**: ⏳ Unimplemented
-   - **Reason Deferred**: Plain monochrome `2:00 (1:00)` keeps clean Qt text behavior and high contrast across both light and dark themes; tinted styling can be opted into next.
+   - **Reason Deferred**: Manual Quick Dodge (`Shift+D` / middle-click) and Edge-Peek (`Super+H`) already handle repositioning on demand; auto-nudge should be opt-in so fixed-corner users aren't surprised.
 
-8. **Wall-Clock Finish ETA in Duration Tooltip (`Finishes at 14:32`)** — Priority 71% (High value) [Best practices]
-   - **What**: Include the real local clock time when playback will finish (e.g. `Finishes at 14:32`) inside `lbl_duration`'s hover tooltip based on remaining duration divided by `btn_speed`.
-   - **Why**: Helps you know at a glance if you can finish listening to an article before a meeting or break starts.
-   - **How**: Compute `datetime.datetime.now() + datetime.timedelta(seconds=max(0.0, (dur - cur) / spd))` inside `_refresh_duration_label()` and append `· ETA HH:MM` to the tooltip.
+8. **Persist Remaining-Time vs Total-Time Display Preference** — Priority 79% (High value) [Professionalism]
+   - **What**: Remember whether the user clicked `lbl_duration` into remaining-countdown mode (`-0:45`) or total-duration mode (`2:00 (1:00)`) across daemon restarts.
+   - **Why**: Users who prefer seeing a live remaining countdown won't have to click `lbl_duration` again after rebooting or restarting the daemon.
+   - **How**: Add `hud_show_remaining_time` (`yes`/`no`, default `no`) to `TTSSettingsStore` and persist it in `_on_duration_clicked()`.
    - **Status**: ⏳ Unimplemented
-   - **Reason Deferred**: Keeping the tooltip concise (`Total audio: 2:00 · At 2x speed: 1:00`) avoids ticking clock churn; easy to add whenever desired.
+   - **Reason Deferred**: Keeping the toggle session-local first avoids extra settings schema keys until the user confirms they want it sticky.
 
-9. **Queue Total Speed-Adjusted Runtime Summary in Playback Queue Header** — Priority 66% (Nice to have) [Professionalism]
-   - **What**: Show total estimated listening time across all queued passages in `QueueManagerWindow` alongside the speed-adjusted finish time (e.g. `4 items · ~8:30 (4:15 @ 2x)`).
-   - **Why**: Gives the same speed-aware time clarity when stacking multiple articles or PDFs in the playlist queue.
-   - **How**: Sum `len(item['text']) / 14.5` across `self.queue_items` in `QueueManagerWindow._rebuild_list()` and format with `format_duration_with_speed()`.
+9. **Per-Item Estimated Duration Pill Inside Each Queue Row** — Priority 74% (High value) [Professionalism]
+   - **What**: Display a compact right-aligned estimated duration label (e.g. `~1:40 (0:50)`) inside each individual item row in `QueueManagerWindow`, matching the header total.
+   - **Why**: Helps you decide which queued article to listen to next when you only have a few minutes available.
+   - **How**: In `QueueManagerWindow._rebuild_list()`, compute `max(1.2, len(text) / 14.5)` per item and render a muted duration badge beside the item title.
    - **Status**: ⏳ Unimplemented
-   - **Reason Deferred**: Scoped strictly to the floating player HUD's `lbl_duration` per this request; queue-wide ETA is a clean follow-up.
+   - **Reason Deferred**: Header queue runtime summary covers overall listening time first while keeping each 368px queue row uncluttered.
 
-10. **Auto `H:MM:SS` Formatting for Passages Over 60 Minutes** — Priority 60% (Nice to have) [Best practices]
-    - **What**: Upgrade `format_time()` to switch seamlessly to `H:MM:SS` format when audio exceeds 60 minutes (`>= 3600s`) so long audiobooks display `1:10:00 (35:00)` instead of `70:00 (35:00)`.
-    - **Why**: Long PDFs or EPUB chapters can easily exceed an hour; `H:MM:SS` is far easier to read than 3-digit minute counts.
-    - **How**: Update `format_time()` in `tts_hud.py` to emit `f'{hrs}:{mins:02d}:{secs:02d}'` when `total >= 3600`.
+10. **Optional Speed-Adjusted Elapsed Time Mode (`0:15 / 1:00 @ 2x`)** — Priority 70% (High value) [Professionalism]
+    - **What**: Optionally scale `lbl_current` (elapsed time) by playback speed as well when in remaining/speed-focused view, so both left and right timestamps reflect real wall-clock minutes spent and remaining.
+    - **Why**: Some podcast and audiobook listeners prefer seeing how much real clock time they have spent listening rather than raw audio-track position.
+    - **How**: Add a right-click option on `lbl_current` toggling wall-clock elapsed (`cur / spd`) vs track position (`cur`).
     - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: Kept `format_time()` unchanged so existing `M:SS` assertions remain 100% backward compatible until long-form audiobook formatting is requested.
+    - **Reason Deferred**: Keeping `lbl_current` as exact track position ensures scrubber timestamps always match transcript/subtitle audio offsets by default.

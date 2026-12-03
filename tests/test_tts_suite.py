@@ -2727,8 +2727,10 @@ def test_doctor_health_and_permission_audit_and_fix(tmp_path):
 
 
 def test_speed_adjusted_total_duration_display(tmp_path, monkeypatch):
-    """Verify total duration shows speed-adjusted finish time in parentheses when speed != 1.0x
-    (e.g., `2:00 (1:00)` at 2.0x) and updates immediately when cycling or stepping speed."""
+    """Verify H:MM:SS formatting, speed-adjusted total duration `2:00 (1:00)`, color tint cues,
+    clickable remaining countdown `-0:45`, wall-clock ETA tooltip, and queue runtime summary."""
+    from PyQt6.QtCore import QPointF, Qt
+    from PyQt6.QtGui import QMouseEvent
     from PyQt6.QtWidgets import QApplication
     _app = QApplication.instance() or QApplication([])
     import tts_hud
@@ -2737,13 +2739,26 @@ def test_speed_adjusted_total_duration_display(tmp_path, monkeypatch):
         MPVTimelineController,
         QueueManagerWindow,
         format_duration_with_speed,
+        format_duration_with_speed_html,
+        format_time,
     )
 
+    # 1. H:MM:SS formatting for >= 60 min passages while preserving M:SS under 60 min
+    assert format_time(4200.0) == '1:10:00'
+    assert format_time(3661.0) == '1:01:01'
+    assert format_duration_with_speed(4200.0, 2.0) == '1:10:00 (35:00)'
     assert format_duration_with_speed(120.0, 2.0) == '2:00 (1:00)'
     assert format_duration_with_speed(120.0, 1.5) == '2:00 (1:20)'
     assert format_duration_with_speed(120.0, 0.75) == '2:00 (2:40)'
     assert format_duration_with_speed(120.0, 1.0) == '2:00'
     assert format_duration_with_speed(0.0, 2.0) == '0:00'
+
+    # 2. Color-tinted HTML for faster vs slower playback
+    html_fast = format_duration_with_speed_html(120.0, 2.0, theme='dark')
+    assert '#818CF8' in html_fast and '(1:00)' in html_fast
+    html_slow = format_duration_with_speed_html(120.0, 0.75, theme='dark')
+    assert '#F59E0B' in html_slow and '(2:40)' in html_slow
+    assert format_duration_with_speed_html(120.0, 1.0, theme='dark') == '2:00'
 
     monkeypatch.setattr(tts_hud, 'CONFIG_DIR', str(tmp_path))
     monkeypatch.setattr('tts_text_processor.CONFIG_DIR', str(tmp_path))
@@ -2752,29 +2767,63 @@ def test_speed_adjusted_total_duration_display(tmp_path, monkeypatch):
 
     ctrl = MPVTimelineController()
     ctrl.total_duration = 120.0
+    ctrl.current_time = 30.0
     ctrl.speed = 1.0
     qw = QueueManagerWindow()
+    qw.queue_items = [
+        {'id': '1', 'title': 'Doc 1', 'text': 'a' * 1450},  # ~100s
+        {'id': '2', 'title': 'Doc 2', 'text': 'b' * 290},   # ~20s -> total ~120s (2:00)
+    ]
+    qw._rebuild_list()
+
     player = FloatingPlayerWindow(ctrl, qw, config_dir=str(tmp_path))
     player.show()
 
-    player._refresh_duration_label(dur=120.0, speed=1.0)
-    assert player.lbl_duration.text() == '2:00'
+    player._refresh_duration_label(dur=120.0, speed=1.0, cur=30.0)
+    assert player.duration_display_text == '2:00'
+    assert 'Finishes at ' in player.lbl_duration.toolTip()
 
-    # Cycle speed 1.0x -> 1.25x -> 1.5x -> 1.75x -> 2.0x and verify instant label update
+    # 3. Cycle/step speed updates both HUD duration label & Queue header runtime immediately
     player._cycle_speed()
     assert ctrl.speed == 1.25
-    assert player.lbl_duration.text() == '2:00 (1:36)'
+    assert player.duration_display_text == '2:00 (1:36)'
 
     player._cycle_speed()
     assert ctrl.speed == 1.5
-    assert player.lbl_duration.text() == '2:00 (1:20)'
+    assert player.duration_display_text == '2:00 (1:20)'
 
     player._step_speed(2)  # 1.5 -> 2.0
     assert ctrl.speed == 2.0
-    assert player.lbl_duration.text() == '2:00 (1:00)'
+    assert player.duration_display_text == '2:00 (1:00)'
+    assert ('#818CF8' in player.lbl_duration.text()) or ('#4F46E5' in player.lbl_duration.text())
     assert '2x' in player.lbl_duration.toolTip()
     assert '1:00' in player.lbl_duration.toolTip()
+    assert 'Finishes at ' in player.lbl_duration.toolTip()
     assert player.width() == 315
+
+    # Queue runtime header synced to 2.0x speed (~2:00 (1:00))
+    assert qw.runtime_lbl.isHidden() is False
+    assert qw._runtime_plain_text == '~2:00 (1:00)'
+    assert ('#818CF8' in qw.runtime_lbl.text()) or ('#4F46E5' in qw.runtime_lbl.text())
+
+    # 4. Left-clicking lbl_duration toggles speed-adjusted remaining countdown: (120 - 30) / 2.0 = 45s -> -0:45
+    ev_click = QMouseEvent(
+        QMouseEvent.Type.MouseButtonPress,
+        QPointF(5.0, 5.0),
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    player._on_duration_clicked(ev_click)
+    assert player._show_remaining_time is True
+    assert player.duration_display_text == '-0:45'
+    assert 'Remaining: 1:30' in player.lbl_duration.toolTip()
+    assert 'Finishes at ' in player.lbl_duration.toolTip()
+
+    # Clicking again toggles back to total duration `2:00 (1:00)`
+    player._on_duration_clicked(ev_click)
+    assert player._show_remaining_time is False
+    assert player.duration_display_text == '2:00 (1:00)'
 
     player.hide()
 

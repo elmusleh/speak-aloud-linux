@@ -178,3 +178,11 @@
 - [x] 1. Added `format_duration_with_speed()` and `FloatingPlayerWindow._refresh_duration_label()` displaying `2:00 (1:00)` when `btn_speed != 1.0x` (`tts_hud.py`)
 - [x] 2. Wired instant duration label updates across click-cycle, scroll-wheel, context menu, keyboard stepping, and hover preview tooltips (`tts_hud.py`)
 - [x] 3. Added `test_speed_adjusted_total_duration_display` in `tests/test_tts_suite.py` (86 total; 82/82 sandbox-runnable passing)
+
+## Phase 22: Duration Polish — H:MM:SS, Color Cue, Clickable Countdown, ETA & Queue Runtime
+- [x] 1. Upgraded `format_time()` to auto-format >=60m passages as `H:MM:SS` (`tts_hud.py`)
+- [x] 2. Added theme-aware color tinting (`format_duration_with_speed_html`) for faster/slower speed-adjusted durations (`tts_hud.py`)
+- [x] 3. Made `lbl_duration` clickable to toggle between total duration `2:00 (1:00)` and live speed-adjusted remaining countdown `-0:45` (`tts_hud.py`)
+- [x] 4. Added wall-clock finish ETA (`Finishes at HH:MM`) inside `lbl_duration` hover tooltip (`tts_hud.py`)
+- [x] 5. Added live speed-synced queue total runtime summary `~total (speed_adjusted)` in `QueueManagerWindow` header (`tts_hud.py`)
+- [x] 6. Verified all 82 sandbox-runnable tests passing (86 total) in `tests/test_tts_suite.py`

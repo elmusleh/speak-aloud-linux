@@ -7,6 +7,7 @@ Inspired by obsidian-edge-tts (FloatingPlayerUI.tsx, ChunkedProgressUI.tsx,
 QueueManagerUI.tsx) and crafted for Linux desktops using PyQt6 + QtSvg.
 """
 
+import datetime
 import html
 import json
 import os
@@ -223,6 +224,11 @@ def format_time(seconds: float) -> str:
     if seconds is None or seconds < 0 or seconds == float('inf'):
         return '0:00'
     total = int(round(seconds))
+    if total >= 3600:
+        hrs = total // 3600
+        mins = (total % 3600) // 60
+        secs = total % 60
+        return f'{hrs}:{mins:02d}:{secs:02d}'
     mins = total // 60
     secs = total % 60
     return f'{mins}:{secs:02d}'
@@ -242,6 +248,27 @@ def format_duration_with_speed(seconds: float, speed: float = 1.0) -> str:
         return base
     adjusted = seconds / spd
     return f'{base} ({format_time(adjusted)})'
+
+
+def format_duration_with_speed_html(seconds: float, speed: float = 1.0, theme: str = 'dark') -> str:
+    """Format total duration with a subtle color cue on the parenthesized speed-adjusted
+    finish time (indigo/emerald tint when faster >1.0x, amber when slower <1.0x)."""
+    base = format_time(seconds)
+    if seconds is None or seconds <= 0 or seconds == float('inf'):
+        return base
+    try:
+        spd = float(speed)
+    except (TypeError, ValueError):
+        spd = 1.0
+    if spd <= 0.0 or abs(spd - 1.0) < 0.01:
+        return base
+    adj_str = format_time(seconds / spd)
+    is_light = (theme == 'light')
+    if spd > 1.0:
+        tint = '#4F46E5' if is_light else '#818CF8'
+    else:
+        tint = '#D97706' if is_light else '#F59E0B'
+    return f'{base} <span style="color: {tint}; font-weight: 600;">({adj_str})</span>'
 
 
 def load_ui_positions() -> dict:
@@ -2144,6 +2171,7 @@ class QueueManagerWindow(QWidget):
         self.queue_items: List[dict] = []
         self.current_index: int = -1
         self.is_playing_from_queue: bool = False
+        self.playback_speed: float = 1.0
         self._last_mtime: float = 0.0
         self._current_theme: str = ''
 
@@ -2179,6 +2207,12 @@ class QueueManagerWindow(QWidget):
         self.count_badge = QLabel('0')
         self.count_badge.setObjectName('queueCountBadge')
         h_layout.addWidget(self.count_badge)
+
+        self.runtime_lbl = QLabel('')
+        self.runtime_lbl.setObjectName('queueRuntimeLabel')
+        self.runtime_lbl.setStyleSheet('color: #9CA3AF; font-size: 11px; font-weight: 500;')
+        self.runtime_lbl.setVisible(False)
+        h_layout.addWidget(self.runtime_lbl)
         h_layout.addStretch(1)
 
         # Header Mini Buttons
@@ -2313,6 +2347,51 @@ class QueueManagerWindow(QWidget):
         except Exception:
             pass
 
+    def estimate_total_duration(self) -> float:
+        """Estimate total base listening duration (seconds at 1.0x) across all queued items."""
+        total = 0.0
+        for item in self.queue_items:
+            txt = str(item.get('text', '') or '')
+            if txt.strip():
+                total += max(1.2, len(txt) / 14.5)
+        return total
+
+    def set_playback_speed(self, speed: float) -> None:
+        """Update queue runtime header display when player playback speed changes."""
+        try:
+            spd = round(max(0.25, min(3.0, float(speed))), 2)
+        except (TypeError, ValueError):
+            spd = 1.0
+        if abs(spd - getattr(self, 'playback_speed', 1.0)) >= 0.01:
+            self.playback_speed = spd
+            self._update_runtime_summary()
+
+    def _update_runtime_summary(self) -> None:
+        if not hasattr(self, 'runtime_lbl'):
+            return
+        if not self.queue_items:
+            self.runtime_lbl.setText('')
+            self.runtime_lbl.setVisible(False)
+            self._runtime_plain_text = ''
+            return
+        est_sec = self.estimate_total_duration()
+        spd = getattr(self, 'playback_speed', 1.0) or 1.0
+        theme = getattr(self, '_current_theme', 'dark')
+        plain = f"~{format_duration_with_speed(est_sec, spd)}"
+        self._runtime_plain_text = plain
+        self.runtime_lbl.setTextFormat(Qt.TextFormat.RichText)
+        self.runtime_lbl.setText(f"~{format_duration_with_speed_html(est_sec, spd, theme=theme)}")
+        self.runtime_lbl.setStyleSheet(
+            f"color: {'#475569' if theme == 'light' else '#9CA3AF'}; font-size: 11px; font-weight: 500;"
+        )
+        if abs(spd - 1.0) >= 0.01:
+            self.runtime_lbl.setToolTip(
+                f"Estimated queue total: ~{format_time(est_sec)} · At {spd:g}x speed: ~{format_time(est_sec / spd)}"
+            )
+        else:
+            self.runtime_lbl.setToolTip(f"Estimated queue total: ~{format_time(est_sec)}")
+        self.runtime_lbl.setVisible(True)
+
     def _rebuild_list(self):
         while self.list_layout.count():
             child = self.list_layout.takeAt(0)
@@ -2320,6 +2399,7 @@ class QueueManagerWindow(QWidget):
                 child.widget().deleteLater()
 
         self.count_badge.setText(str(len(self.queue_items)))
+        self._update_runtime_summary()
         has_items = len(self.queue_items) > 0
         self.btn_play_all.setVisible(has_items)
         self.btn_clear.setVisible(has_items)
@@ -3063,6 +3143,11 @@ class FloatingPlayerWindow(QWidget):
         self.lbl_duration = QLabel('0:00')
         self.lbl_duration.setObjectName('timeLabel')
         self.lbl_duration.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.lbl_duration.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_duration.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.lbl_duration.mousePressEvent = self._on_duration_clicked
+        self._show_remaining_time: bool = False
+        self._duration_plain_text: str = '0:00'
         progress_row.addWidget(self.lbl_duration)
 
         # Minimize Floating Player to Traybar (x)
@@ -3743,20 +3828,82 @@ class FloatingPlayerWindow(QWidget):
         except Exception:
             pass
 
-    def _refresh_duration_label(self, dur: Optional[float] = None, speed: Optional[float] = None):
-        """Update `lbl_duration` with total audio duration and speed-adjusted time in parentheses
-        (e.g. `2:00 (1:00)` at 2x speed), plus a clear tooltip."""
+    @property
+    def duration_display_text(self) -> str:
+        """Plain-text representation of the current duration/remaining display."""
+        return getattr(self, '_duration_plain_text', '0:00')
+
+    def _on_duration_clicked(self, event):
+        """Toggle `lbl_duration` between total duration `2:00 (1:00)` and speed-adjusted remaining `-0:45`."""
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._show_remaining_time = not getattr(self, '_show_remaining_time', False)
+            self._refresh_duration_label()
+            event.accept()
+            return
+        event.ignore()
+
+    def _refresh_duration_label(
+        self,
+        dur: Optional[float] = None,
+        speed: Optional[float] = None,
+        cur: Optional[float] = None,
+    ):
+        """Update `lbl_duration` with:
+        - Total mode: `2:00 (1:00)` with subtle color tint on parenthesized speed time
+        - Remaining mode (click to toggle): `-0:45` real-time countdown at active speed
+        - Hover tooltip with wall-clock finish ETA (`Finishes at HH:MM`)
+        Also keeps `queue_window`'s runtime summary synchronized with current speed."""
         if not hasattr(self, 'lbl_duration'):
             return
         d = self.controller.total_duration if dur is None else dur
         s = self.controller.speed if speed is None else speed
-        self.lbl_duration.setText(format_duration_with_speed(d, s))
-        if d and d > 0 and s and s > 0 and abs(s - 1.0) >= 0.01:
-            self.lbl_duration.setToolTip(
-                f"Total audio: {format_time(d)} · At {s:g}x speed: {format_time(d / s)}"
-            )
+        c = self.controller.current_time if cur is None else cur
+        try:
+            spd = float(s) if s and float(s) > 0 else 1.0
+        except (TypeError, ValueError):
+            spd = 1.0
+        theme = getattr(self, '_current_theme', 'dark')
+        is_light = (theme == 'light')
+
+        # Sync queue runtime summary header with live playback speed
+        if hasattr(self, 'queue_window') and hasattr(self.queue_window, 'set_playback_speed'):
+            self.queue_window.set_playback_speed(spd)
+
+        rem_raw = max(0.0, float(d or 0.0) - float(c or 0.0))
+        rem_wall = rem_raw / spd if d and d > 0 else 0.0
+
+        eta_suffix = ''
+        if d and d > 0 and rem_wall > 0.5:
+            eta_dt = datetime.datetime.now() + datetime.timedelta(seconds=rem_wall)
+            eta_suffix = f" · Finishes at {eta_dt.strftime('%H:%M')}"
+
+        if getattr(self, '_show_remaining_time', False) and d and d > 0:
+            rem_str = f'-{format_time(rem_wall)}'
+            self._duration_plain_text = rem_str
+            if abs(spd - 1.0) >= 0.01:
+                tint = ('#4F46E5' if is_light else '#818CF8') if spd > 1.0 else ('#D97706' if is_light else '#F59E0B')
+                self.lbl_duration.setText(f'<span style="color: {tint}; font-weight: 600;">{rem_str}</span>')
+                self.lbl_duration.setToolTip(
+                    f"Remaining: {format_time(rem_raw)} · At {spd:g}x speed: {format_time(rem_wall)}{eta_suffix}\nClick for total duration"
+                )
+            else:
+                self.lbl_duration.setText(rem_str)
+                self.lbl_duration.setToolTip(
+                    f"Remaining: {format_time(rem_raw)}{eta_suffix}\nClick for total duration"
+                )
         else:
-            self.lbl_duration.setToolTip(f"Total audio: {format_time(d)}")
+            self._duration_plain_text = format_duration_with_speed(d, spd)
+            self.lbl_duration.setText(format_duration_with_speed_html(d, spd, theme=theme))
+            if d and d > 0 and abs(spd - 1.0) >= 0.01:
+                self.lbl_duration.setToolTip(
+                    f"Total audio: {format_time(d)} · At {spd:g}x speed: {format_time(d / spd)}{eta_suffix}\nClick for remaining countdown"
+                )
+            elif d and d > 0:
+                self.lbl_duration.setToolTip(
+                    f"Total audio: {format_time(d)}{eta_suffix}\nClick for remaining countdown"
+                )
+            else:
+                self.lbl_duration.setToolTip("Total audio: 0:00")
 
     def _on_speed_wheel(self, event):
         """Allow fine-grained speed adjustment via scroll wheel over the speed pill (+/- 0.05x)."""
@@ -3975,7 +4122,7 @@ class FloatingPlayerWindow(QWidget):
         pct = data['overall_progress']
         is_buffering = bool(data.get('is_buffering', False))
 
-        self._refresh_duration_label(dur=dur, speed=raw_spd)
+        self._refresh_duration_label(dur=dur, speed=raw_spd, cur=cur)
         if not self.slider.is_dragging():
             self.lbl_current.setText(format_time(cur))
             if dur > 0:
@@ -4173,6 +4320,8 @@ class FloatingPlayerWindow(QWidget):
         if self.slider.is_dragging() and self.controller.total_duration > 0:
             preview_t = (val / 1000.0) * self.controller.total_duration
             self.lbl_current.setText(format_time(preview_t))
+            if getattr(self, '_show_remaining_time', False):
+                self._refresh_duration_label(dur=self.controller.total_duration, speed=self.controller.speed, cur=preview_t)
 
     def _on_seek_requested(self, ratio: float):
         if self.controller.total_duration > 0:
