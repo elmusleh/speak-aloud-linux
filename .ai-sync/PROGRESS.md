@@ -173,3 +173,8 @@
 - [x] 5. Per-session `🌐 Re-speak Language` override submenu and `re_speak_with_lang()` in `tts_hud.py`
 - [x] 6. Self-check health & permission audit CLI (`speak.sh --doctor [--fix]`, `run_doctor_audit()` in `tts_text_processor.py`)
 - [x] 7. Added 6 automated test suites in `tests/test_tts_suite.py` (85 total; 81/81 sandbox-runnable passing, `py_compile` & `shellcheck` clean)
+
+## Phase 21: Speed-Adjusted Total Duration Display
+- [x] 1. Added `format_duration_with_speed()` and `FloatingPlayerWindow._refresh_duration_label()` displaying `2:00 (1:00)` when `btn_speed != 1.0x` (`tts_hud.py`)
+- [x] 2. Wired instant duration label updates across click-cycle, scroll-wheel, context menu, keyboard stepping, and hover preview tooltips (`tts_hud.py`)
+- [x] 3. Added `test_speed_adjusted_total_duration_display` in `tests/test_tts_suite.py` (86 total; 82/82 sandbox-runnable passing)

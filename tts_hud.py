@@ -228,6 +228,22 @@ def format_time(seconds: float) -> str:
     return f'{mins}:{secs:02d}'
 
 
+def format_duration_with_speed(seconds: float, speed: float = 1.0) -> str:
+    """Format total audio duration, appending speed-adjusted finish time in parentheses
+    when playback speed differs from 1.0x (e.g., `2:00 (1:00)` at `2.0x`)."""
+    base = format_time(seconds)
+    if seconds is None or seconds <= 0 or seconds == float('inf'):
+        return base
+    try:
+        spd = float(speed)
+    except (TypeError, ValueError):
+        spd = 1.0
+    if spd <= 0.0 or abs(spd - 1.0) < 0.01:
+        return base
+    adjusted = seconds / spd
+    return f'{base} ({format_time(adjusted)})'
+
+
 def load_ui_positions() -> dict:
     try:
         with open(POSITIONS_FILE, 'r', encoding='utf-8') as f:
@@ -3727,6 +3743,21 @@ class FloatingPlayerWindow(QWidget):
         except Exception:
             pass
 
+    def _refresh_duration_label(self, dur: Optional[float] = None, speed: Optional[float] = None):
+        """Update `lbl_duration` with total audio duration and speed-adjusted time in parentheses
+        (e.g. `2:00 (1:00)` at 2x speed), plus a clear tooltip."""
+        if not hasattr(self, 'lbl_duration'):
+            return
+        d = self.controller.total_duration if dur is None else dur
+        s = self.controller.speed if speed is None else speed
+        self.lbl_duration.setText(format_duration_with_speed(d, s))
+        if d and d > 0 and s and s > 0 and abs(s - 1.0) >= 0.01:
+            self.lbl_duration.setToolTip(
+                f"Total audio: {format_time(d)} · At {s:g}x speed: {format_time(d / s)}"
+            )
+        else:
+            self.lbl_duration.setToolTip(f"Total audio: {format_time(d)}")
+
     def _on_speed_wheel(self, event):
         """Allow fine-grained speed adjustment via scroll wheel over the speed pill (+/- 0.05x)."""
         delta = event.angleDelta().y()
@@ -3736,6 +3767,7 @@ class FloatingPlayerWindow(QWidget):
             self.controller.set_speed(new_spd)
             eff = round(new_spd * getattr(self.controller, 'active_rate_mult', 1.0), 2)
             self.btn_speed.setText(f"{eff:g}x")
+            self._refresh_duration_label(speed=self.controller.speed)
             event.accept()
             return
         event.ignore()
@@ -3943,7 +3975,7 @@ class FloatingPlayerWindow(QWidget):
         pct = data['overall_progress']
         is_buffering = bool(data.get('is_buffering', False))
 
-        self.lbl_duration.setText(format_time(dur))
+        self._refresh_duration_label(dur=dur, speed=raw_spd)
         if not self.slider.is_dragging():
             self.lbl_current.setText(format_time(cur))
             if dur > 0:
@@ -4214,6 +4246,7 @@ class FloatingPlayerWindow(QWidget):
             next_speed = self.SPEED_STEPS[0]
         self.controller.set_speed(next_speed)
         self.btn_speed.setText(f"{next_speed:g}x")
+        self._refresh_duration_label(speed=self.controller.speed)
 
     def _show_speed_menu(self, pos: QPoint):
         is_light = getattr(self, '_current_theme', '') == 'light'
@@ -4257,7 +4290,8 @@ class FloatingPlayerWindow(QWidget):
             act = menu.addAction(label)
             act.triggered.connect(lambda _, spd=s: (
                 self.controller.set_speed(spd),
-                self.btn_speed.setText(f"{spd:g}x")
+                self.btn_speed.setText(f"{spd:g}x"),
+                self._refresh_duration_label(speed=self.controller.speed),
             ))
 
         menu.addSeparator()
@@ -4373,6 +4407,7 @@ class FloatingPlayerWindow(QWidget):
         next_speed = self.SPEED_STEPS[new_idx]
         self.controller.set_speed(next_speed)
         self.btn_speed.setText(f"{next_speed:g}x")
+        self._refresh_duration_label(speed=self.controller.speed)
 
     def _toggle_transcript(self):
         play_haptic_click()
@@ -4570,13 +4605,15 @@ class FloatingPlayerWindow(QWidget):
         comp_cnt = sum(1 for s in statuses if s == 'completed')
         buf_summary = f"  [Buffered {comp_cnt}/{len(statuses)}]" if statuses and comp_cnt < len(statuses) else ''
 
+        spd_now = getattr(self.controller, 'speed', 1.0) or 1.0
+        dur_disp = format_duration_with_speed(tot, spd_now)
         if snippet:
             if len(snippet) > 85:
                 snippet = snippet[:82].rstrip() + '…'
-            time_str = f"{format_time(target_sec)} / {format_time(tot)}"
+            time_str = f"{format_time(target_sec)} / {dur_disp}"
             tip = f"⏱ {time_str} (#{target_idx + 1}{st_label}){buf_summary}\n[{lang}] {snippet}"
         else:
-            tip = f"⏱ {format_time(target_sec)} / {format_time(tot)}{buf_summary}"
+            tip = f"⏱ {format_time(target_sec)} / {dur_disp}{buf_summary}"
 
         QToolTip.showText(global_pos, tip, self.slider)
 

@@ -596,3 +596,38 @@ This document tracks all **Post-Implementation Suggestions** generated across de
    - **How**: Track `_prev_stream_token` + rotation timestamp inside `AsyncSynthServer._jittered_keepalive_loop()` and atomically rewrite `$RUNTIME_DIR/stream_info.json` (`0600`).
    - **Status**: ⏳ Unimplemented
    - **Reason Deferred**: The token is already confined to `127.0.0.1` inside a `0700` user-only runtime directory with `0600` file permissions; daily rotation is defense-in-depth polish.
+
+6. **Clickable Speed-Adjusted Remaining Countdown (`-0:45`) on `lbl_duration`** — Priority 84% (High value) [Professionalism]
+   - **What**: Allow clicking `lbl_duration` to toggle between total duration `2:00 (1:00)` and real-time remaining countdown `-0:45` adjusted for current playback speed.
+   - **Why**: While listening to a long article mid-way through, seeing exactly how many seconds remain at `1.75x` or `2x` is often more immediately useful than total duration.
+   - **How**: Make `lbl_duration` handle `mousePressEvent` toggling `self._show_remaining_time`, rendering `f"-{format_time(max(0.0, (dur - cur) / spd))}"` when active.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Awaiting user preference; total duration `2:00 (1:00)` directly matches the requested format cleanly without extra click state.
+
+7. **Subtle Color Cue on Parenthesized Speed-Adjusted Time (Faster vs Slower)** — Priority 76% (High value) [Professionalism]
+   - **What**: Render the parenthesized duration in a muted indigo/emerald tint when sped up (`>1.0x`) and subtle amber when slowed down (`<1.0x`) via rich-text HTML in `lbl_duration`.
+   - **Why**: Makes the base duration and adjusted finish time visually distinct at a single glance on the compact 315px HUD.
+   - **How**: Format `lbl_duration` with `<span>` styling tinted according to `speed > 1.0` vs `speed < 1.0`.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Plain monochrome `2:00 (1:00)` keeps clean Qt text behavior and high contrast across both light and dark themes; tinted styling can be opted into next.
+
+8. **Wall-Clock Finish ETA in Duration Tooltip (`Finishes at 14:32`)** — Priority 71% (High value) [Best practices]
+   - **What**: Include the real local clock time when playback will finish (e.g. `Finishes at 14:32`) inside `lbl_duration`'s hover tooltip based on remaining duration divided by `btn_speed`.
+   - **Why**: Helps you know at a glance if you can finish listening to an article before a meeting or break starts.
+   - **How**: Compute `datetime.datetime.now() + datetime.timedelta(seconds=max(0.0, (dur - cur) / spd))` inside `_refresh_duration_label()` and append `· ETA HH:MM` to the tooltip.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Keeping the tooltip concise (`Total audio: 2:00 · At 2x speed: 1:00`) avoids ticking clock churn; easy to add whenever desired.
+
+9. **Queue Total Speed-Adjusted Runtime Summary in Playback Queue Header** — Priority 66% (Nice to have) [Professionalism]
+   - **What**: Show total estimated listening time across all queued passages in `QueueManagerWindow` alongside the speed-adjusted finish time (e.g. `4 items · ~8:30 (4:15 @ 2x)`).
+   - **Why**: Gives the same speed-aware time clarity when stacking multiple articles or PDFs in the playlist queue.
+   - **How**: Sum `len(item['text']) / 14.5` across `self.queue_items` in `QueueManagerWindow._rebuild_list()` and format with `format_duration_with_speed()`.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Scoped strictly to the floating player HUD's `lbl_duration` per this request; queue-wide ETA is a clean follow-up.
+
+10. **Auto `H:MM:SS` Formatting for Passages Over 60 Minutes** — Priority 60% (Nice to have) [Best practices]
+    - **What**: Upgrade `format_time()` to switch seamlessly to `H:MM:SS` format when audio exceeds 60 minutes (`>= 3600s`) so long audiobooks display `1:10:00 (35:00)` instead of `70:00 (35:00)`.
+    - **Why**: Long PDFs or EPUB chapters can easily exceed an hour; `H:MM:SS` is far easier to read than 3-digit minute counts.
+    - **How**: Update `format_time()` in `tts_hud.py` to emit `f'{hrs}:{mins:02d}:{secs:02d}'` when `total >= 3600`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Kept `format_time()` unchanged so existing `M:SS` assertions remain 100% backward compatible until long-form audiobook formatting is requested.

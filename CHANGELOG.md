@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-03
+
+- **Speed-Adjusted Total Duration Display in Floating HUD (`tts_hud.py`, `tests/test_tts_suite.py`)**:
+  - Added `format_duration_with_speed(seconds, speed)` and `FloatingPlayerWindow._refresh_duration_label()` so `lbl_duration` displays the speed-adjusted finish duration in parentheses next to the base total time whenever playback speed differs from `1.0x` (e.g., `2:00 (1:00)` at `2x`, `2:00 (1:20)` at `1.5x`, `2:00 (2:40)` at `0.75x`, and clean `2:00` at `1.0x`).
+  - Wired instant updates on speed click cycle, scroll-wheel fine adjustment, right-click speed menu selection, keyboard speed stepping (`[`/`]`), and scrubber hover preview tooltips, plus a descriptive `lbl_duration` tooltip.
+  - Added unit test `test_speed_adjusted_total_duration_display` in `tests/test_tts_suite.py` (86 total tests; 82/82 sandbox-runnable tests passing).
+
 ## 2026-12-02
 
 - **Phase 20: Inline Bilingual Quote Switching, Localhost HTTP Chunked Streaming, Piper Warm Pool, Global HUD IPC Shortcuts, Language Override & Health Doctor (`tts_text_processor.py`, `tts_synth_worker.py`, `tts-daemon.py`, `tts_hud.py`, `speak.sh`, `setup-tts-shortcuts.sh`, `tests/test_tts_suite.py`)**:

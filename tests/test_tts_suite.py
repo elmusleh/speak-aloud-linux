@@ -2726,6 +2726,60 @@ def test_doctor_health_and_permission_audit_and_fix(tmp_path):
     assert len(after['fixed']) >= 5
 
 
+def test_speed_adjusted_total_duration_display(tmp_path, monkeypatch):
+    """Verify total duration shows speed-adjusted finish time in parentheses when speed != 1.0x
+    (e.g., `2:00 (1:00)` at 2.0x) and updates immediately when cycling or stepping speed."""
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+    import tts_hud
+    from tts_hud import (
+        FloatingPlayerWindow,
+        MPVTimelineController,
+        QueueManagerWindow,
+        format_duration_with_speed,
+    )
+
+    assert format_duration_with_speed(120.0, 2.0) == '2:00 (1:00)'
+    assert format_duration_with_speed(120.0, 1.5) == '2:00 (1:20)'
+    assert format_duration_with_speed(120.0, 0.75) == '2:00 (2:40)'
+    assert format_duration_with_speed(120.0, 1.0) == '2:00'
+    assert format_duration_with_speed(0.0, 2.0) == '0:00'
+
+    monkeypatch.setattr(tts_hud, 'CONFIG_DIR', str(tmp_path))
+    monkeypatch.setattr('tts_text_processor.CONFIG_DIR', str(tmp_path))
+    monkeypatch.setattr(tts_hud, 'WORK_DIR', str(tmp_path / 'work'))
+    monkeypatch.setattr(tts_hud, 'MPV_SOCKET', str(tmp_path / 'nonexistent.sock'))
+
+    ctrl = MPVTimelineController()
+    ctrl.total_duration = 120.0
+    ctrl.speed = 1.0
+    qw = QueueManagerWindow()
+    player = FloatingPlayerWindow(ctrl, qw, config_dir=str(tmp_path))
+    player.show()
+
+    player._refresh_duration_label(dur=120.0, speed=1.0)
+    assert player.lbl_duration.text() == '2:00'
+
+    # Cycle speed 1.0x -> 1.25x -> 1.5x -> 1.75x -> 2.0x and verify instant label update
+    player._cycle_speed()
+    assert ctrl.speed == 1.25
+    assert player.lbl_duration.text() == '2:00 (1:36)'
+
+    player._cycle_speed()
+    assert ctrl.speed == 1.5
+    assert player.lbl_duration.text() == '2:00 (1:20)'
+
+    player._step_speed(2)  # 1.5 -> 2.0
+    assert ctrl.speed == 2.0
+    assert player.lbl_duration.text() == '2:00 (1:00)'
+    assert '2x' in player.lbl_duration.toolTip()
+    assert '1:00' in player.lbl_duration.toolTip()
+    assert player.width() == 315
+
+    player.hide()
+
+
+
 
 
 
