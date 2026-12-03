@@ -25,7 +25,7 @@ After each implementation, give the user up to 9 NEW potential improvements or n
 Whenever post-implementation suggestions are generated or mentioned after completing an implementation:
 1. **Always Update `SUGGESTIONS.md` Immediately**: Every single suggestion provided in your response MUST simultaneously be written to `SUGGESTIONS.md` under `### Post-Implementation Suggestions`. Never mention suggestions to the user without adding them to the ledger.
 2. **Document Unimplemented Items & Reasons**: For every unimplemented suggestion, record its Title, Priority, Category, What/Why/How, Status (`⏳ Unimplemented`), and an explicit **Reason Deferred** explaining why it hasn't been implemented yet (e.g., pending user approval/prioritization, environment/hardware dependencies, performance trade-offs, or scheduled for future scope).
-3. **Update Implemented Items**: When an item from the suggestions ledger is implemented, update its status to `[x] / ✅ Implemented` in the archive section with the commit hash or phase reference.
+3. **Delete Implemented Items**: When an item from the suggestions ledger is implemented, **delete its entry from `SUGGESTIONS.md`** (do not mark it as done and do not keep an archive section — git commits and `CHANGELOG.md` already record completed work).
 4. **Commit with Implementation**: Always stage and commit `SUGGESTIONS.md` alongside code changes and `CHANGELOG.md` before reporting back.
 
 

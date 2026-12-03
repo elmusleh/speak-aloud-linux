@@ -2,6 +2,10 @@
 
 ## 2026-12-03
 
+- **Docs: Prune Completed Archive from `SUGGESTIONS.md` & Align `AGENTS.md` (`SUGGESTIONS.md`, `AGENTS.md`)**:
+  - Removed the legacy `## Implemented Suggestions Archive` section and remaining completed/obsolete entries (`#39`, `#40`, `#44`, `#56`) from `SUGGESTIONS.md` so the ledger contains only unimplemented/deferred items (63 pending items, cleanly numbered `1..63`), leaving completed work exclusively in `CHANGELOG.md` and git history.
+  - Updated `speak-aloud-linux/AGENTS.md` to match `~/AGENTS.md` precedence: delete implemented entries from `SUGGESTIONS.md` instead of archiving them.
+
 - **Phase 22: Speed-Adjusted Countdown, Color-Tinted Duration, Wall-Clock ETA, H:MM:SS & Queue Runtime Summary (`tts_hud.py`, `tests/test_tts_suite.py`)**:
   - **Auto `H:MM:SS` Formatting (`format_time`)**: Passages ≥60 minutes now automatically render as `H:MM:SS` (e.g. `1:10:00 (35:00)` at `2x`) while keeping `M:SS` under an hour.
   - **Theme-Aware Speed Color Cues (`format_duration_with_speed_html`)**: Parenthesized speed-adjusted durations tint subtly indigo (`#818CF8` dark / `#4F46E5` light) when sped up (`>1.0x`) and amber (`#F59E0B` dark / `#D97706` light) when slowed down (`<1.0x`).
