@@ -1,18 +1,19 @@
 ---
 last_agent: Antigravity
-timestamp: 2026-12-29T16:00:00+01:00
+timestamp: 2026-12-29T22:55:00+01:00
 status: completed
-current_phase: "Movie Subtitles (CC) Fixed + Visual Searchable Settings Studio Refactor Complete"
-current_task: "Fixed all 5 CC/Subtitles bugs (multi-monitor, wmctrl stays-on-top, persisted toggle, idle preview, edit-mode preservation) and refactored tts-settings.py into a clean 5-section searchable visual studio with 4 live previews; 99/99 tests passing."
+current_phase: "Lumina-Grade UX, Cinema Subtitles, Settings Studio, Tray & Unified CLI Overhaul Complete"
+current_task: "Completed full Lumina-grade overhaul across Subtitles (custom-painted SubtitleCanvas with preserved Unlock->Expand->Lock width), Compact HUD (22-26px buttons, zero nested chrome), Settings Studio (36px SVG sidebar, Basic/Advanced progressive disclosure, friendly voice names), Lumina-style Tray menu, and unified speak-aloud CLI; 100/100 tests passing and visually audited."
 stop_reason: completed
 ---
 ## What Was Completed
 
-- **All P0/P1/P2 Deep Audit Fixes**:
-  - Locked `request_id` persistent `mpv` IPC (`tts_hud.py`), `full.mp3` `.pause` offset sync, `\n\n` paragraph break preservation in `segment_by_language()`, unified `flock`-protected dict `queue.json`, `LIVE_STREAM_URL` `seg_000` wait & appender stall guard (`speak.sh`), `tts_mpris.py` `ctrl.seek_global()`, `speak-pause.sh` EOF replay, Kokoro/Supertonic cache keys & HTTP stream routing, 100% atomic cache & silence writes, `PiperWarmPool` stability fix, `tts_reader.py` Bubblewrap & chapter progress fixes, `tts-daemon.py` main-thread media-key signals & FD/pgrep cleanup, `tts-settings.py` negative rates & `custom_voice`, and code-generic-safe `apply_adaptive_prosody()`.
-- **All Top 10 Feature Upgrades**:
-  - Supertonic 3 offline multilingual (`EN/DE/AR`) engine, offline word-level karaoke timing estimation, local `127.0.0.1` OpenAI-compatible `POST /v1/audio/speech` endpoint, smart academic skip filters (`skip_citations`, `skip_footnotes_captions`, `pdf_margin_crop_pct`, `code_block_mode`), speed-scaled pause pacing (`tight | natural | relaxed`), chaptered `.m4b` audiobook export, Settings Studio engine/filter/pacing/ducking controls, GUI **Open File / URL…** & **Summarize** + Drag-and-Drop on HUD/Idle Orb, Recent Documents resume list, Live Transcript right-click **Fix Pronunciation…** / `.srt` export + auto-scroll pause, Save MP3 **Open Folder** toast, and `Super+P` / `Super+Q` (`toggle-queue-mode`) / `Super+T` / OCR shortcuts in `setup-tts-shortcuts.sh`.
-- **Verification**: `97/97` pytest passing, `py_compile` clean across all 11 Python files, `shellcheck -S warning` clean across all 3 shell scripts, daemon restarted.
+- **Wide Cinema Subtitle Strip (`tts_hud.py`)**: Replaced `QLabel` captions with custom-painted `SubtitleCanvas` (wide horizontal wrapping, rounded `#4F46E5` karaoke highlight pill, `1.42x` line height, `48%` dim past words). Fixed Unlock → widen → Lock to lift active-screen width cap, reflow live during edge drag, and permanently persist expanded `subtitles_width_percent` + `cx`/`by` across multi-monitor HiDPI desktops.
+- **Harmonized Compact HUD (`tts_hud.py`)**: Standardized buttons to `22–26px` (`315px` mini-bar when collapsed), eliminated nested headers/tabs/size-grips in the docked panel, added styled slim scrollbars, widened playlist titles, boosted `Queue Mode` contrast, and removed 1-frame ghost rows on list rebuilds.
+- **Lumina-Grade Settings Studio (`tts-settings.py`)**: Fixed `192px` sidebar brick bug (`QSize(180, 36)` vector-SVG rows), added header `Advanced` `PillSwitch` (OFF by default) for Basic/Advanced progressive disclosure, cross-section search revealing matching Advanced cards, friendly voice names, visible checkboxes/sliders, and 4 compact live previews.
+- **Lumina-Style Tray & Daemon (`tts-daemon.py`)**: Added custom speaker-wave tray icon, 2-line live status header, checkable toggles, dynamic Pause/Resume/Replay, conditional Stop (hidden when idle), configured jump intervals, Speed & Player Window submenus, theme-aware QSS, middle-click pause, and `cc-*` IPC actions.
+- **Unified `speak-aloud` CLI (`speak_aloud_cli.py`, `speak.sh`, `install.sh`)**: Added `~/.local/bin/speak-aloud` (`status`, `read`, `play`/`pause`/`stop`/`replay`/`skip`/`speed`, `cc`, `queue`, `config`, `gui`, `doctor`, `services`, `logs`, `report` with `--json` / `--no-color`) and fixed `speak.sh` `-h` / unknown-flag / missing-arg parsing.
+- **Verification**: `100/100` pytest passing (`test_lumina_grade_overhaul_cli_subtitles_and_settings`), `py_compile` clean, `shellcheck -S warning` clean, BEFORE/AFTER screenshots visually audited, daemon restarted.
 
 ## Work In Progress
 
@@ -20,13 +21,11 @@ None.
 
 ## Next Steps
 
-- Run `./setup-tts-shortcuts.sh` if you want to register the newly added `Super+P`, `Super+Q`, `Super+T`, and `Alt+Super+O` shortcuts on Cinnamon.
-- Optionally `pip install supertonic` (for fast offline EN/DE/AR) or `pip install kokoro-onnx` (for offline English) and select them in Settings Studio.
+- Run `speak-aloud doctor --fix` if you'd like to tighten `~/.config/tts_settings` permissions from `0o775` to `0o700`.
+- Run `speak-aloud` (no args) for the live dashboard, `speak-aloud cc edit` to interactively position/widen subtitles, or `speak-aloud gui` to launch the refactored Settings Studio.
 
 ## Files Modified
 
-- `tts_text_processor.py`, `tts_reader.py`, `tts_synth_worker.py`
-- `speak.sh`, `speak-pause.sh`, `tts_mpris.py`, `setup-tts-shortcuts.sh`, `tts-shared.json`
-- `tts_hud.py`, `tts-daemon.py`, `tts-settings.py`
+- `tts_hud.py`, `tts-settings.py`, `tts-daemon.py`, `speak_aloud_cli.py`, `speak.sh`, `install.sh`
 - `tests/test_tts_suite.py`
-- `CHANGELOG.md`, `GUIDELINES.md`, `SUGGESTIONS.md`, `.ai-sync/HANDOFF.md`
+- `CHANGELOG.md`, `PREFERENCES.md`, `GUIDELINES.md`, `SUGGESTIONS.md`, `.ai-sync/HANDOFF.md`

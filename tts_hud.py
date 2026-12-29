@@ -10,6 +10,8 @@ QueueManagerUI.tsx) and crafted for Linux desktops using PyQt6 + QtSvg.
 import datetime
 import html
 import json
+import logging
+import math
 import os
 import shutil
 import socket
@@ -17,6 +19,8 @@ import subprocess
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 from PyQt6.QtCore import (
     QByteArray,
@@ -34,6 +38,7 @@ from PyQt6.QtGui import (
     QColor,
     QCursor,
     QFont,
+    QFontMetrics,
     QGuiApplication,
     QIcon,
     QLinearGradient,
@@ -402,8 +407,61 @@ def write_config(filename: str, value: str) -> None:
         pass
 
 
+def _get_scrollbar_qss(theme: str = 'dark') -> str:
+    """Return sleek thin 6px dark or light QScrollBar CSS so native white scrollbars never appear."""
+    if theme == 'light':
+        handle = 'rgba(100, 116, 139, 0.35)'
+        hover = 'rgba(71, 85, 105, 0.58)'
+    else:
+        handle = 'rgba(148, 163, 184, 0.32)'
+        hover = 'rgba(148, 163, 184, 0.58)'
+    return f"""
+        QScrollBar:vertical {{
+            background: transparent;
+            width: 6px;
+            margin: 2px 1px 2px 1px;
+        }}
+        QScrollBar::handle:vertical {{
+            background: {handle};
+            border-radius: 3px;
+            min-height: 24px;
+        }}
+        QScrollBar::handle:vertical:hover {{
+            background: {hover};
+        }}
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+            height: 0px;
+            background: none;
+        }}
+        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+            background: none;
+        }}
+        QScrollBar:horizontal {{
+            background: transparent;
+            height: 6px;
+            margin: 1px 2px 1px 2px;
+        }}
+        QScrollBar::handle:horizontal {{
+            background: {handle};
+            border-radius: 3px;
+            min-width: 24px;
+        }}
+        QScrollBar::handle:horizontal:hover {{
+            background: {hover};
+        }}
+        QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+            width: 0px;
+            background: none;
+        }}
+        QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
+            background: none;
+        }}
+    """
+
+
 def get_player_hud_stylesheet(theme: str = 'dark') -> str:
     """Return dark or light stylesheet for FloatingPlayerWindow based on active theme."""
+    sb_qss = _get_scrollbar_qss(theme)
     if theme == 'light':
         return """
             #playerDeck {
@@ -426,13 +484,13 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
                 color: #4338CA;
                 border: 1px solid rgba(99, 102, 241, 0.45);
                 border-radius: 6px;
-                font-size: 11px;
+                font-size: 10.5px;
                 font-weight: 700;
-                padding: 2px 6px;
-                min-height: 24px;
-                max-height: 24px;
-                min-width: 44px;
-                max-width: 52px;
+                padding: 0px 5px;
+                min-height: 22px;
+                max-height: 22px;
+                min-width: 38px;
+                max-width: 48px;
             }
             #speedPill:hover {
                 background-color: #E0E7FF;
@@ -451,14 +509,36 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
                 margin-top: 2px;
                 margin-bottom: 2px;
             }
+            #dockedPanel {
+                background-color: transparent;
+                border-top: 1px solid rgba(0, 0, 0, 0.08);
+            }
+            QPushButton.dockTabBtn {
+                font-size: 11px;
+                font-weight: 500;
+                padding: 3px 10px;
+                border-radius: 6px;
+                background: transparent;
+                color: #475569;
+                border: 1px solid transparent;
+            }
+            QPushButton.dockTabBtn:hover {
+                background: rgba(99, 102, 241, 0.10);
+                color: #0F172A;
+            }
+            QPushButton.dockTabBtn:checked {
+                background: #4F46E5;
+                color: #FFFFFF;
+                font-weight: 600;
+            }
             QPushButton.utilBtn {
                 background-color: transparent;
                 border: 1px solid transparent;
                 border-radius: 6px;
-                min-width: 24px;
-                max-width: 24px;
-                min-height: 24px;
-                max-height: 24px;
+                min-width: 22px;
+                max-width: 22px;
+                min-height: 22px;
+                max-height: 22px;
                 padding: 0px;
             }
             QPushButton.utilBtn:hover {
@@ -473,11 +553,11 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
                 background-color: #F1F5F9;
                 border: 1px solid rgba(0, 0, 0, 0.10);
                 border-radius: 6px;
-                min-width: 50px;
-                min-height: 24px;
-                max-height: 24px;
-                padding: 1px 7px;
-                font-size: 11px;
+                min-width: 0px;
+                min-height: 22px;
+                max-height: 22px;
+                padding: 0px 7px;
+                font-size: 10.5px;
                 font-weight: 600;
                 color: #334155;
             }
@@ -530,11 +610,12 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
                 background-color: #F8FAFC;
                 border: 1px solid rgba(0, 0, 0, 0.10);
                 border-radius: 6px;
-                min-width: 30px;
-                max-width: 34px;
-                min-height: 26px;
-                max-height: 26px;
-                font-size: 11px;
+                min-width: 26px;
+                max-width: 30px;
+                min-height: 24px;
+                max-height: 24px;
+                padding: 0px;
+                font-size: 10px;
                 font-weight: 700;
                 color: #334155;
             }
@@ -543,16 +624,18 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
                 border-color: rgba(0, 0, 0, 0.18);
             }
             #transportSecondaryBtn:disabled {
-                opacity: 0.4;
+                color: #94A3B8;
+                background-color: #F1F5F9;
+                border-color: rgba(0, 0, 0, 0.05);
             }
             #transportNavBtn {
                 background-color: #F8FAFC;
                 border: 1px solid rgba(0, 0, 0, 0.10);
                 border-radius: 6px;
-                min-width: 28px;
-                max-width: 32px;
-                min-height: 26px;
-                max-height: 26px;
+                min-width: 24px;
+                max-width: 26px;
+                min-height: 24px;
+                max-height: 24px;
                 padding: 0px;
             }
             #transportNavBtn:hover {
@@ -560,16 +643,19 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
                 border-color: rgba(0, 0, 0, 0.18);
             }
             #transportNavBtn:disabled {
-                opacity: 0.4;
+                color: #94A3B8;
+                background-color: #F1F5F9;
+                border-color: rgba(0, 0, 0, 0.05);
             }
             #transportHeroBtn {
                 background-color: #6366F1;
                 border: 1px solid #4F46E5;
-                border-radius: 8px;
-                min-width: 34px;
-                max-width: 34px;
-                min-height: 28px;
-                max-height: 28px;
+                border-radius: 13px;
+                min-width: 30px;
+                max-width: 30px;
+                min-height: 26px;
+                max-height: 26px;
+                padding: 0px;
             }
             #transportHeroBtn:hover {
                 background-color: #4F46E5;
@@ -578,10 +664,11 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
                 background-color: rgba(244, 63, 94, 0.10);
                 border: 1px solid rgba(244, 63, 94, 0.25);
                 border-radius: 6px;
-                min-width: 28px;
-                max-width: 32px;
-                min-height: 26px;
-                max-height: 26px;
+                min-width: 24px;
+                max-width: 26px;
+                min-height: 24px;
+                max-height: 24px;
+                padding: 0px;
             }
             #transportStopBtn:hover {
                 background-color: rgba(244, 63, 94, 0.20);
@@ -706,7 +793,7 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
                 background-color: #6366F1;
                 color: #FFFFFF;
             }
-        """
+        """ + sb_qss
 
     # Default Dark (Studio Obsidian Slate)
     return """
@@ -730,13 +817,13 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             color: #A5B4FC;
             border: 1px solid rgba(99, 102, 241, 0.45);
             border-radius: 6px;
-            font-size: 11px;
+            font-size: 10.5px;
             font-weight: 700;
-            padding: 2px 6px;
-            min-height: 24px;
-            max-height: 24px;
-            min-width: 44px;
-            max-width: 52px;
+            padding: 0px 5px;
+            min-height: 22px;
+            max-height: 22px;
+            min-width: 38px;
+            max-width: 48px;
         }
         #speedPill:hover {
             background-color: rgba(99, 102, 241, 0.28);
@@ -755,14 +842,36 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             margin-top: 2px;
             margin-bottom: 2px;
         }
+        #dockedPanel {
+            background-color: transparent;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        QPushButton.dockTabBtn {
+            font-size: 11px;
+            font-weight: 500;
+            padding: 3px 10px;
+            border-radius: 6px;
+            background: transparent;
+            color: #9CA3AF;
+            border: 1px solid transparent;
+        }
+        QPushButton.dockTabBtn:hover {
+            background: rgba(99, 102, 241, 0.14);
+            color: #F3F4F6;
+        }
+        QPushButton.dockTabBtn:checked {
+            background: #4F46E5;
+            color: #FFFFFF;
+            font-weight: 600;
+        }
         QPushButton.utilBtn {
             background-color: transparent;
             border: 1px solid transparent;
             border-radius: 6px;
-            min-width: 24px;
-            max-width: 24px;
-            min-height: 24px;
-            max-height: 24px;
+            min-width: 22px;
+            max-width: 22px;
+            min-height: 22px;
+            max-height: 22px;
             padding: 0px;
         }
         QPushButton.utilBtn:hover {
@@ -777,11 +886,11 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             background-color: rgba(255, 255, 255, 0.06);
             border: 1px solid rgba(255, 255, 255, 0.10);
             border-radius: 6px;
-            min-width: 50px;
-            min-height: 24px;
-            max-height: 24px;
-            padding: 1px 7px;
-            font-size: 11px;
+            min-width: 0px;
+            min-height: 22px;
+            max-height: 22px;
+            padding: 0px 7px;
+            font-size: 10.5px;
             font-weight: 600;
             color: #E2E8F0;
         }
@@ -834,11 +943,12 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             background-color: #1E212B;
             border: 1px solid rgba(255, 255, 255, 0.08);
             border-radius: 6px;
-            min-width: 30px;
-            max-width: 34px;
-            min-height: 26px;
-            max-height: 26px;
-            font-size: 11px;
+            min-width: 26px;
+            max-width: 30px;
+            min-height: 24px;
+            max-height: 24px;
+            padding: 0px;
+            font-size: 10px;
             font-weight: 700;
             color: #E2E8F0;
         }
@@ -847,16 +957,18 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             border-color: rgba(255, 255, 255, 0.18);
         }
         #transportSecondaryBtn:disabled {
-            opacity: 0.4;
+            color: #4B5563;
+            background-color: #15171F;
+            border-color: rgba(255, 255, 255, 0.04);
         }
         #transportNavBtn {
             background-color: #1E212B;
             border: 1px solid rgba(255, 255, 255, 0.08);
             border-radius: 6px;
-            min-width: 28px;
-            max-width: 32px;
-            min-height: 26px;
-            max-height: 26px;
+            min-width: 24px;
+            max-width: 26px;
+            min-height: 24px;
+            max-height: 24px;
             padding: 0px;
         }
         #transportNavBtn:hover {
@@ -864,16 +976,19 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             border-color: rgba(255, 255, 255, 0.18);
         }
         #transportNavBtn:disabled {
-            opacity: 0.4;
+            color: #4B5563;
+            background-color: #15171F;
+            border-color: rgba(255, 255, 255, 0.04);
         }
         #transportHeroBtn {
             background-color: #6366F1;
             border: 1px solid #818CF8;
-            border-radius: 8px;
-            min-width: 34px;
-            max-width: 34px;
-            min-height: 28px;
-            max-height: 28px;
+            border-radius: 13px;
+            min-width: 30px;
+            max-width: 30px;
+            min-height: 26px;
+            max-height: 26px;
+            padding: 0px;
         }
         #transportHeroBtn:hover {
             background-color: #818CF8;
@@ -882,10 +997,11 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             background-color: rgba(244, 63, 94, 0.12);
             border: 1px solid rgba(244, 63, 94, 0.28);
             border-radius: 6px;
-            min-width: 28px;
-            max-width: 32px;
-            min-height: 26px;
-            max-height: 26px;
+            min-width: 24px;
+            max-width: 26px;
+            min-height: 24px;
+            max-height: 24px;
+            padding: 0px;
         }
         #transportStopBtn:hover {
             background-color: rgba(244, 63, 94, 0.24);
@@ -1010,170 +1126,173 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             background-color: #6366F1;
             color: #FFFFFF;
         }
-    """
+    """ + sb_qss
 
 
-def get_transcript_stylesheet(theme: str = 'dark') -> str:
+def get_transcript_stylesheet(theme: str = 'dark', docked: bool = False) -> str:
     """Return dark or light stylesheet for LiveTranscriptWindow companion window."""
+    sb_qss = _get_scrollbar_qss(theme)
     if theme == 'light':
-        return """
-            #transcriptCard {
-                background-color: #FFFFFF;
-                border: 1px solid rgba(0, 0, 0, 0.14);
-                border-radius: 12px;
-            }
-            #transcriptHeader {
-                background-color: #F8FAFC;
-                border-top-left-radius: 11px;
-                border-top-right-radius: 11px;
-                border-bottom: 1px solid rgba(0, 0, 0, 0.08);
-            }
-            #transcriptHeaderTitle {
+        card_rule = (
+            "#transcriptCard { background: transparent; border: none; border-radius: 0px; }"
+            if docked else
+            "#transcriptCard { background-color: #FFFFFF; border: 1px solid rgba(0, 0, 0, 0.14); border-radius: 12px; }"
+        )
+        hdr_rule = (
+            "#transcriptHeader { background: transparent; border: none; border-bottom: 1px solid rgba(0, 0, 0, 0.06); }"
+            if docked else
+            "#transcriptHeader { background-color: #F8FAFC; border-top-left-radius: 11px; border-top-right-radius: 11px; border-bottom: 1px solid rgba(0, 0, 0, 0.08); }"
+        )
+        return f"""
+            {card_rule}
+            {hdr_rule}
+            #transcriptHeaderTitle {{
                 color: #1E293B;
                 font-size: 12px;
                 font-weight: 600;
-            }
-            #transcriptCountBadge {
+            }}
+            #transcriptCountBadge {{
                 background-color: rgba(99, 102, 241, 0.15);
                 color: #4338CA;
-                font-size: 11px;
+                font-size: 10.5px;
                 font-weight: 600;
-                padding: 1px 7px;
-                border-radius: 9px;
-            }
-            #transcriptSearch {
+                padding: 1px 6px;
+                border-radius: 8px;
+            }}
+            #transcriptSearch {{
                 background-color: #F1F5F9;
                 border: 1px solid rgba(0, 0, 0, 0.10);
                 border-radius: 6px;
                 color: #1E293B;
                 font-size: 11px;
-                padding: 3px 8px;
-            }
-            #transcriptSearch:focus {
+                padding: 2px 8px;
+            }}
+            #transcriptSearch:focus {{
                 border-color: #6366F1;
                 background-color: #FFFFFF;
-            }
-            QPushButton.transcriptMiniBtn {
+            }}
+            QPushButton.transcriptMiniBtn {{
                 background-color: #F1F5F9;
                 border: 1px solid rgba(0, 0, 0, 0.08);
                 border-radius: 5px;
-                min-width: 24px;
-                max-width: 24px;
-                min-height: 24px;
-                max-height: 24px;
+                min-width: 22px;
+                max-width: 22px;
+                min-height: 22px;
+                max-height: 22px;
                 padding: 0px;
-            }
-            QPushButton.transcriptMiniBtn:hover {
+            }}
+            QPushButton.transcriptMiniBtn:hover {{
                 background-color: #E2E8F0;
                 border-color: rgba(0, 0, 0, 0.15);
-            }
-            #transcriptScroll, #transcriptListWidget {
+            }}
+            #transcriptScroll, #transcriptListWidget {{
                 background: transparent;
                 border: none;
-            }
-            QFrame.transcriptRow {
+            }}
+            QFrame.transcriptRow {{
                 background-color: #F8FAFC;
                 border: 1px solid rgba(0, 0, 0, 0.07);
                 border-radius: 6px;
-            }
-            QFrame.transcriptRow:hover {
+            }}
+            QFrame.transcriptRow:hover {{
                 background-color: #F1F5F9;
                 border-color: rgba(99, 102, 241, 0.35);
-            }
-            QFrame.transcriptRowActive {
+            }}
+            QFrame.transcriptRowActive {{
                 background-color: rgba(99, 102, 241, 0.10);
                 border: 1.5px solid #6366F1;
                 border-radius: 6px;
-            }
-            QLabel.transcriptText {
+            }}
+            QLabel.transcriptText {{
                 color: #334155;
                 font-size: 11px;
-            }
-            QLabel.transcriptTextActive {
+            }}
+            QLabel.transcriptTextActive {{
                 color: #0F172A;
                 font-size: 11px;
                 font-weight: 600;
-            }
-        """
-    return """
-        #transcriptCard {
-            background-color: #16181E;
-            border: 1px solid rgba(255, 255, 255, 0.10);
-            border-radius: 12px;
-        }
-        #transcriptHeader {
-            background-color: #1A1D26;
-            border-top-left-radius: 11px;
-            border-top-right-radius: 11px;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-        }
-        #transcriptHeaderTitle {
+            }}
+        """ + sb_qss
+    card_rule = (
+        "#transcriptCard { background: transparent; border: none; border-radius: 0px; }"
+        if docked else
+        "#transcriptCard { background-color: #16181E; border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 12px; }"
+    )
+    hdr_rule = (
+        "#transcriptHeader { background: transparent; border: none; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }"
+        if docked else
+        "#transcriptHeader { background-color: #1A1D26; border-top-left-radius: 11px; border-top-right-radius: 11px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }"
+    )
+    return f"""
+        {card_rule}
+        {hdr_rule}
+        #transcriptHeaderTitle {{
             color: #F3F4F6;
             font-size: 12px;
             font-weight: 600;
-        }
-        #transcriptCountBadge {
+        }}
+        #transcriptCountBadge {{
             background-color: rgba(99, 102, 241, 0.20);
             color: #A5B4FC;
-            font-size: 11px;
+            font-size: 10.5px;
             font-weight: 600;
-            padding: 1px 7px;
-            border-radius: 9px;
-        }
-        #transcriptSearch {
+            padding: 1px 6px;
+            border-radius: 8px;
+        }}
+        #transcriptSearch {{
             background-color: #1E212B;
             border: 1px solid rgba(255, 255, 255, 0.10);
             border-radius: 6px;
             color: #F3F4F6;
             font-size: 11px;
-            padding: 3px 8px;
-        }
-        #transcriptSearch:focus {
+            padding: 2px 8px;
+        }}
+        #transcriptSearch:focus {{
             border-color: #6366F1;
             background-color: #181A22;
-        }
-        QPushButton.transcriptMiniBtn {
+        }}
+        QPushButton.transcriptMiniBtn {{
             background-color: #1E212B;
             border: 1px solid rgba(255, 255, 255, 0.08);
             border-radius: 5px;
-            min-width: 24px;
-            max-width: 24px;
-            min-height: 24px;
-            max-height: 24px;
+            min-width: 22px;
+            max-width: 22px;
+            min-height: 22px;
+            max-height: 22px;
             padding: 0px;
-        }
-        QPushButton.transcriptMiniBtn:hover {
+        }}
+        QPushButton.transcriptMiniBtn:hover {{
             background-color: rgba(255, 255, 255, 0.12);
             border-color: rgba(255, 255, 255, 0.18);
-        }
-        #transcriptScroll, #transcriptListWidget {
+        }}
+        #transcriptScroll, #transcriptListWidget {{
             background: transparent;
             border: none;
-        }
-        QFrame.transcriptRow {
+        }}
+        QFrame.transcriptRow {{
             background-color: #181B24;
             border: 1px solid rgba(255, 255, 255, 0.05);
             border-radius: 6px;
-        }
-        QFrame.transcriptRow:hover {
+        }}
+        QFrame.transcriptRow:hover {{
             background-color: #222634;
             border-color: rgba(99, 102, 241, 0.45);
-        }
-        QFrame.transcriptRowActive {
+        }}
+        QFrame.transcriptRowActive {{
             background-color: rgba(99, 102, 241, 0.20);
             border: 1.5px solid #6366F1;
             border-radius: 6px;
-        }
-        QLabel.transcriptText {
+        }}
+        QLabel.transcriptText {{
             color: #D1D5DB;
             font-size: 11px;
-        }
-        QLabel.transcriptTextActive {
+        }}
+        QLabel.transcriptTextActive {{
             color: #FFFFFF;
             font-size: 11px;
             font-weight: 600;
-        }
-    """
+        }}
+    """ + sb_qss
 
 
 def get_subtitles_stylesheet(bg_rgba: str = 'rgba(10, 12, 16, 0.88)', text_color: str = '#FFFFFF', font_size_pt: int = 16) -> str:
@@ -1181,87 +1300,88 @@ def get_subtitles_stylesheet(bg_rgba: str = 'rgba(10, 12, 16, 0.88)', text_color
     return f"""
         #subtitlesCard {{
             background-color: {bg_rgba};
-            border: 1.5px solid rgba(255, 255, 255, 0.18);
-            border-radius: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 10px;
         }}
         #subtitlesText {{
             color: {text_color};
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
             font-size: {font_size_pt}pt;
             font-weight: 600;
-            line-height: 1.45;
         }}
     """
 
 
-def get_queue_stylesheet(theme: str = 'dark') -> str:
+def get_queue_stylesheet(theme: str = 'dark', docked: bool = False) -> str:
     """Return dark or light stylesheet for QueueManagerWindow based on active theme."""
+    sb_qss = _get_scrollbar_qss(theme)
     if theme == 'light':
-        return """
-            #queueCard {
-                background-color: #FFFFFF;
-                border: 1px solid rgba(0, 0, 0, 0.14);
-                border-radius: 12px;
-            }
-            #queueHeader {
-                background-color: #F8FAFC;
-                border-top-left-radius: 11px;
-                border-top-right-radius: 11px;
-                border-bottom: 1px solid rgba(0, 0, 0, 0.08);
-            }
-            #queueHeaderTitle {
+        card_rule = (
+            "#queueCard { background-color: #FFFFFF; border: none; border-radius: 0px; }"
+            if docked else
+            "#queueCard { background-color: #FFFFFF; border: 1px solid rgba(0, 0, 0, 0.14); border-radius: 12px; }"
+        )
+        hdr_rule = (
+            "#queueHeader { background: transparent; border: none; border-bottom: 1px solid rgba(0, 0, 0, 0.06); }"
+            if docked else
+            "#queueHeader { background-color: #F8FAFC; border-top-left-radius: 11px; border-top-right-radius: 11px; border-bottom: 1px solid rgba(0, 0, 0, 0.08); }"
+        )
+        return f"""
+            {card_rule}
+            {hdr_rule}
+            #queueHeaderTitle {{
                 color: #1E293B;
                 font-size: 12px;
                 font-weight: 600;
-            }
-            #queueCountBadge {
+            }}
+            #queueCountBadge {{
                 background-color: rgba(99, 102, 241, 0.15);
                 color: #4338CA;
-                font-size: 11px;
+                font-size: 10.5px;
                 font-weight: 600;
-                padding: 1px 7px;
-                border-radius: 9px;
-            }
-            QPushButton.queueMiniBtn {
+                padding: 1px 6px;
+                border-radius: 8px;
+            }}
+            QPushButton.queueMiniBtn {{
                 background-color: #F1F5F9;
                 border: 1px solid rgba(0, 0, 0, 0.08);
                 border-radius: 5px;
-                min-width: 24px;
-                max-width: 24px;
-                min-height: 24px;
-                max-height: 24px;
+                min-width: 22px;
+                max-width: 22px;
+                min-height: 22px;
+                max-height: 22px;
                 padding: 0px;
-            }
-            QPushButton.queueMiniBtn:hover {
+            }}
+            QPushButton.queueMiniBtn:hover {{
                 background-color: #E2E8F0;
                 border-color: rgba(0, 0, 0, 0.15);
-            }
-            QPushButton.queueMiniBtn:checked, QPushButton.queueMiniBtnAccent {
+            }}
+            QPushButton.queueMiniBtn:checked, QPushButton.queueMiniBtnAccent {{
                 background-color: #6366F1;
                 border-color: #4F46E5;
-            }
-            QPushButton.queueMiniBtnAccent:hover {
+            }}
+            QPushButton.queueMiniBtnAccent:hover {{
                 background-color: #4F46E5;
-            }
-            #queueScroll, #queueListContainer {
+            }}
+            #queueScroll, #queueListContainer {{
                 background: transparent;
                 border: none;
-            }
-            QFrame.queueItem {
+            }}
+            QFrame.queueItem {{
                 background-color: #F8FAFC;
                 border: 1px solid rgba(0, 0, 0, 0.08);
                 border-radius: 8px;
-            }
-            QFrame.queueItem:hover {
+            }}
+            QFrame.queueItem:hover {{
                 background-color: #F1F5F9;
                 border-color: rgba(0, 0, 0, 0.16);
-            }
-            QFrame.queueItemPlaying {
+            }}
+            QFrame.queueItemPlaying {{
                 background-color: rgba(99, 102, 241, 0.10);
                 border: 1.5px solid #6366F1;
                 border-radius: 8px;
-            }
-            QLabel.queueBadge {
+            }}
+            QLabel.queueBadge {{
                 background-color: #E2E8F0;
                 color: #475569;
                 font-size: 11px;
@@ -1271,8 +1391,8 @@ def get_queue_stylesheet(theme: str = 'dark') -> str:
                 max-width: 24px;
                 min-height: 24px;
                 max-height: 24px;
-            }
-            QLabel.queueBadgePlaying {
+            }}
+            QLabel.queueBadgePlaying {{
                 background-color: #6366F1;
                 color: #FFFFFF;
                 border-radius: 12px;
@@ -1280,93 +1400,94 @@ def get_queue_stylesheet(theme: str = 'dark') -> str:
                 max-width: 24px;
                 min-height: 24px;
                 max-height: 24px;
-            }
-            QLabel.queueItemTitle {
+            }}
+            QLabel.queueItemTitle {{
                 color: #1E293B;
                 font-size: 12px;
-            }
-            QLabel.queueItemTitlePlaying {
+            }}
+            QLabel.queueItemTitlePlaying {{
                 color: #4338CA;
                 font-size: 12px;
                 font-weight: 600;
-            }
-            QLabel.queueEmptyTitle {
+            }}
+            QLabel.queueEmptyTitle {{
                 color: #1E293B;
                 font-weight: 600;
                 font-size: 12px;
-            }
-            QLabel.queueEmptySub {
+            }}
+            QLabel.queueEmptySub {{
                 color: #64748B;
                 font-size: 11px;
-            }
-        """
+            }}
+        """ + sb_qss
 
     # Default Dark
-    return """
-        #queueCard {
-            background-color: #16181E;
-            border: 1px solid rgba(255, 255, 255, 0.10);
-            border-radius: 12px;
-        }
-        #queueHeader {
-            background-color: #1E212B;
-            border-top-left-radius: 11px;
-            border-top-right-radius: 11px;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-        }
-        #queueHeaderTitle {
+    card_rule = (
+        "#queueCard { background-color: #16181E; border: none; border-radius: 0px; }"
+        if docked else
+        "#queueCard { background-color: #16181E; border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 12px; }"
+    )
+    hdr_rule = (
+        "#queueHeader { background: transparent; border: none; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }"
+        if docked else
+        "#queueHeader { background-color: #1E212B; border-top-left-radius: 11px; border-top-right-radius: 11px; border-bottom: 1px solid rgba(255, 255, 255, 0.07); }"
+    )
+    return f"""
+        {card_rule}
+        {hdr_rule}
+        #queueHeaderTitle {{
             color: #F3F4F6;
             font-size: 12px;
             font-weight: 600;
-        }
-        #queueCountBadge {
+        }}
+        #queueCountBadge {{
             background-color: rgba(99, 102, 241, 0.20);
             color: #A5B4FC;
-            font-size: 11px;
+            font-size: 10.5px;
             font-weight: 600;
-            padding: 1px 7px;
-            border-radius: 9px;
-        }
-        QPushButton.queueMiniBtn {
+            padding: 1px 6px;
+            border-radius: 8px;
+        }}
+        QPushButton.queueMiniBtn {{
             background-color: rgba(255, 255, 255, 0.04);
             border: 1px solid rgba(255, 255, 255, 0.08);
             border-radius: 5px;
-            min-width: 24px;
-            max-width: 24px;
-            min-height: 24px;
-            max-height: 24px;
+            min-width: 22px;
+            max-width: 22px;
+            min-height: 22px;
+            max-height: 22px;
             padding: 0px;
-        }
-        QPushButton.queueMiniBtn:hover {
+        }}
+        QPushButton.queueMiniBtn:hover {{
             background-color: rgba(255, 255, 255, 0.12);
             border-color: rgba(255, 255, 255, 0.18);
-        }
-        QPushButton.queueMiniBtn:checked, QPushButton.queueMiniBtnAccent {
+        }}
+        QPushButton.queueMiniBtn:checked, QPushButton.queueMiniBtnAccent {{
             background-color: #6366F1;
             border-color: #818CF8;
-        }
-        QPushButton.queueMiniBtnAccent:hover {
+        }}
+        QPushButton.queueMiniBtnAccent:hover {{
             background-color: #818CF8;
-        }
-        #queueScroll, #queueListContainer {
+        }}
+        #queueScroll, #queueListContainer {{
             background: transparent;
             border: none;
-        }
-        QFrame.queueItem {
+        }}
+        QFrame.queueItem {{
             background-color: #1C1F28;
             border: 1px solid rgba(255, 255, 255, 0.06);
             border-radius: 8px;
-        }
-        QFrame.queueItem:hover {
+        }}
+        QFrame.queueItem:hover {{
             background-color: #232733;
             border-color: rgba(255, 255, 255, 0.14);
-        }
-        QFrame.queueItemPlaying {
+        }}
+        QFrame.queueItemPlaying {{
             background-color: rgba(99, 102, 241, 0.14);
             border: 1.5px solid #6366F1;
             border-radius: 8px;
-        }
-        QLabel.queueBadge {
+        }}
+        QLabel.queueBadge {{
             background-color: #252936;
             color: #9CA3AF;
             font-size: 11px;
@@ -1376,8 +1497,8 @@ def get_queue_stylesheet(theme: str = 'dark') -> str:
             max-width: 24px;
             min-height: 24px;
             max-height: 24px;
-        }
-        QLabel.queueBadgePlaying {
+        }}
+        QLabel.queueBadgePlaying {{
             background-color: #6366F1;
             color: #FFFFFF;
             border-radius: 12px;
@@ -1385,26 +1506,26 @@ def get_queue_stylesheet(theme: str = 'dark') -> str:
             max-width: 24px;
             min-height: 24px;
             max-height: 24px;
-        }
-        QLabel.queueItemTitle {
+        }}
+        QLabel.queueItemTitle {{
             color: #E5E7EB;
             font-size: 12px;
-        }
-        QLabel.queueItemTitlePlaying {
+        }}
+        QLabel.queueItemTitlePlaying {{
             color: #A5B4FC;
             font-size: 12px;
             font-weight: 600;
-        }
-        QLabel.queueEmptyTitle {
+        }}
+        QLabel.queueEmptyTitle {{
             color: #F3F4F6;
             font-weight: 600;
             font-size: 12px;
-        }
-        QLabel.queueEmptySub {
+        }}
+        QLabel.queueEmptySub {{
             color: #9CA3AF;
             font-size: 11px;
-        }
-    """
+        }}
+    """ + sb_qss
 
 
 # ── Direct mpv IPC & Multi-Segment Timeline Controller ────────────────────────
@@ -2643,6 +2764,7 @@ class QueueManagerWindow(QWidget):
         self.playback_speed: float = 1.0
         self._last_mtime: float = 0.0
         self._current_theme: str = ''
+        self._docked_mode: bool = False
 
         self._build_ui()
         self._restore_position()
@@ -2701,7 +2823,8 @@ class QueueManagerWindow(QWidget):
         self.header = QFrame(self.card)
         self.header.setObjectName('queueHeader')
         self.header.setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
-        h_layout = QHBoxLayout(self.header)
+        self.header_layout = QHBoxLayout(self.header)
+        h_layout = self.header_layout
         h_layout.setContentsMargins(12, 8, 8, 8)
         h_layout.setSpacing(6)
 
@@ -2709,9 +2832,9 @@ class QueueManagerWindow(QWidget):
         self.header_icon_lbl.setPixmap(lucide_pixmap('list-music', '#4F46E5' if getattr(self, '_current_theme', '') == 'light' else '#818CF8', 16))
         h_layout.addWidget(self.header_icon_lbl)
 
-        title_lbl = QLabel('Playback Queue')
-        title_lbl.setObjectName('queueHeaderTitle')
-        h_layout.addWidget(title_lbl)
+        self.header_title_lbl = QLabel('Playback Queue')
+        self.header_title_lbl.setObjectName('queueHeaderTitle')
+        h_layout.addWidget(self.header_title_lbl)
 
         self.count_badge = QLabel('0')
         self.count_badge.setObjectName('queueCountBadge')
@@ -2753,9 +2876,10 @@ class QueueManagerWindow(QWidget):
         card_layout.addWidget(self.header)
 
         # Item #14: Sub-bar with Queue / Recent History tabs + Queue Mode toggle
-        tab_bar = QFrame(self.card)
-        tab_bar.setObjectName('queueTabBar')
-        tb_layout = QHBoxLayout(tab_bar)
+        self.tab_bar = QFrame(self.card)
+        self.tab_bar.setObjectName('queueTabBar')
+        self.tab_bar_layout = QHBoxLayout(self.tab_bar)
+        tb_layout = self.tab_bar_layout
         tb_layout.setContentsMargins(10, 4, 10, 4)
         tb_layout.setSpacing(6)
 
@@ -2763,7 +2887,6 @@ class QueueManagerWindow(QWidget):
         self.btn_tab_queue.setCheckable(True)
         self.btn_tab_queue.setChecked(True)
         self.btn_tab_queue.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_tab_queue.setStyleSheet('QPushButton { font-size: 11px; padding: 3px 8px; border-radius: 5px; } QPushButton:checked { background-color: #4F46E5; color: #FFFFFF; font-weight: 600; }')
         self.btn_tab_queue.clicked.connect(lambda: self.switch_tab('queue'))
         tb_layout.addWidget(self.btn_tab_queue)
 
@@ -2771,7 +2894,6 @@ class QueueManagerWindow(QWidget):
         self.btn_tab_history.setCheckable(True)
         self.btn_tab_history.setChecked(False)
         self.btn_tab_history.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_tab_history.setStyleSheet('QPushButton { font-size: 11px; padding: 3px 8px; border-radius: 5px; } QPushButton:checked { background-color: #4F46E5; color: #FFFFFF; font-weight: 600; }')
         self.btn_tab_history.clicked.connect(lambda: self.switch_tab('history'))
         tb_layout.addWidget(self.btn_tab_history)
 
@@ -2782,11 +2904,10 @@ class QueueManagerWindow(QWidget):
         self.btn_queue_mode.setChecked(self.queue_mode_enabled)
         self.btn_queue_mode.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_queue_mode.setToolTip('When ON, Super+S appends new selections to the queue instead of interrupting current speech')
-        self.btn_queue_mode.setStyleSheet('QPushButton { font-size: 10px; padding: 3px 7px; border-radius: 5px; border: 1px solid #4B5563; } QPushButton:checked { background-color: #059669; color: #FFFFFF; border-color: #10B981; font-weight: 600; }')
         self.btn_queue_mode.clicked.connect(lambda checked: self.set_queue_mode(checked))
         tb_layout.addWidget(self.btn_queue_mode)
 
-        card_layout.addWidget(tab_bar)
+        card_layout.addWidget(self.tab_bar)
 
         # Scrollable Content Area
         self.scroll = QScrollArea(self.card)
@@ -2797,7 +2918,7 @@ class QueueManagerWindow(QWidget):
         self.list_container = QWidget()
         self.list_container.setObjectName('queueListContainer')
         self.list_layout = QVBoxLayout(self.list_container)
-        self.list_layout.setContentsMargins(10, 10, 10, 10)
+        self.list_layout.setContentsMargins(8, 8, 8, 8)
         self.list_layout.setSpacing(6)
         self.scroll.setWidget(self.list_container)
 
@@ -2806,6 +2927,70 @@ class QueueManagerWindow(QWidget):
 
         self.apply_theme()
         self.load_from_disk(force=True)
+
+    def _style_queue_controls(self, theme: str) -> None:
+        is_light = (theme == 'light')
+        tab_style = (
+            'QPushButton { font-size: 11px; padding: 3px 8px; border-radius: 5px; '
+            f'background: transparent; color: {"#334155" if is_light else "#CBD5E1"}; border: 1px solid transparent; }} '
+            'QPushButton:checked { background-color: #4F46E5; color: #FFFFFF; font-weight: 600; }'
+        )
+        if hasattr(self, 'btn_tab_queue'):
+            self.btn_tab_queue.setStyleSheet(tab_style)
+        if hasattr(self, 'btn_tab_history'):
+            self.btn_tab_history.setStyleSheet(tab_style)
+        if hasattr(self, 'btn_queue_mode'):
+            if is_light:
+                qm_style = (
+                    'QPushButton { font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 5px; '
+                    'background-color: #F1F5F9; color: #334155; border: 1px solid rgba(15, 23, 42, 0.18); } '
+                    'QPushButton:hover { background-color: #E2E8F0; color: #0F172A; } '
+                    'QPushButton:checked { background-color: #059669; color: #FFFFFF; border-color: #10B981; font-weight: 600; }'
+                )
+            else:
+                qm_style = (
+                    'QPushButton { font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 5px; '
+                    'background-color: #1E212B; color: #CBD5E1; border: 1px solid rgba(148, 163, 184, 0.32); } '
+                    'QPushButton:hover { background-color: #282C3A; color: #F8FAFC; } '
+                    'QPushButton:checked { background-color: #059669; color: #FFFFFF; border-color: #10B981; font-weight: 600; }'
+                )
+            self.btn_queue_mode.setStyleSheet(qm_style)
+
+    def set_docked_mode(self, docked: bool) -> None:
+        """Eliminate redundant chrome when embedded inside FloatingPlayerWindow.docked_stack."""
+        self._docked_mode = bool(docked)
+        if hasattr(self, 'header_icon_lbl'):
+            self.header_icon_lbl.setVisible(not self._docked_mode)
+        if hasattr(self, 'header_title_lbl'):
+            self.header_title_lbl.setVisible(not self._docked_mode)
+        if hasattr(self, 'btn_close'):
+            self.btn_close.setVisible(not self._docked_mode)
+        if hasattr(self, 'tab_bar'):
+            self.tab_bar.setVisible(not self._docked_mode)
+        if hasattr(self, 'header') and hasattr(self, 'header_layout'):
+            if self._docked_mode:
+                self.header.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+                self.header_layout.setContentsMargins(6, 2, 6, 2)
+                self.header_layout.setSpacing(5)
+                self.header.setFixedHeight(28)
+                # Move Queue Mode pill into the single slim 28px action bar
+                if hasattr(self, 'btn_queue_mode') and hasattr(self, 'tab_bar_layout'):
+                    self.tab_bar_layout.removeWidget(self.btn_queue_mode)
+                    self.btn_queue_mode.setParent(self.header)
+                    self.header_layout.insertWidget(0, self.btn_queue_mode)
+                    self.btn_queue_mode.setVisible(True)
+            else:
+                self.header.setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
+                self.header_layout.setContentsMargins(12, 8, 8, 8)
+                self.header_layout.setSpacing(6)
+                self.header.setMinimumHeight(0)
+                self.header.setMaximumHeight(16777215)
+                if hasattr(self, 'btn_queue_mode') and hasattr(self, 'tab_bar_layout'):
+                    self.header_layout.removeWidget(self.btn_queue_mode)
+                    self.btn_queue_mode.setParent(self.tab_bar)
+                    self.tab_bar_layout.addWidget(self.btn_queue_mode)
+        self._theme_applied = False
+        self.apply_theme(self._current_theme or None)
 
     def switch_tab(self, tab: str) -> None:
         self.active_tab = 'history' if tab == 'history' else 'queue'
@@ -2822,8 +3007,11 @@ class QueueManagerWindow(QWidget):
         """Render Recent Documents + Recent History entries with 1-click Replay and Promote-to-Queue buttons."""
         while self.list_layout.count():
             child = self.list_layout.takeAt(0)
-            if child.widget():
-                child.widget().deleteLater()
+            w = child.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
 
         # Recent Documents (PDF / EPUB / TXT bookmarks from tts_reader when available)
         recent_docs = []
@@ -2849,7 +3037,7 @@ class QueueManagerWindow(QWidget):
                 drl = QHBoxLayout(d_row)
                 drl.setContentsMargins(8, 5, 8, 5)
                 drl.setSpacing(6)
-                d_lbl = QLabel(f'<b>{html.escape(d_title[:36])}</b><br><span style="font-size:10px;color:#9CA3AF;">Document{pct_str}</span>')
+                d_lbl = QLabel(f'<b>{html.escape(d_title[:58])}</b><br><span style="font-size:10px;color:#9CA3AF;">Document{pct_str}</span>')
                 d_lbl.setTextFormat(Qt.TextFormat.RichText)
                 d_lbl.setWordWrap(True)
                 d_lbl.setToolTip(d_path)
@@ -2893,7 +3081,7 @@ class QueueManagerWindow(QWidget):
             lang = str(rec.get('lang', 'en')).upper()
             ts = str(rec.get('timestamp', '')).replace('T', ' ')[-8:]
             dur_est = float(rec.get('duration_est', 0.0) or 0.0)
-            lbl = QLabel(f'<b>{html.escape(title[:36])}</b><br><span style="font-size:10px;color:#9CA3AF;">[{lang}] {format_time(dur_est)} · {ts}</span>')
+            lbl = QLabel(f'<b>{html.escape(title[:58])}</b><br><span style="font-size:10px;color:#9CA3AF;">[{lang}] {format_time(dur_est)} · {ts}</span>')
             lbl.setTextFormat(Qt.TextFormat.RichText)
             lbl.setWordWrap(True)
             lbl.setToolTip(txt[:300])
@@ -2916,7 +3104,8 @@ class QueueManagerWindow(QWidget):
             return
         self._current_theme = target
         self._theme_applied = True
-        self.setStyleSheet(get_queue_stylesheet(target))
+        self.setStyleSheet(get_queue_stylesheet(target, docked=getattr(self, '_docked_mode', False)))
+        self._style_queue_controls(target)
         for btn in (
             getattr(self, 'btn_open_file', None),
             getattr(self, 'btn_add', None),
@@ -3058,8 +3247,11 @@ class QueueManagerWindow(QWidget):
     def _rebuild_list(self):
         while self.list_layout.count():
             child = self.list_layout.takeAt(0)
-            if child.widget():
-                child.widget().deleteLater()
+            w = child.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
 
         self.count_badge.setText(str(len(self.queue_items)))
         self._update_runtime_summary()
@@ -3107,9 +3299,10 @@ class QueueManagerWindow(QWidget):
             rl.addWidget(badge)
 
             title_text = item.get('title') or 'Untitled Selection'
-            display_title = title_text[:22] + '…' if len(title_text) > 23 else title_text
+            display_title = title_text[:58] + '…' if len(title_text) > 59 else title_text
             lbl = QLabel(display_title)
             lbl.setProperty('class', 'queueItemTitlePlaying' if playing_this else 'queueItemTitle')
+            lbl.setWordWrap(True)
             lbl.setToolTip(item.get('text', '')[:300])
             rl.addWidget(lbl, 1)
 
@@ -3196,12 +3389,227 @@ class QueueManagerWindow(QWidget):
 
 
 
-# ── Closed Captions / Subtitles Overlay (SubtitlesWindow) ─────────────────────
+# ── Closed Captions / Subtitles Overlay (SubtitleCanvas + SubtitlesWindow) ────
+
+class SubtitleCanvas(QWidget):
+    """
+    Custom-painted wide cinema subtitle canvas.
+    Wraps words manually using QFontMetrics against the actual target inner width
+    (max_text_w = target_w - 44), rendering smooth 1.42x line height and a real
+    rounded active-word karaoke pill (6px radius, 5px horizontal / 2px vertical
+    padding) with zero width jitter.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._words: List[str] = []
+        self._active_idx: int = -1
+        self._karaoke_mode: bool = False
+        self._font_size_pt: int = 16
+        self._text_color: QColor = QColor('#FFFFFF')
+        self._pill_color: QColor = QColor('#4F46E5')
+        self._target_w: int = 900
+        self._force_full_width: bool = False
+        self._is_rtl: bool = False
+        self._cached_lines: List[List[Tuple[int, str, float]]] = []
+        self._cached_line_widths: List[float] = []
+        self._cached_max_line_w: float = 0.0
+        self._cached_line_h: int = 28
+        self._cached_total_h: int = 28
+        self._cached_wrap_w: int = -1
+        self._font: QFont = self._make_font(16)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+
+    @staticmethod
+    def _make_font(pt: int) -> QFont:
+        f = QFont()
+        f.setStyleHint(QFont.StyleHint.SansSerif)
+        f.setFamily('Sans Serif')
+        f.setPointSize(max(10, min(36, int(pt))))
+        f.setWeight(QFont.Weight.DemiBold)
+        return f
+
+    def set_style(self, font_size_pt: int, text_color: str = '#FFFFFF', pill_color: str = '#4F46E5') -> None:
+        new_pt = max(10, min(36, int(font_size_pt)))
+        font_changed = (new_pt != self._font_size_pt)
+        self._font_size_pt = new_pt
+        self._text_color = QColor(text_color) if QColor(text_color).isValid() else QColor('#FFFFFF')
+        self._pill_color = QColor(pill_color) if QColor(pill_color).isValid() else QColor('#4F46E5')
+        if font_changed:
+            self._font = self._make_font(new_pt)
+            self._cached_wrap_w = -1
+            self._recompute_layout()
+            self.updateGeometry()
+        self.update()
+
+    def set_target_width(self, target_w: int, force_full_width: bool = False) -> None:
+        tw = max(240, int(target_w))
+        if tw != self._target_w or force_full_width != self._force_full_width:
+            self._target_w = tw
+            self._force_full_width = bool(force_full_width)
+            self._cached_wrap_w = -1
+            self._recompute_layout()
+            self.updateGeometry()
+            self.update()
+
+    def set_content(self, words: List[str], active_idx: int = -1, karaoke_mode: bool = False) -> bool:
+        """Update words & active karaoke index. Returns True if layout/text changed (not just word tick)."""
+        clean_words = [str(w) for w in words if str(w).strip()]
+        words_changed = (clean_words != self._words)
+        self._words = clean_words
+        self._active_idx = active_idx
+        self._karaoke_mode = bool(karaoke_mode)
+        if words_changed:
+            joined = ' '.join(clean_words)
+            self._is_rtl = any('\u0600' <= ch <= '\u06FF' for ch in joined)
+            self._cached_wrap_w = -1
+            self._recompute_layout()
+            self.updateGeometry()
+        self.update()
+        return words_changed
+
+    def set_plain_text(self, text: str) -> bool:
+        words = [w for w in str(text or '').strip().split() if w]
+        return self.set_content(words, active_idx=-1, karaoke_mode=False)
+
+    def clear(self) -> None:
+        self.set_content([], active_idx=-1, karaoke_mode=False)
+
+    def _recompute_layout(self, override_max_text_w: Optional[int] = None) -> None:
+        max_text_w = max(180, int(override_max_text_w if override_max_text_w is not None else (self._target_w - 44)))
+        if max_text_w == self._cached_wrap_w and self._cached_lines is not None:
+            return
+        self._cached_wrap_w = max_text_w
+        fm = QFontMetrics(self._font)
+        space_w = float(max(fm.horizontalAdvance(' '), 8))
+        line_h = max(18, int(round(fm.height() * 1.42)))
+        self._cached_line_h = line_h
+
+        lines: List[List[Tuple[int, str, float]]] = []
+        line_widths: List[float] = []
+        cur_line: List[Tuple[int, str, float]] = []
+        cur_w = 0.0
+
+        for idx, w_str in enumerate(self._words):
+            ww = float(fm.horizontalAdvance(w_str))
+            if cur_line and (cur_w + space_w + ww > max_text_w):
+                lines.append(cur_line)
+                line_widths.append(cur_w)
+                cur_line = [(idx, w_str, ww)]
+                cur_w = ww
+            else:
+                if cur_line:
+                    cur_w += space_w
+                cur_line.append((idx, w_str, ww))
+                cur_w += ww
+
+        if cur_line:
+            lines.append(cur_line)
+            line_widths.append(cur_w)
+
+        self._cached_lines = lines
+        self._cached_line_widths = line_widths
+        self._cached_max_line_w = max(line_widths) if line_widths else 0.0
+        self._cached_total_h = max(line_h, len(lines) * line_h) if lines else line_h
+
+    def sizeHint(self) -> QSize:
+        self._recompute_layout()
+        if self._force_full_width:
+            w = self._target_w
+        elif self._words:
+            w = int(min(math.ceil(self._cached_max_line_w) + 40, self._target_w))
+            w = max(160, w)
+        else:
+            w = min(280, self._target_w)
+        h = self._cached_total_h + 20
+        return QSize(w, h)
+
+    def minimumSizeHint(self) -> QSize:
+        sz = self.sizeHint()
+        return QSize(min(160, sz.width()), sz.height())
+
+    def paintEvent(self, event):
+        if not self._words:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        painter.setFont(self._font)
+
+        inner_wrap_w = max(180, self.width() - 32)
+        self._recompute_layout(override_max_text_w=inner_wrap_w)
+
+        fm = QFontMetrics(self._font)
+        space_w = float(max(fm.horizontalAdvance(' '), 8))
+        line_h = self._cached_line_h
+        total_h = self._cached_total_h
+        start_y = max(6.0, (float(self.height()) - float(total_h)) / 2.0)
+
+        past_color = QColor(self._text_color)
+        past_color.setAlpha(int(round(255 * 0.48)))
+        active_text_color = QColor('#FFFFFF')
+
+        for l_idx, line in enumerate(self._cached_lines):
+            lw = self._cached_line_widths[l_idx]
+            y_top = start_y + l_idx * line_h
+            glyph_top = y_top + (line_h - fm.height()) / 2.0
+            baseline_y = glyph_top + fm.ascent()
+
+            if self._is_rtl:
+                cursor_x = (float(self.width()) + lw) / 2.0
+                for widx, w_str, ww in line:
+                    wx = cursor_x - ww
+                    self._draw_word(
+                        painter, widx, w_str, wx, glyph_top, baseline_y, ww, fm.height(),
+                        past_color, active_text_color,
+                    )
+                    cursor_x = wx - space_w
+            else:
+                cursor_x = (float(self.width()) - lw) / 2.0
+                for widx, w_str, ww in line:
+                    self._draw_word(
+                        painter, widx, w_str, cursor_x, glyph_top, baseline_y, ww, fm.height(),
+                        past_color, active_text_color,
+                    )
+                    cursor_x += ww + space_w
+
+        painter.end()
+
+    def _draw_word(
+        self,
+        painter: QPainter,
+        widx: int,
+        w_str: str,
+        wx: float,
+        glyph_top: float,
+        baseline_y: float,
+        ww: float,
+        glyph_h: int,
+        past_color: QColor,
+        active_text_color: QColor,
+    ) -> None:
+        if self._karaoke_mode and self._active_idx >= 0:
+            if widx == self._active_idx:
+                pill_rect = QRectF(wx - 5.0, glyph_top - 2.0, ww + 10.0, float(glyph_h) + 4.0)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(self._pill_color)
+                painter.drawRoundedRect(pill_rect, 6.0, 6.0)
+                painter.setPen(active_text_color)
+                painter.drawText(QPoint(int(round(wx)), int(round(baseline_y))), w_str)
+                return
+            elif widx < self._active_idx:
+                painter.setPen(past_color)
+                painter.drawText(QPoint(int(round(wx)), int(round(baseline_y))), w_str)
+                return
+        painter.setPen(self._text_color)
+        painter.drawText(QPoint(int(round(wx)), int(round(baseline_y))), w_str)
+
 
 class SubtitlesWindow(QWidget):
     """
-    Floating, translucent, movie-style subtitle / Closed Captions (CC) overlay
-    with real-time word-level karaoke tracking.
+    Floating, translucent, movie-style wide cinema subtitle / Closed Captions (CC)
+    overlay with real-time word-level karaoke tracking and rounded pill highlights.
     """
     def __init__(self, controller: MPVTimelineController, config_dir: Optional[str] = None):
         super().__init__(None)
@@ -3220,12 +3628,16 @@ class SubtitlesWindow(QWidget):
         self._active_idx: int = -1
         self._active_text: str = ''
         self._last_word_idx: int = -2
+        self._last_canvas_size: QSize = QSize(0, 0)
         self.position_mode: str = 'bottom_center'
         self.karaoke_enabled: bool = True
         self.auto_show: bool = False
         self.font_size: int = 16
+        self.width_percent: int = 80
+        self.text_color: str = '#FFFFFF'
         self._sentence_groups: List[dict] = []
         self._edit_mode: bool = False
+        self._custom_width_px: Optional[int] = None
         self._preview_until: float = 0.0
         self._last_wmctrl_time: float = 0.0
         self._anchor_pos: Optional[QPoint] = None
@@ -3241,80 +3653,188 @@ class SubtitlesWindow(QWidget):
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 6, 12, 6)
+        layout.setContentsMargins(6, 4, 6, 4)
+        layout.setSpacing(0)
 
-        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.card = QFrame(self)
         self.card.setObjectName('subtitlesCard')
-        self.card.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        self.card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         card_layout = QVBoxLayout(self.card)
-        card_layout.setContentsMargins(18, 10, 18, 10)
+        card_layout.setContentsMargins(8, 6, 8, 6)
         card_layout.setSpacing(4)
 
-        # Interactive Move/Resize bar (only visible when unlocked for visual adjustment)
+        # Compact interactive Move/Resize bar (only visible when unlocked for visual adjustment)
         self.edit_bar = QFrame(self.card)
         eb_layout = QHBoxLayout(self.edit_bar)
-        eb_layout.setContentsMargins(0, 0, 0, 2)
-        eb_layout.setSpacing(8)
-        eb_hint = QLabel('Drag to move · Drag edges to resize · Scroll for font size')
-        eb_hint.setStyleSheet('color: #A5B4FC; font-size: 10px; font-weight: 600;')
-        eb_layout.addWidget(eb_hint)
-        eb_layout.addStretch(1)
+        eb_layout.setContentsMargins(4, 0, 4, 2)
+        eb_layout.setSpacing(6)
+        self.eb_hint = QLabel('Drag to move · Drag edges to resize · Scroll: font')
+        self.eb_hint.setStyleSheet('color: #A5B4FC; font-size: 10px; font-weight: 600;')
+        self.eb_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.eb_hint.setMinimumWidth(0)
+        eb_layout.addWidget(self.eb_hint, 1)
+
+        self.btn_center_subs = QPushButton('Center')
+        self.btn_center_subs.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_center_subs.setStyleSheet(
+            'QPushButton { background-color: rgba(255, 255, 255, 0.10); color: #E2E8F0; font-size: 10px; '
+            'font-weight: 600; padding: 2px 7px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.16); } '
+            'QPushButton:hover { background-color: rgba(255, 255, 255, 0.18); color: #FFFFFF; }'
+        )
+        self.btn_center_subs.clicked.connect(self._center_on_active_screen)
+        eb_layout.addWidget(self.btn_center_subs)
+
         self.btn_lock_subs = QPushButton('Lock')
         self.btn_lock_subs.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_lock_subs.setStyleSheet(
             'QPushButton { background-color: #4F46E5; color: #FFFFFF; font-size: 10px; '
-            'font-weight: 600; padding: 2px 8px; border-radius: 4px; border: none; }'
+            'font-weight: 600; padding: 2px 8px; border-radius: 4px; border: none; } '
+            'QPushButton:hover { background-color: #6366F1; }'
         )
         self.btn_lock_subs.clicked.connect(lambda: self.set_edit_mode(False))
         eb_layout.addWidget(self.btn_lock_subs)
         self.edit_bar.setVisible(False)
         card_layout.addWidget(self.edit_bar)
 
-        self.lbl_text = QLabel('')
+        # Crisp custom-painted cinema subtitle canvas
+        self.canvas = SubtitleCanvas(self.card)
+        card_layout.addWidget(self.canvas)
+
+        # Internal hidden text/HTML mirror preserved for 100% backward compatibility with tests
+        self.lbl_text = QLabel('', self.card)
         self.lbl_text.setObjectName('subtitlesText')
         self.lbl_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_text.setWordWrap(True)
-        card_layout.addWidget(self.lbl_text)
+        self.lbl_text.setVisible(False)
 
         layout.addWidget(self.card)
+
+    def _active_screen(self):
+        ref = self._anchor_pos
+        if ref is None and (self.isVisible() or self.x() != 0 or self.y() != 0):
+            ref = self.frameGeometry().center()
+        if ref is None:
+            ref = QCursor.pos()
+        return QApplication.screenAt(ref) or QGuiApplication.primaryScreen()
+
+    def _save_subtitle_position(self) -> None:
+        """Persist both center-X/bottom-Y (cx, by) and legacy (x, y) in ui_positions.json."""
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        data = load_ui_positions()
+        entry = dict(data.get('subtitles_window') or {}) if isinstance(data.get('subtitles_window'), dict) else {}
+        entry['x'] = int(self.x())
+        entry['y'] = int(self.y())
+        entry['cx'] = int(self.x() + self.width() // 2)
+        entry['by'] = int(self.y() + self.height())
+        data['subtitles_window'] = entry
+        tmp = POSITIONS_FILE + '.tmp'
+        try:
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(data, f, indent=2)
+            os.replace(tmp, POSITIONS_FILE)
+        except Exception:
+            pass
+
+    def _center_on_active_screen(self) -> None:
+        screen = self._active_screen()
+        if not screen:
+            return
+        geo = screen.availableGeometry()
+        x = geo.left() + (geo.width() - self.width()) // 2
+        y = max(geo.top() + 8, min(self.y(), geo.bottom() - self.height() - 8))
+        if y <= geo.top() + 8:
+            y = geo.bottom() - self.height() - 65
+        self.move(x, y)
+        self._save_subtitle_position()
+
+    def set_plain_text(self, text: str) -> None:
+        clean = str(text or '').strip()
+        self.canvas.set_plain_text(clean)
+        self.lbl_text.setText(f'<span>{html.escape(clean)}</span>' if clean else '')
+
+    def _compute_window_size(self, geo: QRect) -> Tuple[int, int, int]:
+        """Compute exact (win_w, win_h, target_card_w) for the current text & width budget."""
+        max_screen_w = max(360, int(geo.width() * 0.96))
+        if self._edit_mode and self._custom_width_px is not None:
+            target_card_w = max(280, min(max_screen_w - 12, int(self._custom_width_px) - 12))
+        else:
+            target_card_w = max(320, min(max_screen_w - 12, int(geo.width() * (self.width_percent / 100.0)) - 12))
+
+        self.canvas.set_target_width(target_card_w - 16, force_full_width=self._edit_mode)
+        canvas_sz = self.canvas.sizeHint()
+
+        if self._edit_mode:
+            card_w = max(280, target_card_w)
+            edit_h = max(22, self.edit_bar.sizeHint().height()) + 4
+        else:
+            card_w = max(180, min(target_card_w, canvas_sz.width() + 16))
+            edit_h = 0
+
+        win_w = card_w + 12
+        win_h = canvas_sz.height() + edit_h + 20
+        return win_w, win_h, target_card_w
 
     def set_edit_mode(self, enabled: bool):
         """Toggle interactive Move & Resize mode for the Cinema Subtitle Strip."""
         self._edit_mode = bool(enabled)
         if hasattr(self, 'edit_bar'):
             self.edit_bar.setVisible(self._edit_mode)
+        screen = self._active_screen()
+        geo = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
+
         if self._edit_mode:
-            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
-            self.card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            max_screen_w = max(400, int(geo.width() * 0.96))
+            # Lift maximumWidth constraints so the user can always drag wider than any saved %
+            self.setMinimumWidth(280)
+            self.setMaximumWidth(max_screen_w)
+            self.card.setMinimumWidth(0)
+            self.card.setMaximumWidth(max_screen_w)
+            self.canvas.setMaximumWidth(max_screen_w)
+            self.setMinimumHeight(0)
+            self.setMaximumHeight(16777215)
+
             if not self.lbl_text.text().strip():
-                self.lbl_text.setText('<span>Subtitle preview — drag to move, drag edges to resize, scroll for font size.</span>')
+                self.set_plain_text(
+                    'Subtitle preview — drag to move, drag edges to resize, scroll for font size.'
+                )
+            cfg_w = max(340, int(geo.width() * (self.width_percent / 100.0)))
+            self._custom_width_px = max(cfg_w, self.width() if self.isVisible() else cfg_w)
+
+            # Re-realize X11 input mask cleanly so Cinnamon/Muffin accepts mouse drags immediately
+            was_vis = self.isVisible()
+            if was_vis:
+                self.hide()
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+            self.reposition()
             self.show()
             self.raise_()
+            self._ensure_stays_on_top(force=True)
         else:
-            self.card.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
-            # Persist custom position and width percent
-            save_ui_position('subtitles_window', self.x(), self.y())
-            screen = QGuiApplication.primaryScreen()
-            if screen:
-                geo = screen.availableGeometry()
-                if geo.width() > 0:
-                    pct = max(40, min(95, int(round((self.width() / float(geo.width())) * 100))))
-                    self.width_percent = pct
-                    try:
-                        TTSSettingsStore(self.config_dir).save({'subtitles_width_percent': str(pct)})
-                    except Exception:
-                        pass
-            self.load_settings()
+            # Compute width percentage relative to the ACTIVE screen (not primaryScreen)
+            if geo.width() > 0 and self.width() > 0:
+                pct = max(30, min(95, int(round((self.width() / float(geo.width())) * 100))))
+            else:
+                pct = self.width_percent
+            self.width_percent = pct
+            self._custom_width_px = None
+            self._save_subtitle_position()
+            try:
+                TTSSettingsStore(self.config_dir).save({'subtitles_width_percent': str(pct)})
+            except Exception:
+                pass
+
+            was_vis = self.isVisible()
+            if was_vis:
+                self.hide()
+            self.load_settings(override_width_percent=pct)
+            if was_vis:
+                self.show()
+                self._ensure_stays_on_top(force=True)
 
     def mousePressEvent(self, event):
         if self._edit_mode and event.button() == Qt.MouseButton.LeftButton:
-            edges = detect_resize_edges(self, event.pos(), margin=12)
+            edges = detect_resize_edges(self, event.pos(), margin=14)
             if edges & (Qt.Edge.LeftEdge | Qt.Edge.RightEdge):
-                wh = self.windowHandle()
-                if wh is not None and wh.startSystemResize(edges):
-                    event.accept()
-                    return
                 self._resizing_sub_edges = edges
                 self._resize_start_geo = self.geometry()
                 self._resize_start_global = event.globalPosition().toPoint()
@@ -3330,21 +3850,34 @@ class SubtitlesWindow(QWidget):
     def mouseMoveEvent(self, event):
         if self._edit_mode:
             if self._resizing_sub_edges:
+                screen = self._active_screen()
+                sgeo = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
+                max_w = max(360, int(sgeo.width() * 0.96))
                 delta = event.globalPosition().toPoint() - self._resize_start_global
                 geo = QRect(self._resize_start_geo)
+                old_bottom = geo.bottom()
                 if self._resizing_sub_edges & Qt.Edge.RightEdge:
-                    geo.setWidth(max(280, geo.width() + delta.x()))
+                    new_w = max(280, min(max_w, geo.width() + delta.x()))
+                    geo.setWidth(new_w)
                 elif self._resizing_sub_edges & Qt.Edge.LeftEdge:
-                    new_w = max(280, geo.width() - delta.x())
+                    new_w = max(280, min(max_w, geo.width() - delta.x()))
                     geo.setLeft(geo.right() - new_w)
+                else:
+                    new_w = geo.width()
+
+                self._custom_width_px = new_w
+                _, new_h, _ = self._compute_window_size(sgeo)
+                geo.setTop(max(sgeo.top() + 8, old_bottom - new_h + 1))
+                geo.setHeight(new_h)
                 self.setGeometry(geo)
+                self.canvas.update()
                 event.accept()
                 return
             if self._dragging_sub:
                 self.move(event.globalPosition().toPoint() - self._drag_sub_offset)
                 event.accept()
                 return
-            edges = detect_resize_edges(self, event.pos(), margin=12)
+            edges = detect_resize_edges(self, event.pos(), margin=14)
             self.setCursor(QCursor(cursor_for_edges(edges & (Qt.Edge.LeftEdge | Qt.Edge.RightEdge))))
         super().mouseMoveEvent(event)
 
@@ -3353,12 +3886,12 @@ class SubtitlesWindow(QWidget):
             self._dragging_sub = False
             self._resizing_sub_edges = Qt.Edge(0)
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
-            save_ui_position('subtitles_window', self.x(), self.y())
+            self._save_subtitle_position()
             event.accept()
             return
         super().mouseReleaseEvent(event)
 
-    def load_settings(self):
+    def load_settings(self, override_width_percent: Optional[int] = None):
         try:
             store = TTSSettingsStore(self.config_dir)
             st = store.load()
@@ -3376,17 +3909,20 @@ class SubtitlesWindow(QWidget):
         except Exception:
             font_size = 16
         self.font_size = max(10, min(36, font_size))
-        text_color = st.get('subtitles_text_color', '#FFFFFF')
+        self.text_color = st.get('subtitles_text_color', '#FFFFFF')
         bg_color = st.get('subtitles_bg_color', '#0A0C10')
         try:
             bg_opacity = float(st.get('subtitles_bg_opacity', '0.85'))
         except Exception:
             bg_opacity = 0.85
 
-        try:
-            self.width_percent = max(40, min(95, int(st.get('subtitles_width_percent', '80'))))
-        except Exception:
-            self.width_percent = 80
+        if override_width_percent is not None:
+            self.width_percent = max(30, min(95, int(override_width_percent)))
+        else:
+            try:
+                self.width_percent = max(30, min(95, int(st.get('subtitles_width_percent', '80'))))
+            except Exception:
+                self.width_percent = 80
 
         hex_clean = bg_color.lstrip('#')
         if len(hex_clean) == 6:
@@ -3397,7 +3933,8 @@ class SubtitlesWindow(QWidget):
         else:
             bg_rgba = f"rgba(10, 12, 16, {bg_opacity:.2f})"
 
-        self.setStyleSheet(get_subtitles_stylesheet(bg_rgba=bg_rgba, text_color=text_color, font_size_pt=self.font_size))
+        self.canvas.set_style(self.font_size, text_color=self.text_color)
+        self.setStyleSheet(get_subtitles_stylesheet(bg_rgba=bg_rgba, text_color=self.text_color, font_size_pt=self.font_size))
         self.reposition()
 
     def wheelEvent(self, event):
@@ -3412,7 +3949,7 @@ class SubtitlesWindow(QWidget):
                         TTSSettingsStore(self.config_dir).save({'subtitles_font_size': str(new_sz)})
                     except Exception:
                         pass
-                    self.load_settings()
+                    self.load_settings(override_width_percent=self.width_percent)
                 event.accept()
                 return
         super().wheelEvent(event)
@@ -3445,35 +3982,55 @@ class SubtitlesWindow(QWidget):
     def reposition(self, anchor_pos: Optional[QPoint] = None):
         if anchor_pos is not None:
             self._anchor_pos = QPoint(anchor_pos)
-        ref_pos = self._anchor_pos if self._anchor_pos is not None else QCursor.pos()
-        screen = QApplication.screenAt(ref_pos) or QGuiApplication.primaryScreen()
+        screen = self._active_screen()
         if not screen:
             return
         geo = screen.availableGeometry()
+        max_screen_w = max(360, int(geo.width() * 0.96))
 
-        target_max_w = max(400, int(geo.width() * (self.width_percent / 100.0)))
-        self.setMinimumWidth(280)
-        self.setMaximumWidth(target_max_w)
-        self.card.setMaximumWidth(target_max_w)
-        self.lbl_text.setMaximumWidth(target_max_w - 40)
-        self.adjustSize()
+        win_w, win_h, target_card_w = self._compute_window_size(geo)
+        self._last_canvas_size = self.canvas.sizeHint()
+
+        if self._edit_mode:
+            self.setMinimumWidth(280)
+            self.setMaximumWidth(max_screen_w)
+            self.card.setMinimumWidth(0)
+            self.card.setMaximumWidth(max_screen_w)
+            self.canvas.setMaximumWidth(max_screen_w)
+        else:
+            self.setMinimumWidth(0)
+            self.setMaximumWidth(max(win_w, target_card_w + 16))
+            self.card.setMinimumWidth(0)
+            self.card.setMaximumWidth(max(win_w, target_card_w))
+            self.canvas.setMaximumWidth(target_card_w)
+
+        self.setMinimumHeight(0)
+        self.setMaximumHeight(16777215)
+        self.resize(win_w, win_h)
 
         w = self.width()
         h = self.height()
 
         saved_sub = load_ui_positions().get('subtitles_window')
-        if (
-            isinstance(saved_sub, dict)
-            and isinstance(saved_sub.get('x'), int)
-            and isinstance(saved_sub.get('y'), int)
-        ):
-            saved_pt = QPoint(saved_sub['x'], saved_sub['y'])
-            saved_scr = QApplication.screenAt(saved_pt) or screen
-            sgeo = saved_scr.availableGeometry()
-            x = max(sgeo.left() + 8, min(saved_sub['x'], sgeo.right() - w - 8))
-            y = max(sgeo.top() + 8, min(saved_sub['y'], sgeo.bottom() - h - 8))
-            self.move(x, y)
-            return
+        if isinstance(saved_sub, dict):
+            if isinstance(saved_sub.get('cx'), int) and isinstance(saved_sub.get('by'), int):
+                saved_pt = QPoint(saved_sub['cx'], saved_sub['by'])
+                saved_scr = QApplication.screenAt(saved_pt) or screen
+                sgeo = saved_scr.availableGeometry()
+                x = int(round(saved_sub['cx'] - w / 2.0))
+                y = int(round(saved_sub['by'] - h))
+                x = max(sgeo.left() + 8, min(x, sgeo.right() - w - 8))
+                y = max(sgeo.top() + 8, min(y, sgeo.bottom() - h - 8))
+                self.move(x, y)
+                return
+            if isinstance(saved_sub.get('x'), int) and isinstance(saved_sub.get('y'), int):
+                saved_pt = QPoint(saved_sub['x'], saved_sub['y'])
+                saved_scr = QApplication.screenAt(saved_pt) or screen
+                sgeo = saved_scr.availableGeometry()
+                x = max(sgeo.left() + 8, min(saved_sub['x'], sgeo.right() - w - 8))
+                y = max(sgeo.top() + 8, min(saved_sub['y'], sgeo.bottom() - h - 8))
+                self.move(x, y)
+                return
 
         if self.position_mode == 'top_center':
             x = geo.left() + (geo.width() - w) // 2
@@ -3517,11 +4074,12 @@ class SubtitlesWindow(QWidget):
         if not chunks_meta or active_idx < 0 or active_idx >= len(chunks_meta):
             if self._edit_mode or time.time() < self._preview_until:
                 return
+            self.canvas.clear()
             self.lbl_text.setText('')
             self.hide()
             return
 
-        # Item #15: Display full natural sentence group instead of raw synthesis chunk fragment
+        # Display full natural sentence group instead of raw synthesis chunk fragment
         raw_text = str(chunks_meta[active_idx].get('text', '')).strip()
         active_grp = None
         if self._sentence_groups:
@@ -3536,7 +4094,8 @@ class SubtitlesWindow(QWidget):
             if active_grp is not None else [active_idx]
         )
 
-        # Load & merge seg_XXX.words.json across ALL chunks in the active sentence group
+        # Load & merge seg_XXX.words.json across ALL chunks in the active sentence group.
+        # Never permanently cache empty [] so live streaming chunks pick up karaoke immediately!
         merged_words: List[Dict[str, Any]] = []
         if self.karaoke_enabled:
             group_offset = 0.0
@@ -3547,11 +4106,11 @@ class SubtitlesWindow(QWidget):
                     if os.path.isfile(wpath):
                         try:
                             with open(wpath, 'r', encoding='utf-8') as wf:
-                                self._segment_words[c_idx] = json.load(wf)
+                                loaded_w = json.load(wf)
+                            if loaded_w:
+                                self._segment_words[c_idx] = loaded_w
                         except Exception:
-                            self._segment_words[c_idx] = []
-                    else:
-                        self._segment_words[c_idx] = []
+                            pass
                 c_words = self._segment_words.get(c_idx, [])
                 for w in c_words:
                     merged_words.append({
@@ -3567,7 +4126,8 @@ class SubtitlesWindow(QWidget):
             if self._active_idx != active_idx or self._active_text != raw_text:
                 self._active_idx = active_idx
                 self._active_text = raw_text
-                self.lbl_text.setText(f"<span>{html.escape(raw_text)}</span>")
+                self._last_word_idx = -2
+                self.set_plain_text(raw_text)
                 self.reposition()
             return
 
@@ -3598,27 +4158,34 @@ class SubtitlesWindow(QWidget):
         if active_w_idx == self._last_word_idx and self._active_text == raw_text:
             return
 
+        text_changed = (self._active_text != raw_text)
         self._last_word_idx = active_w_idx
         self._active_idx = active_idx
         self._active_text = raw_text
 
+        word_strs = [str(w.get('word', '')) for w in merged_words]
+        layout_changed = self.canvas.set_content(word_strs, active_idx=active_w_idx, karaoke_mode=True)
+
+        # Keep hidden lbl_text HTML mirror synchronized for backward-compatible tests
         parts = []
-        for widx, w in enumerate(merged_words):
-            w_esc = html.escape(str(w.get('word', '')))
+        for widx, w_str in enumerate(word_strs):
+            w_esc = html.escape(w_str)
             if active_w_idx == -1:
-                parts.append(f"<span style='color: #FFFFFF;'>{w_esc}</span>")
+                parts.append(f"<span style='color: {self.text_color};'>{w_esc}</span>")
             elif widx < active_w_idx:
-                parts.append(f"<span style='color: rgba(255, 255, 255, 0.45);'>{w_esc}</span>")
+                parts.append(f"<span style='color: rgba(255, 255, 255, 0.48);'>{w_esc}</span>")
             elif widx == active_w_idx:
                 parts.append(
                     f"<span style='background-color: #4F46E5; color: #FFFFFF; font-weight: 700; "
-                    f"border-radius: 4px; padding: 2px 6px;'>{w_esc}</span>"
+                    f"border-radius: 6px; padding: 2px 5px;'>{w_esc}</span>"
                 )
             else:
-                parts.append(f"<span style='color: #FFFFFF;'>{w_esc}</span>")
-
+                parts.append(f"<span style='color: {self.text_color};'>{w_esc}</span>")
         self.lbl_text.setText(' '.join(parts))
-        self.reposition()
+
+        # Only reposition when text or canvas dimensions actually change (zero disk I/O spam on word ticks!)
+        if text_changed or layout_changed or self.canvas.sizeHint() != self._last_canvas_size:
+            self.reposition()
 
 
 # ── Live Interactive Transcript Companion Window (LiveTranscriptWindow) ───────
@@ -3651,6 +4218,7 @@ class LiveTranscriptWindow(QWidget):
         self._dragging = False
         self._drag_offset = QPoint(0, 0)
         self._current_theme: str = ''
+        self._docked_mode: bool = False
         self._transcript_session_id: str = ''
         self._transcript_active_idx: int = -1
         self._transcript_rows: List[QFrame] = []
@@ -3677,7 +4245,8 @@ class LiveTranscriptWindow(QWidget):
         self.header = QFrame(self.card)
         self.header.setObjectName('transcriptHeader')
         self.header.setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
-        h_layout = QHBoxLayout(self.header)
+        self.header_layout = QHBoxLayout(self.header)
+        h_layout = self.header_layout
         h_layout.setContentsMargins(12, 8, 8, 8)
         h_layout.setSpacing(6)
 
@@ -3685,9 +4254,9 @@ class LiveTranscriptWindow(QWidget):
         self.header_icon_lbl.setPixmap(lucide_pixmap('scroll-text', '#818CF8', 16))
         h_layout.addWidget(self.header_icon_lbl)
 
-        title_lbl = QLabel('Live Transcript')
-        title_lbl.setObjectName('transcriptHeaderTitle')
-        h_layout.addWidget(title_lbl)
+        self.header_title_lbl = QLabel('Live Transcript')
+        self.header_title_lbl.setObjectName('transcriptHeaderTitle')
+        h_layout.addWidget(self.header_title_lbl)
 
         self.count_badge = QLabel('0')
         self.count_badge.setObjectName('transcriptCountBadge')
@@ -3704,7 +4273,7 @@ class LiveTranscriptWindow(QWidget):
         self.btn_follow.setVisible(False)
         self.btn_follow.clicked.connect(self._resume_follow)
         h_layout.addWidget(self.btn_follow)
-        h_layout.addStretch(1)
+        self._header_stretch_item = h_layout.addStretch(1)
 
         self.search_edit = QLineEdit(self.header)
         self.search_edit.setObjectName('transcriptSearch')
@@ -3738,17 +4307,55 @@ class LiveTranscriptWindow(QWidget):
 
         card_layout.addWidget(self.transcript_scroll)
 
-        # Item #15: Bottom-right resize grip for smooth width/height resizing
-        grip_row = QHBoxLayout()
+        # Item #15: Bottom-right resize grip for smooth width/height resizing (standalone only)
+        self.grip_container = QWidget(self.card)
+        grip_row = QHBoxLayout(self.grip_container)
         grip_row.setContentsMargins(0, 0, 4, 2)
         grip_row.addStretch(1)
         self.size_grip = QSizeGrip(self.card)
         self.size_grip.setFixedSize(14, 14)
         grip_row.addWidget(self.size_grip)
-        card_layout.addLayout(grip_row)
+        card_layout.addWidget(self.grip_container)
 
         outer.addWidget(self.card)
         self.apply_theme()
+
+    def set_docked_mode(self, docked: bool) -> None:
+        """Eliminate redundant title/border/grip chrome when embedded inside docked_stack."""
+        self._docked_mode = bool(docked)
+        if hasattr(self, 'header_icon_lbl'):
+            self.header_icon_lbl.setVisible(not self._docked_mode)
+        if hasattr(self, 'header_title_lbl'):
+            self.header_title_lbl.setVisible(not self._docked_mode)
+        if hasattr(self, 'btn_close'):
+            self.btn_close.setVisible(not self._docked_mode)
+        if hasattr(self, 'grip_container'):
+            self.grip_container.setVisible(not self._docked_mode)
+        if hasattr(self, 'size_grip'):
+            self.size_grip.setVisible(not self._docked_mode)
+        if hasattr(self, 'header') and hasattr(self, 'header_layout'):
+            if self._docked_mode:
+                self.header.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+                self.header_layout.setContentsMargins(6, 2, 6, 2)
+                self.header_layout.setSpacing(6)
+                self.header.setFixedHeight(28)
+                # Keep ONLY compact search_edit (expanding) + Follow + count_badge on one slim 28px bar
+                self.header_layout.removeWidget(self.search_edit)
+                self.header_layout.removeWidget(self.btn_follow)
+                self.header_layout.removeWidget(self.count_badge)
+                self.search_edit.setMinimumWidth(100)
+                self.search_edit.setMaximumWidth(16777215)
+                self.header_layout.insertWidget(0, self.search_edit, 1)
+                self.header_layout.insertWidget(1, self.btn_follow, 0)
+                self.header_layout.insertWidget(2, self.count_badge, 0)
+            else:
+                self.header.setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
+                self.header_layout.setContentsMargins(12, 8, 8, 8)
+                self.header_layout.setSpacing(6)
+                self.header.setMinimumHeight(0)
+                self.header.setMaximumHeight(16777215)
+                self.search_edit.setFixedWidth(120)
+        self.apply_theme(self._current_theme or 'dark')
 
     def _restore_position(self):
         pos = load_ui_positions().get('live_transcript')
@@ -3775,7 +4382,7 @@ class LiveTranscriptWindow(QWidget):
 
     def apply_theme(self, theme: str = 'dark'):
         self._current_theme = theme
-        self.setStyleSheet(get_transcript_stylesheet(theme))
+        self.setStyleSheet(get_transcript_stylesheet(theme, docked=getattr(self, '_docked_mode', False)))
         color = '#4F46E5' if theme == 'light' else '#818CF8'
         self.header_icon_lbl.setPixmap(lucide_pixmap('scroll-text', color, 16))
 
@@ -4019,11 +4626,11 @@ class LiveTranscriptWindow(QWidget):
                     if os.path.isfile(wpath):
                         try:
                             with open(wpath, 'r', encoding='utf-8') as wf:
-                                self._segment_words[c_idx] = json.load(wf)
+                                loaded_w = json.load(wf)
+                            if loaded_w:
+                                self._segment_words[c_idx] = loaded_w
                         except Exception:
-                            self._segment_words[c_idx] = []
-                    else:
-                        self._segment_words[c_idx] = []
+                            pass
                 for w in self._segment_words.get(c_idx, []):
                     merged_words.append({
                         'word': w.get('word', ''),
@@ -4501,8 +5108,8 @@ class FloatingPlayerWindow(QWidget):
         # 3. Hero Play / Pause / Replay Button
         self.btn_play_pause = QPushButton()
         self.btn_play_pause.setObjectName('transportHeroBtn')
-        self.btn_play_pause.setIcon(lucide_icon('pause', '#FFFFFF', 16))
-        self.btn_play_pause.setIconSize(QSize(16, 16))
+        self.btn_play_pause.setIcon(lucide_icon('pause', '#FFFFFF', 14))
+        self.btn_play_pause.setIconSize(QSize(14, 14))
         self.btn_play_pause.setToolTip('Pause / Resume (Hotkey: Space)')
         self.btn_play_pause.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_play_pause.clicked.connect(self._on_hero_clicked)
@@ -4626,36 +5233,30 @@ class FloatingPlayerWindow(QWidget):
         self.docked_panel = QFrame(self.deck)
         self.docked_panel.setObjectName('dockedPanel')
         dp_layout = QVBoxLayout(self.docked_panel)
-        dp_layout.setContentsMargins(0, 6, 0, 0)
-        dp_layout.setSpacing(6)
+        dp_layout.setContentsMargins(0, 5, 0, 0)
+        dp_layout.setSpacing(4)
 
         dp_tab_row = QHBoxLayout()
         dp_tab_row.setContentsMargins(2, 0, 2, 0)
         dp_tab_row.setSpacing(4)
-        tab_btn_style = (
-            'QPushButton { font-size: 11px; padding: 4px 10px; border-radius: 6px; '
-            'background: transparent; color: #9CA3AF; border: 1px solid transparent; } '
-            'QPushButton:hover { background: rgba(99, 102, 241, 0.14); color: #E5E7EB; } '
-            'QPushButton:checked { background: #4F46E5; color: #FFFFFF; font-weight: 600; }'
-        )
         self.btn_dock_transcript = QPushButton('Transcript')
+        self.btn_dock_transcript.setProperty('class', 'dockTabBtn')
         self.btn_dock_transcript.setCheckable(True)
         self.btn_dock_transcript.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_dock_transcript.setStyleSheet(tab_btn_style)
         self.btn_dock_transcript.clicked.connect(lambda: self._open_docked_tab('transcript'))
         dp_tab_row.addWidget(self.btn_dock_transcript)
 
         self.btn_dock_playlist = QPushButton('Playlist')
+        self.btn_dock_playlist.setProperty('class', 'dockTabBtn')
         self.btn_dock_playlist.setCheckable(True)
         self.btn_dock_playlist.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_dock_playlist.setStyleSheet(tab_btn_style)
         self.btn_dock_playlist.clicked.connect(lambda: self._open_docked_tab('playlist'))
         dp_tab_row.addWidget(self.btn_dock_playlist)
 
         self.btn_dock_history = QPushButton('History')
+        self.btn_dock_history.setProperty('class', 'dockTabBtn')
         self.btn_dock_history.setCheckable(True)
         self.btn_dock_history.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_dock_history.setStyleSheet(tab_btn_style)
         self.btn_dock_history.clicked.connect(lambda: self._open_docked_tab('history'))
         dp_tab_row.addWidget(self.btn_dock_history)
 
@@ -4663,6 +5264,7 @@ class FloatingPlayerWindow(QWidget):
 
         self.btn_dock_close = QPushButton()
         self.btn_dock_close.setProperty('class', 'utilBtn')
+        self.btn_dock_close.setProperty('iconName', 'x')
         self.btn_dock_close.setIcon(lucide_icon('x', '#9CA3AF', 13))
         self.btn_dock_close.setToolTip('Collapse panel back to Mini-Player Bar')
         self.btn_dock_close.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
@@ -4677,8 +5279,7 @@ class FloatingPlayerWindow(QWidget):
         self.transcript_window.setMaximumSize(16777215, 16777215)
         if self.transcript_window.layout():
             self.transcript_window.layout().setContentsMargins(0, 0, 0, 0)
-        if hasattr(self.transcript_window, 'btn_close'):
-            self.transcript_window.btn_close.setVisible(False)
+        self.transcript_window.set_docked_mode(True)
         self.docked_stack.addWidget(self.transcript_window)
 
         self.queue_window.setWindowFlags(Qt.WindowType.Widget)
@@ -4686,19 +5287,15 @@ class FloatingPlayerWindow(QWidget):
         self.queue_window.setMaximumSize(16777215, 16777215)
         if self.queue_window.layout():
             self.queue_window.layout().setContentsMargins(0, 0, 0, 0)
-        if hasattr(self.queue_window, 'btn_close'):
-            self.queue_window.btn_close.setVisible(False)
+        self.queue_window.set_docked_mode(True)
         self.docked_stack.addWidget(self.queue_window)
         dp_layout.addWidget(self.docked_stack, 1)
 
         grip_bar = QHBoxLayout()
-        grip_bar.setContentsMargins(4, 0, 2, 0)
-        grip_hint = QLabel('Drag any edge or corner to resize')
-        grip_hint.setStyleSheet('color: #6B7280; font-size: 9px;')
-        grip_bar.addWidget(grip_hint)
+        grip_bar.setContentsMargins(0, 0, 2, 0)
         grip_bar.addStretch(1)
         self.dock_size_grip = QSizeGrip(self.docked_panel)
-        self.dock_size_grip.setFixedSize(14, 14)
+        self.dock_size_grip.setFixedSize(12, 12)
         grip_bar.addWidget(self.dock_size_grip)
         dp_layout.addLayout(grip_bar)
 
@@ -4735,11 +5332,21 @@ class FloatingPlayerWindow(QWidget):
 
     def apply_button_settings(self, st: Optional[dict] = None):
         """Show/hide individual HUD and drawer buttons according to user settings."""
+        explicit_st = st is not None
         if st is None:
             try:
-                st = TTSSettingsStore().load()
+                st = TTSSettingsStore(getattr(self, 'config_dir', CONFIG_DIR)).load()
             except Exception:
                 st = {}
+        self._cached_settings = dict(st)
+        if 'subtitles_enabled' in st:
+            self._cfg_subtitles_enabled = (st.get('subtitles_enabled', 'no') == 'yes')
+        elif not hasattr(self, '_cfg_subtitles_enabled'):
+            self._cfg_subtitles_enabled = read_bool_config('subtitles_enabled', False)
+        if 'subtitles_auto_show' in st:
+            self._cfg_subtitles_auto_show = (st.get('subtitles_auto_show', 'no') == 'yes')
+        elif not hasattr(self, '_cfg_subtitles_auto_show'):
+            self._cfg_subtitles_auto_show = read_bool_config('subtitles_auto_show', False)
 
         # Primary / Essential Row Controls
         if hasattr(self, 'btn_speed'):
@@ -4820,7 +5427,8 @@ class FloatingPlayerWindow(QWidget):
                     visible_drawer_count += 1
 
         # View Mode: Compact (icon-only + tooltips) vs Comfortable (icon + label)
-        view_mode = st.get('hud_view_mode', getattr(self, 'hud_view_mode', 'compact')).lower()
+        prev_view_mode = getattr(self, 'hud_view_mode', None)
+        view_mode = st.get('hud_view_mode', prev_view_mode or 'compact').lower()
         self.hud_view_mode = view_mode
         is_comfortable = (view_mode == 'comfortable')
 
@@ -4842,19 +5450,6 @@ class FloatingPlayerWindow(QWidget):
                 btn.style().unpolish(btn)
                 btn.style().polish(btn)
 
-        if not getattr(self, '_edge_peeked', False):
-            if is_comfortable:
-                # Size cleanly so all visible drawer buttons with labels fit without clipping
-                drawer_hint = self.tools_box.sizeHint().width() + 28 if hasattr(self, 'tools_box') else 440
-                target_w = max(380, min(520, drawer_hint))
-                self.setMinimumWidth(380)
-                self.setMaximumWidth(520)
-                self.resize(target_w, self.height())
-            else:
-                self.setMinimumWidth(315)
-                self.setMaximumWidth(315)
-                self.setFixedWidth(315)
-
         if hasattr(self, 'transcript_window') and hasattr(self, 'btn_transcript'):
             self.btn_transcript.setChecked(self.transcript_window.isVisible())
         if hasattr(self, 'subtitles_window') and hasattr(self, 'btn_cc'):
@@ -4869,12 +5464,19 @@ class FloatingPlayerWindow(QWidget):
             self.btn_more.setVisible(can_show_more)
 
         auto_expand = (st.get('hud_expand_tools_drawer', 'no') == 'yes')
+        switched_to_comfortable = (
+            explicit_st
+            and prev_view_mode == 'compact'
+            and is_comfortable
+            and 'hud_expand_tools_drawer' not in st
+            and can_show_more
+        )
         if hasattr(self, 'tools_box'):
             if visible_drawer_count == 0 or not can_show_more:
                 self.tools_box.setVisible(False)
                 if hasattr(self, 'btn_more'):
                     self.btn_more.setChecked(False)
-            elif auto_expand:
+            elif auto_expand or switched_to_comfortable:
                 self.tools_box.setVisible(True)
                 if hasattr(self, 'btn_more'):
                     self.btn_more.setChecked(True)
@@ -4995,11 +5597,14 @@ class FloatingPlayerWindow(QWidget):
             return
 
         is_comfortable = (getattr(self, 'hud_view_mode', 'compact') == 'comfortable')
-        if is_comfortable:
-            drawer_hint = self.tools_box.sizeHint().width() + 28 if hasattr(self, 'tools_box') else 440
-            target_w = max(380, min(520, drawer_hint))
+        drawer_open = hasattr(self, 'tools_box') and self.tools_box.isVisible()
+        if is_comfortable and drawer_open:
+            if self.tools_box.layout():
+                self.tools_box.layout().activate()
+            drawer_hint = self.tools_box.sizeHint().width() + 28
+            target_w = max(380, min(560, drawer_hint))
             self.setMinimumWidth(380)
-            self.setMaximumWidth(520)
+            self.setMaximumWidth(560)
         else:
             target_w = 315
             self.setMinimumWidth(315)
@@ -5058,6 +5663,14 @@ class FloatingPlayerWindow(QWidget):
     def _on_summarize_clipboard(self):
         if getattr(self, '_in_idle_orb', False):
             self._expand_from_orb()
+
+        # Collapse tools drawer so it is NEVER stacked right above the docked tab bar
+        if hasattr(self, '_drawer_anim') and self._drawer_anim is not None:
+            self._drawer_anim.stop()
+        if hasattr(self, 'tools_box') and self.tools_box.isVisible():
+            self.tools_box.setVisible(False)
+        if hasattr(self, 'btn_more'):
+            self.btn_more.setChecked(False)
         subprocess.Popen(
             ['bash', os.path.join(SCRIPT_DIR, 'speak.sh'), '--summarize'],
             stdout=subprocess.DEVNULL,
@@ -5511,11 +6124,12 @@ class FloatingPlayerWindow(QWidget):
             getattr(self, 'btn_save', None),
             getattr(self, 'btn_settings', None),
             getattr(self, 'btn_close', None),
+            getattr(self, 'btn_dock_close', None),
         ):
             if btn is not None:
                 iname = btn.property('iconName')
                 if iname:
-                    btn.setIcon(lucide_icon(iname, icon_color, 14))
+                    btn.setIcon(lucide_icon(iname, icon_color, 13 if btn is getattr(self, 'btn_dock_close', None) else 14))
 
         if hasattr(self, 'btn_start'):
             self.btn_start.setIcon(lucide_icon('skip-back', sec_color, 14))
@@ -5595,7 +6209,7 @@ class FloatingPlayerWindow(QWidget):
 
         # Dynamic live button settings reload when settings.json changes
         try:
-            settings_file = os.path.join(CONFIG_DIR, 'settings.json')
+            settings_file = os.path.join(getattr(self, 'config_dir', CONFIG_DIR), 'settings.json')
             if os.path.isfile(settings_file):
                 mtime = os.path.getmtime(settings_file)
                 if getattr(self, '_last_settings_mtime', 0.0) != mtime:
@@ -5664,6 +6278,9 @@ class FloatingPlayerWindow(QWidget):
                 self.hide()
         elif self.isVisible():
             self._ensure_stays_on_top(force=False)
+
+        # Always sync Subtitles Overlay BEFORE early return so captions keep running even when player bar is minimized/hidden!
+        self._sync_subtitles_overlay(daemon_state, data, sid, is_active)
 
         if not self.isVisible():
             if orb_mode and not is_active and not getattr(self, '_in_idle_orb', False):
@@ -5767,7 +6384,7 @@ class FloatingPlayerWindow(QWidget):
                     else 'Status: Extracting & synthesizing speech…'
                 )
             self.lbl_state_hint.setText(f'Buffering {comp_c}/{tot_c}…' if tot_c > 0 else 'Preparing…')
-            self.btn_play_pause.setIcon(lucide_icon('loader-2', '#FFFFFF', 16))
+            self.btn_play_pause.setIcon(lucide_icon('loader-2', '#FFFFFF', 14))
             self.btn_play_pause.setToolTip(
                 f'Buffering audio ({comp_c}/{tot_c} chunks ready)…' if tot_c > 0
                 else 'Preparing neural speech…'
@@ -5781,7 +6398,7 @@ class FloatingPlayerWindow(QWidget):
                 )
                 self.status_led.setToolTip('Status: Finished / Replay')
             self.lbl_state_hint.setText('Finished')
-            self.btn_play_pause.setIcon(lucide_icon('rotate-cw', '#FFFFFF', 16))
+            self.btn_play_pause.setIcon(lucide_icon('rotate-cw', '#FFFFFF', 14))
             self.btn_play_pause.setToolTip('Replay from beginning')
         elif data['is_playing']:
             self.status_dot.setStyleSheet('color: #10B981; font-size: 11px;')
@@ -5792,7 +6409,7 @@ class FloatingPlayerWindow(QWidget):
                 )
                 self.status_led.setToolTip('Status: Playing audio')
             self.lbl_state_hint.setText('Playing')
-            self.btn_play_pause.setIcon(lucide_icon('pause', '#FFFFFF', 16))
+            self.btn_play_pause.setIcon(lucide_icon('pause', '#FFFFFF', 14))
             buf_tip = f' (Buffered {comp_c}/{tot_c})' if (tot_c > 1 and comp_c < tot_c) else ''
             self.btn_play_pause.setToolTip(f'Pause (Space / Super+P){buf_tip}')
         else:
@@ -5804,7 +6421,7 @@ class FloatingPlayerWindow(QWidget):
                 )
                 self.status_led.setToolTip('Status: Paused')
             self.lbl_state_hint.setText('Paused')
-            self.btn_play_pause.setIcon(lucide_icon('play', '#FFFFFF', 16))
+            self.btn_play_pause.setIcon(lucide_icon('play', '#FFFFFF', 14))
             self.btn_play_pause.setToolTip('Resume (Space / Super+P)')
 
         # Opacity & Non-Intrusive Workflow Management
@@ -5842,34 +6459,57 @@ class FloatingPlayerWindow(QWidget):
         if hasattr(self, 'transcript_window') and self.transcript_window.isVisible():
             self.transcript_window._sync_transcript(sid, data.get('chunks_meta', []), data.get('active_segment_index', 0))
 
-        # Sync Subtitles Overlay reliably across multi-monitor & edit/preview states
-        if hasattr(self, 'subtitles_window'):
-            in_edit = getattr(self.subtitles_window, '_edit_mode', False)
-            in_preview = time.time() < getattr(self.subtitles_window, '_preview_until', 0.0)
-            sub_enabled = read_bool_config('subtitles_enabled', False)
-            auto_sub = getattr(self.subtitles_window, 'auto_show', False) or read_bool_config('subtitles_auto_show', False)
-            if not is_active:
-                if self.subtitles_window.isVisible() and not in_edit and not in_preview:
-                    self.subtitles_window.lbl_text.setText('')
-                    self.subtitles_window.hide()
-            elif (sub_enabled or auto_sub) and sid != self.user_dismissed_session:
+    def _sync_subtitles_overlay(self, daemon_state: str, data: Dict[str, Any], sid: str, is_active: bool) -> None:
+        """Sync SubtitlesWindow reliably even when the floating player bar is hidden/minimized,
+        avoiding 6-7Hz show/hide flicker during GENERATING before chunks_meta arrives."""
+        if not hasattr(self, 'subtitles_window'):
+            return
+        in_edit = getattr(self.subtitles_window, '_edit_mode', False)
+        in_preview = time.time() < getattr(self.subtitles_window, '_preview_until', 0.0)
+        cfg_dir = getattr(self, 'config_dir', CONFIG_DIR)
+        has_json = os.path.isfile(os.path.join(cfg_dir, 'settings.json'))
+        sub_enabled = bool(getattr(self, '_cfg_subtitles_enabled', False))
+        if not has_json:
+            sub_enabled = sub_enabled or read_bool_config('subtitles_enabled', False)
+        auto_sub = (
+            getattr(self.subtitles_window, 'auto_show', False)
+            or bool(getattr(self, '_cfg_subtitles_auto_show', False))
+            or (not has_json and read_bool_config('subtitles_auto_show', False))
+        )
+        chunks_meta = data.get('chunks_meta') or []
+        has_chunks = bool(chunks_meta)
+
+        if not is_active:
+            if self.subtitles_window.isVisible() and not in_edit and not in_preview:
+                self.subtitles_window.canvas.clear()
+                self.subtitles_window.lbl_text.setText('')
+                self.subtitles_window.hide()
+            return
+
+        if sub_enabled or auto_sub:
+            if has_chunks or in_edit or in_preview:
                 if not self.subtitles_window.isVisible():
                     self.subtitles_window.load_settings()
-                    self.subtitles_window.reposition(anchor_pos=self.pos())
+                    if self.isVisible():
+                        self.subtitles_window.reposition(anchor_pos=self.pos())
+                    else:
+                        self.subtitles_window.reposition()
                     self.subtitles_window.show()
                     self.subtitles_window._ensure_stays_on_top(force=True)
                 if hasattr(self, 'btn_cc'):
                     self.btn_cc.setChecked(True)
-            if is_active and self.subtitles_window.isVisible():
+
+        if self.subtitles_window.isVisible() and has_chunks:
+            if self.isVisible():
                 self.subtitles_window._anchor_pos = self.pos()
-                self.subtitles_window.sync_audio(
-                    sid,
-                    data.get('chunks_meta', []),
-                    data.get('active_segment_index', 0),
-                    self.controller.current_time,
-                    self.controller.chunk_durations,
-                )
-                self.subtitles_window._ensure_stays_on_top(force=False)
+            self.subtitles_window.sync_audio(
+                sid,
+                chunks_meta,
+                data.get('active_segment_index', 0),
+                self.controller.current_time,
+                self.controller.chunk_durations,
+            )
+            self.subtitles_window._ensure_stays_on_top(force=False)
 
     @property
     def _transcript_rows(self) -> List[QFrame]:
@@ -6063,6 +6703,14 @@ class FloatingPlayerWindow(QWidget):
         if getattr(self, '_in_idle_orb', False):
             self._expand_from_orb()
 
+        # Collapse tools drawer so it is NEVER stacked right above the docked tab bar
+        if hasattr(self, '_drawer_anim') and self._drawer_anim is not None:
+            self._drawer_anim.stop()
+        if hasattr(self, 'tools_box') and self.tools_box.isVisible():
+            self.tools_box.setVisible(False)
+        if hasattr(self, 'btn_more'):
+            self.btn_more.setChecked(False)
+
         if hasattr(self, 'btn_dock_transcript'):
             self.btn_dock_transcript.setChecked(tab == 'transcript')
         if hasattr(self, 'btn_dock_playlist'):
@@ -6245,6 +6893,16 @@ class FloatingPlayerWindow(QWidget):
         start_h = max(62, self.height())
         if expand:
             self.tools_box.setVisible(True)
+            if getattr(self, 'hud_view_mode', 'compact') == 'comfortable' and not (
+                hasattr(self, 'docked_panel') and self.docked_panel.isVisible()
+            ):
+                if self.tools_box.layout():
+                    self.tools_box.layout().activate()
+                drawer_hint = self.tools_box.sizeHint().width() + 28
+                target_w = max(380, min(560, drawer_hint))
+                self.setMinimumWidth(380)
+                self.setMaximumWidth(560)
+                self.resize(target_w, start_h)
         else:
             self.tools_box.setVisible(False)
         if self.layout():
@@ -6339,6 +6997,7 @@ class FloatingPlayerWindow(QWidget):
     def _toggle_subtitles(self):
         play_haptic_click()
         vis = not self.subtitles_window.isVisible()
+        self._cfg_subtitles_enabled = vis
         # Persist preference so CC stays enabled across sessions!
         try:
             TTSSettingsStore(getattr(self, 'config_dir', CONFIG_DIR)).save({
@@ -6364,14 +7023,16 @@ class FloatingPlayerWindow(QWidget):
             else:
                 # Show immediate visual confirmation on the active screen when toggled while idle
                 self.subtitles_window._preview_until = time.time() + 3.5
-                self.subtitles_window.lbl_text.setText(
-                    '<span>Subtitles enabled — captions will appear here while speaking</span>'
+                self.subtitles_window.set_plain_text(
+                    'Subtitles enabled — captions will appear here while speaking'
                 )
                 self.subtitles_window.reposition(anchor_pos=self.pos())
                 self.subtitles_window.show()
             self.subtitles_window._ensure_stays_on_top(force=True)
         else:
             self.subtitles_window._edit_mode = False
+            if hasattr(self.subtitles_window, 'edit_bar'):
+                self.subtitles_window.edit_bar.setVisible(False)
             self.subtitles_window._preview_until = 0.0
             self.subtitles_window.hide()
 

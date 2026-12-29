@@ -3819,6 +3819,92 @@ def test_subtitles_reliability_and_visual_settings_studio(tmp_path, monkeypatch)
     win.hide()
 
 
+def test_lumina_grade_overhaul_cli_subtitles_and_settings(tmp_path, monkeypatch):
+    """Verify Lumina-grade overhaul:
+    1. SubtitlesWindow unlock -> widen -> Lock preserves expanded width & saves cx/by
+    2. TTSSettingsWindow crisp 36px sidebar rows, friendly voice names, Basic/Advanced toggle
+    3. Unified speak-aloud CLI (`status --json`, `config show`, `doctor --json`) & speak.sh `-h` safety
+    """
+    import importlib
+    from pathlib import Path
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+
+    import tts_hud
+    import tts_text_processor
+    from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
+    from tts_text_processor import TTSSettingsStore
+
+    cfg = str(tmp_path / 'cfg_lumina')
+    work = str(tmp_path / 'work_lumina')
+    os.makedirs(work, exist_ok=True)
+    pos_file = str(tmp_path / 'ui_positions.json')
+    monkeypatch.setattr(tts_text_processor, 'CONFIG_DIR', cfg)
+    monkeypatch.setattr(tts_hud, 'CONFIG_DIR', cfg)
+    monkeypatch.setattr(tts_hud, 'WORK_DIR', work)
+    monkeypatch.setattr(tts_hud, 'POSITIONS_FILE', pos_file)
+    TTSSettingsStore(cfg).save({'subtitles_width_percent': '40', 'subtitles_enabled': 'yes'})
+
+    # 1. SubtitlesWindow unlock lifts 40% cap, widen -> Lock keeps expanded width!
+    ctrl = MPVTimelineController()
+    ctrl.chunks_meta = [{'id': 0, 'lang': 'en', 'text': 'Modern neural speech delivers remarkably natural cadence and real-time highlighting across multiple languages seamlessly.'}]
+    ctrl.chunk_durations = [4.0]
+    qw = QueueManagerWindow()
+    player = FloatingPlayerWindow(ctrl, qw, config_dir=cfg)
+    sub = player.subtitles_window
+    sub.load_settings()
+    sub.show()
+    sub.sync_audio('s-lum', ctrl.chunks_meta, 0, 0.5, ctrl.chunk_durations)
+    sub.set_edit_mode(True)
+    geo_w = sub._active_screen().availableGeometry().width()
+    target_drag_w = max(700, int(geo_w * 0.72))
+    # Must allow widening past old 40% cap
+    assert sub.maximumWidth() >= target_drag_w
+    sub.resize(target_drag_w, sub.height())
+    sub._custom_width_px = target_drag_w
+    sub.reposition()
+    sub.set_edit_mode(False)
+    # After Lock, saved width_percent reflects the expanded width & cx/by persisted
+    assert sub.width() >= 580
+    assert int(TTSSettingsStore(cfg).load()['subtitles_width_percent']) >= 65
+    saved_pos = json.loads(Path(pos_file).read_text(encoding='utf-8')).get('subtitles_window', {})
+    assert 'cx' in saved_pos and 'by' in saved_pos
+    player.hide()
+    sub.hide()
+
+    # 2. TTSSettingsWindow crisp 36px sidebar, friendly voice names, Basic/Advanced disclosure
+    tts_settings_mod = importlib.import_module('tts-settings')
+    monkeypatch.setattr(tts_settings_mod, 'CONFIG_DIR', cfg)
+    monkeypatch.setattr(tts_settings_mod, 'send_hud_ipc', lambda _a: True)
+    win = tts_settings_mod.TTSSettingsWindow()
+    win.show()
+    for i in range(win.nav_list.count()):
+        sz = win.nav_list.item(i).sizeHint()
+        assert 30 <= sz.height() <= 44, f'Sidebar item {i} height bloated: {sz.height()}'
+    assert 'Christopher' in win.cb_en_voice.itemText(0)
+    assert any(wrapper.isHidden() for wrapper, _ in win._adv_groups.values())
+    assert all(not c.isVisible() for c in win.cards if getattr(c, 'is_advanced', False))
+    win.chk_advanced.setChecked(True)
+    assert all(not wrapper.isHidden() for wrapper, _ in win._adv_groups.values())
+    win.chk_advanced.setChecked(False)
+    win.search_input.setText('lexicon')
+    assert any(not wrapper.isHidden() for wrapper, _ in win._adv_groups.values())
+    win.hide()
+
+    # 3. Unified speak-aloud CLI & speak.sh safety
+    root = Path(__file__).resolve().parent.parent
+    r_status = subprocess.run([sys.executable, str(root / 'speak_aloud_cli.py'), 'status', '--json'], capture_output=True, text=True, check=False)
+    assert r_status.returncode == 0
+    assert 'playback' in json.loads(r_status.stdout)
+
+    r_help = subprocess.run(['bash', str(root / 'speak.sh'), '-h'], capture_output=True, text=True, check=False)
+    assert r_help.returncode == 0 and 'Usage:' in r_help.stdout
+
+    r_bad = subprocess.run(['bash', str(root / 'speak.sh'), '--definitely-unknown-flag'], capture_output=True, text=True, check=False)
+    assert r_bad.returncode == 2
+
+
+
 
 
 

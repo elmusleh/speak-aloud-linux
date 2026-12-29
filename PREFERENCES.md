@@ -57,9 +57,13 @@ This document records user preferences for `speak-aloud-linux`.
 ---
 
 - **Unified Collapsible Resizable Player + Cinema Subtitle Strip**:
-  - Transcript, Playlist (Queue), and Recent History live inside one unified collapsible tabbed panel attached below the Floating Player bar (`[ Transcript | Playlist | History ]`) instead of separate floating windows, collapsing back to the compact mini-bar when closed.
+  - Transcript, Playlist (Queue), and Recent History live inside one unified collapsible tabbed panel attached below the Floating Player bar (`[ Transcript | Playlist | History ]`) instead of separate floating windows, collapsing back to the compact `315px` mini-bar when closed, with compact `22–26px` buttons and zero duplicate nested headers or size grips.
   - Expanded player supports full 8-edge native resizing with remembered width & height in `ui_positions.json`.
-  - Movie Subtitles (`CC`) supports an interactive **Move / Resize (Unlock)** mode (drag anywhere to move, drag edges to resize width, scroll for font size, click **Lock** to restore click-through).
+  - Movie Subtitles (`CC`) uses a wide custom-painted `SubtitleCanvas` with rounded karaoke pills and an interactive **Move / Resize (Unlock)** mode (drag anywhere to move, drag edges to widen past saved width %, scroll for font size, click **Lock** to permanently preserve the expanded width and centered `cx`/`by` anchor).
+- **Lumina-Grade Settings Studio, Tray & Unified CLI**:
+  - Settings Studio (`tts-settings.py`) uses crisp `36px` monochrome vector-SVG sidebar items (no emoji tofu), a header **`Advanced`** toggle (OFF by default) for progressive disclosure, instant cross-section search, friendly voice names, and compact live visual previews.
+  - System Tray (`tts-daemon.py`) mirrors `lumina-ambient`: 2-line live status header, checkable toggles, conditional `Stop Speaking` (hidden when idle), dynamic jump intervals, and middle-click pause.
+  - Unified `speak-aloud` CLI (`~/.local/bin/speak-aloud`) provides a single human-first entry point (`status`, `read`, `cc`, `queue`, `config`, `gui`, `doctor`, `services`, `logs`, `report`) with `--json` and `--no-color`.
 
 ## 8. Maintenance Rule
 Update this document when new voice profiles, UI options, or hotkey preferences are defined.

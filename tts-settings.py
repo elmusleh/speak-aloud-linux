@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """
-Speak a Loud — Visual Settings Studio (PyQt6).
+Speak a Loud — Lumina-Grade Settings Studio (PyQt6).
 
-Clean, searchable, visual-first preferences window organized into 5 intuitive
-sections with real-time graphical previews:
-  1. Voices & Pace      — Engine, voices, test playback, speed & live pause cadence graphic
-  2. Subtitles (CC)     — Live cinema subtitle preview, colors, size, click-through & live on-screen positioner
-  3. Floating Player    — Live desktop HUD preview (Standard / Ghost / Edge-Peek / Idle Orb), opacity & jumps
-  4. Reading & Filters  — Live Before → After text filter sandbox, pronunciation lexicon & quick MP3 export
-  5. Audio & System     — Output device, Voice Clarity EQ, ducking, translation, cache & health diagnostics
+Clean, approachable, searchable preferences window inspired by Lumina Ambient:
+  - Top header bar with brand icon, Basic/Advanced switch (OFF by default), and Apply & Reload
+  - Crisp 36px sidebar rows with monochrome Lucide vector SVG icons (zero emoji tofu)
+  - Progressive disclosure: 1-2 focused cards per page by default; Advanced toggle or instant
+    search reveals power-user cards seamlessly
+  - 4 compact real-time visual previews:
+      1. Voices & Pace      — Live pause cadence timeline
+      2. Subtitles          — Live cinema rounded-pill karaoke mockup + Live on-screen positioner
+      3. Floating Player    — Live Standard / Ghost / Edge-Peek / Idle Corner Orb desktop mockup
+      4. Reading & Filters  — Live Before -> After text filter sandbox
+      5. Audio & System     — Output device, Voice Clarity EQ, ducking, battery saver & diagnostics
 """
 
 import glob
@@ -18,10 +22,11 @@ import shutil
 import socket
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
-from PyQt6.QtGui import QColor, QCursor, QFont, QPainter, QPen
+from PyQt6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
+from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
+from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -30,8 +35,8 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -41,6 +46,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QStackedWidget,
@@ -48,7 +54,6 @@ from PyQt6.QtWidgets import (
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
-    QHeaderView,
 )
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -64,8 +69,10 @@ from tts_text_processor import (
     generate_system_diagnostics,
     get_effective_theme,
     get_hud_socket_path,
+    get_runtime_dir,
     get_sanitized_env,
     import_community_lexicon,
+    invalidate_theme_cache,
     load_lexicon,
     save_lexicon,
 )
@@ -73,6 +80,179 @@ from tts_text_processor import (
 CONFIG_DIR = os.path.expanduser('~/.config/tts_settings')
 CACHE_DIR = os.path.expanduser('~/.cache/speak-aloud')
 SHARED_JSON = os.path.join(SCRIPT_DIR, 'tts-shared.json')
+
+
+# ── Lucide Monochrome Vector SVG Icons ────────────────────────────────────────
+
+LUCIDE_SVGS: Dict[str, str] = {
+    'mic': (
+        '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" '
+        'stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M19 10v2a7 7 0 0 1-14 0v-2" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<line x1="12" x2="12" y1="19" y2="22" stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
+    ),
+    'subtitles': (
+        '<rect x="2" y="5" width="20" height="14" rx="2" stroke="{color}" stroke-width="2" fill="none" stroke-linejoin="round"/>'
+        '<path d="M7 15h4M15 15h2M7 11h2M13 11h4" stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
+    ),
+    'sliders': (
+        '<line x1="4" x2="4" y1="21" y2="14" stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
+        '<line x1="4" x2="4" y1="10" y2="3" stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
+        '<line x1="12" x2="12" y1="21" y2="12" stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
+        '<line x1="12" x2="12" y1="8" y2="3" stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
+        '<line x1="20" x2="20" y1="21" y2="16" stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
+        '<line x1="20" x2="20" y1="12" y2="3" stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
+        '<line x1="2" x2="6" y1="14" y2="14" stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
+        '<line x1="10" x2="14" y1="8" y2="8" stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
+        '<line x1="18" x2="22" y1="16" y2="16" stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
+    ),
+    'book-open': (
+        '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    ),
+    'volume-2': (
+        '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" stroke="{color}" stroke-width="2" fill="none" stroke-linejoin="round"/>'
+        '<path d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round"/>'
+    ),
+    'search': (
+        '<circle cx="11" cy="11" r="7" stroke="{color}" stroke-width="2" fill="none"/>'
+        '<line x1="20" x2="16.2" y1="20" y2="16.2" stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
+    ),
+    'play': (
+        '<polygon points="6 4 20 12 6 20 6 4" fill="{color}" stroke="{color}" stroke-width="1.6" stroke-linejoin="round"/>'
+    ),
+    'move': (
+        '<polyline points="5 9 2 12 5 15" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<polyline points="9 5 12 2 15 5" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<polyline points="15 19 12 22 9 19" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<polyline points="19 9 22 12 19 15" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<line x1="2" x2="22" y1="12" y2="12" stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
+        '<line x1="12" x2="12" y1="2" y2="22" stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
+    ),
+    'refresh-cw': (
+        '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M3 3v5h5" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M16 16h5v5" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    ),
+    'download': (
+        '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" '
+        'stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    ),
+    'check': (
+        '<path d="M20 6 9 17l-5-5" stroke="{color}" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    ),
+    'rotate-ccw': (
+        '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M3 3v5h5" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    ),
+    'plus': (
+        '<path d="M12 5v14M5 12h14" stroke="{color}" stroke-width="2.2" fill="none" stroke-linecap="round"/>'
+    ),
+    'trash-2': (
+        '<path d="M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" '
+        'stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    ),
+    'activity': (
+        '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    ),
+    'chevron-down': (
+        '<path d="m6 9 6 6 6-6" stroke="{color}" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    ),
+}
+
+_ICON_CACHE: Dict[Tuple[str, str, int], QIcon] = {}
+_PIXMAP_CACHE: Dict[Tuple[str, str, int], QPixmap] = {}
+
+
+def lucide_pixmap(name: str, color: str = '#94A3B8', size: int = 15) -> QPixmap:
+    key = (name, color, size)
+    cached = _PIXMAP_CACHE.get(key)
+    if cached is not None:
+        return cached
+    body = LUCIDE_SVGS.get(name, LUCIDE_SVGS['sliders']).format(color=color)
+    svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24">{body}</svg>'
+    renderer = QSvgRenderer(QByteArray(svg.encode('utf-8')))
+    px = QPixmap(size * 2, size * 2)
+    px.fill(QColor(0, 0, 0, 0))
+    painter = QPainter(px)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    renderer.render(painter, QRectF(0, 0, size * 2, size * 2))
+    painter.end()
+    px.setDevicePixelRatio(2.0)
+    _PIXMAP_CACHE[key] = px
+    return px
+
+
+def lucide_icon(name: str, color: str = '#94A3B8', size: int = 15, selected_color: Optional[str] = None) -> QIcon:
+    if selected_color is None:
+        key = (name, color, size)
+        cached = _ICON_CACHE.get(key)
+        if cached is not None:
+            return cached
+        ico = QIcon(lucide_pixmap(name, color, size))
+        _ICON_CACHE[key] = ico
+        return ico
+    ico = QIcon()
+    ico.addPixmap(lucide_pixmap(name, color, size), QIcon.Mode.Normal, QIcon.State.Off)
+    ico.addPixmap(lucide_pixmap(name, selected_color, size), QIcon.Mode.Selected, QIcon.State.Off)
+    ico.addPixmap(lucide_pixmap(name, selected_color, size), QIcon.Mode.Selected, QIcon.State.On)
+    return ico
+
+
+def brand_badge_pixmap(size: int = 28) -> QPixmap:
+    """Crisp branded rounded-square vector logo for the top header bar."""
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 28 28">'
+        '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+        '<stop offset="0%" stop-color="#6366F1"/><stop offset="100%" stop-color="#4338CA"/>'
+        '</linearGradient></defs>'
+        '<rect x="1" y="1" width="26" height="26" rx="7" fill="url(#g)"/>'
+        '<polygon points="12.2 8.5 8.5 11.5 6 11.5 6 16.5 8.5 16.5 12.2 19.5 12.2 8.5" '
+        'fill="#FFFFFF" stroke="#FFFFFF" stroke-width="1" stroke-linejoin="round"/>'
+        '<path d="M15.8 11a4.2 4.2 0 0 1 0 6" stroke="#E0E7FF" stroke-width="2" fill="none" stroke-linecap="round"/>'
+        '<path d="M18.8 8.4a7.6 7.6 0 0 1 0 11.2" stroke="#C7D2FE" stroke-width="2" fill="none" stroke-linecap="round"/>'
+        '</svg>'
+    )
+    renderer = QSvgRenderer(QByteArray(svg.encode('utf-8')))
+    px = QPixmap(size * 2, size * 2)
+    px.fill(QColor(0, 0, 0, 0))
+    painter = QPainter(px)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    renderer.render(painter, QRectF(0, 0, size * 2, size * 2))
+    painter.end()
+    px.setDevicePixelRatio(2.0)
+    return px
+
+
+def color_swatch_icon(hex_color: str, border_hex: str = '#64748B', size: int = 14) -> QIcon:
+    px = QPixmap(size * 2, size * 2)
+    px.fill(QColor(0, 0, 0, 0))
+    p = QPainter(px)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    col = QColor(hex_color)
+    if not col.isValid():
+        col = QColor('#FFFFFF')
+    p.setBrush(col)
+    p.setPen(QPen(QColor(border_hex), 2.0))
+    p.drawRoundedRect(QRectF(2, 2, size * 2 - 4, size * 2 - 4), 6, 6)
+    p.end()
+    px.setDevicePixelRatio(2.0)
+    return QIcon(px)
+
+
+def _ensure_qss_svg_asset(filename: str, svg_content: str) -> str:
+    """Write a tiny SVG asset into the per-user runtime dir for crisp Qt6 QSS indicators."""
+    try:
+        rdir = get_runtime_dir()
+        os.makedirs(rdir, exist_ok=True)
+        path = os.path.join(rdir, filename)
+        if not os.path.isfile(path):
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(svg_content)
+        return path.replace('\\', '/')
+    except OSError:
+        return ''
 
 
 # ── Config & Audio Helpers (backward-compatible public API) ───────────────────
@@ -156,7 +336,7 @@ def get_audio_output_devices() -> List[Dict[str, Any]]:
                 for line in res.stdout.splitlines():
                     parts = line.split('\t')
                     if len(parts) >= 2:
-                        sid, sname = parts[0].strip(), parts[1].strip()
+                        _sid, sname = parts[0].strip(), parts[1].strip()
                         devices.append({'id': sname, 'name': sname, 'default': (sname == def_sink), 'backend': 'pactl'})
         except Exception:
             pass
@@ -198,33 +378,75 @@ def load_shared_catalog() -> dict:
         return {
             'voices': {
                 'english': [
-                    {'id': 'en-US-ChristopherNeural', 'label': 'Christopher (US Male · Natural)'},
-                    {'id': 'en-US-BrianMultilingualNeural', 'label': 'Brian Multilingual (US Male)'},
-                    {'id': 'en-US-EmmaMultilingualNeural', 'label': 'Emma Multilingual (US Female)'},
-                    {'id': 'en-US-AriaNeural', 'label': 'Aria (US Female)'},
+                    {'id': 'en-US-ChristopherNeural', 'name': 'Christopher (US · Male)'},
+                    {'id': 'en-US-BrianMultilingualNeural', 'name': 'Brian Multilingual (US · Male)'},
+                    {'id': 'en-US-EmmaMultilingualNeural', 'name': 'Emma Multilingual (US · Female)'},
+                    {'id': 'en-US-AriaNeural', 'name': 'Aria (US · Female)'},
                 ],
                 'german': [
-                    {'id': 'de-DE-ConradNeural', 'label': 'Conrad (DE Male)'},
-                    {'id': 'de-DE-KatjaNeural', 'label': 'Katja (DE Female)'},
+                    {'id': 'de-DE-ConradNeural', 'name': 'Conrad (DE · Male)'},
+                    {'id': 'de-DE-KatjaNeural', 'name': 'Katja (DE · Female)'},
                 ],
                 'arabic': [
-                    {'id': 'ar-SA-HamedNeural', 'label': 'Hamed (SA Male)'},
-                    {'id': 'ar-SA-ZariyahNeural', 'label': 'Zariyah (SA Female)'},
+                    {'id': 'ar-SA-HamedNeural', 'name': 'Hamed (Saudi · Male)'},
+                    {'id': 'ar-SA-ZariyahNeural', 'name': 'Zariyah (Saudi · Female)'},
                 ],
             }
         }
 
 
+# ── Custom Pill Switch (for Lumina-style Header Advanced Toggle) ──────────────
+
+class PillSwitch(QCheckBox):
+    """Compact 38x22 Lumina-style toggle switch (subclass of QCheckBox)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._theme = 'dark'
+        self.setFixedSize(38, 22)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def set_theme(self, theme: str):
+        self._theme = theme or 'dark'
+        self.update()
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+        checked = self.isChecked()
+        if checked:
+            p.setBrush(QColor('#4F46E5'))
+            p.setPen(QPen(QColor('#6366F1'), 1.0))
+        elif self._theme == 'light':
+            p.setBrush(QColor('#CBD5E1'))
+            p.setPen(QPen(QColor('#94A3B8'), 1.0))
+        else:
+            p.setBrush(QColor('#334155'))
+            p.setPen(QPen(QColor('#475569'), 1.0))
+        p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0)
+
+        knob_d = r.height() - 4.0
+        knob_x = (r.right() - knob_d - 2.0) if checked else (r.left() + 2.0)
+        p.setBrush(QColor('#FFFFFF'))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawEllipse(QRectF(knob_x, r.top() + 2.0, knob_d, knob_d))
+        p.end()
+
+
 # ── Live Graphical Preview Widgets ────────────────────────────────────────────
 
 class CadenceVisualPreview(QWidget):
-    """Live painted timeline showing how Pause Pacing + Speed affect sentence, question & paragraph breaths."""
+    """Compact 72px live pause rhythm timeline showing sentence, question, and paragraph breaths."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.pacing: str = 'natural'
         self.speed: float = 1.0
-        self.setFixedHeight(78)
+        self.setFixedHeight(72)
 
     def update_preview(self, pacing: str, speed: float):
         self.pacing = pacing or 'natural'
@@ -236,9 +458,9 @@ class CadenceVisualPreview(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
 
-        p.setBrush(QColor('#111622'))
-        p.setPen(QPen(QColor('#263044'), 1))
-        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 8, 8)
+        p.setBrush(QColor('#0F1522'))
+        p.setPen(QPen(QColor('#263248'), 1.0))
+        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 8, 8)
 
         p_sent = compute_natural_pause_ms('Sentence.', is_paragraph_end=False, pacing=self.pacing, speed=self.speed)
         p_q = compute_natural_pause_ms('Question?', is_paragraph_end=False, pacing=self.pacing, speed=self.speed)
@@ -246,36 +468,35 @@ class CadenceVisualPreview(QWidget):
 
         p.setPen(QColor('#94A3B8'))
         p.setFont(QFont('Sans', 8, QFont.Weight.DemiBold))
-        p.drawText(12, 18, f'LIVE RHYTHM PREVIEW  ·  Pacing: {self.pacing.title()}  ·  Speed: {self.speed:g}x')
+        p.drawText(12, 17, f'LIVE RHYTHM  ·  {self.pacing.title()} Pacing  ·  {self.speed:g}x Speed')
 
-        # Visual proportional blocks: [Speech] (sent gap) [Question?] (q gap) [End ¶] (para gap) [Next ¶]
         items = [
             ('speech', 'Sentence.', 1.0),
-            ('pause', f'{p_sent}ms', p_sent / 420.0),
+            ('pause', f'{p_sent}ms', max(0.32, p_sent / 420.0)),
             ('speech', 'Question?', 1.0),
-            ('pause', f'{p_q}ms', p_q / 420.0),
-            ('speech', 'Paragraph ¶', 1.05),
-            ('pause', f'{p_para}ms', p_para / 420.0),
-            ('speech', 'Next…', 0.75),
+            ('pause', f'{p_q}ms', max(0.35, p_q / 420.0)),
+            ('speech', 'Paragraph', 1.05),
+            ('pause', f'{p_para}ms', max(0.42, p_para / 420.0)),
+            ('speech', 'Next…', 0.72),
         ]
-        total_units = sum(max(0.28, it[2]) for it in items)
+        total_units = sum(it[2] for it in items)
         x = 12.0
         usable_w = max(120.0, w - 24.0)
-        bar_y = 28.0
-        bar_h = 26.0
+        bar_y = 25.0
+        bar_h = 24.0
         for kind, label, units in items:
-            seg_w = (max(0.28, units) / total_units) * usable_w
-            rect = QRectF(x, bar_y, max(12.0, seg_w - 3.0), bar_h)
+            seg_w = (units / total_units) * usable_w
+            rect = QRectF(x, bar_y, max(14.0, seg_w - 3.0), bar_h)
             if kind == 'speech':
                 p.setBrush(QColor('#4F46E5'))
                 p.setPen(Qt.PenStyle.NoPen)
                 p.drawRoundedRect(rect, 5, 5)
                 p.setPen(QColor('#FFFFFF'))
-                p.setFont(QFont('Sans', 8, QFont.Weight.Bold))
+                p.setFont(QFont('Sans', 8, QFont.Weight.DemiBold))
                 p.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
             else:
-                p.setBrush(QColor(16, 185, 129, 45))
-                p.setPen(QPen(QColor(16, 185, 129, 140), 1, Qt.PenStyle.DashLine))
+                p.setBrush(QColor(16, 185, 129, 38))
+                p.setPen(QPen(QColor(16, 185, 129, 145), 1.0, Qt.PenStyle.DashLine))
                 p.drawRoundedRect(rect, 4, 4)
                 p.setPen(QColor('#6EE7B7'))
                 p.setFont(QFont('Sans', 7, QFont.Weight.DemiBold))
@@ -284,12 +505,12 @@ class CadenceVisualPreview(QWidget):
 
         p.setPen(QColor('#64748B'))
         p.setFont(QFont('Sans', 7))
-        p.drawText(12, h - 7, 'Blue = spoken speech   ·   Green dashed = natural breathing pauses (shorter at faster speeds)')
+        p.drawText(12, h - 7, 'Indigo = spoken speech   ·   Emerald = natural breathing pauses')
         p.end()
 
 
 class SubtitleLivePreview(QWidget):
-    """Live cinema desktop mockup updating in real time as subtitle sliders/colors change."""
+    """Compact 140px cinema preview showing true wide rounded-pill karaoke captions."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -301,7 +522,7 @@ class SubtitleLivePreview(QWidget):
         self.opacity = 0.85
         self.karaoke = True
         self.click_through = True
-        self.setFixedHeight(156)
+        self.setFixedHeight(140)
 
     def update_preview(
         self,
@@ -329,82 +550,84 @@ class SubtitleLivePreview(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
 
-        # Mini desktop screen frame
         p.setBrush(QColor('#0D1320'))
-        p.setPen(QPen(QColor('#2B364C'), 1.2))
-        p.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), 10, 10)
+        p.setPen(QPen(QColor('#263248'), 1.0))
+        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 10, 10)
 
-        # Subtle mock document/browser content behind subtitles
-        p.setBrush(QColor('#161F30'))
+        # Subtle mock document window behind captions
+        p.setBrush(QColor('#151E30'))
         p.setPen(Qt.PenStyle.NoPen)
-        p.drawRoundedRect(QRectF(16, 14, w - 32, h - 28), 6, 6)
-        p.setBrush(QColor('#222E44'))
-        for row in range(4):
-            lw = (w - 84) * (0.92 if row % 2 == 0 else 0.72)
-            p.drawRoundedRect(QRectF(28, 26 + row * 18, lw, 7), 3, 3)
+        p.drawRoundedRect(QRectF(14, 14, w - 28, h - 28), 6, 6)
+        p.setBrush(QColor('#202C42'))
+        for row in range(3):
+            lw = (w - 80) * (0.90 if row % 2 == 0 else 0.68)
+            p.drawRoundedRect(QRectF(26, 28 + row * 18, lw, 7), 3, 3)
 
-        # Label in top-right
         p.setPen(QColor('#64748B'))
         p.setFont(QFont('Sans', 7, QFont.Weight.DemiBold))
         mode_tag = 'CLICK-THROUGH LOCKED' if self.click_through else 'INTERACTIVE (DRAG / RESIZE)'
-        p.drawText(QRectF(14, 6, w - 28, 16), Qt.AlignmentFlag.AlignRight, f'LIVE SUBTITLE PREVIEW · {mode_tag}')
+        p.drawText(QRectF(14, 6, w - 28, 15), Qt.AlignmentFlag.AlignRight, f'LIVE PREVIEW  ·  {mode_tag}')
 
-        # Subtitle pill geometry proportional to width_pct & position
+        # Wide rounded-pill subtitle bar
         pill_w = max(170.0, (w - 28.0) * (self.width_pct / 100.0))
-        scaled_pt = max(8, min(18, int(round(self.font_pt * 0.68))))
-        pill_h = max(32.0, scaled_pt * 2.2)
+        scaled_pt = max(8, min(17, int(round(self.font_pt * 0.66))))
+        pill_h = max(32.0, min(46.0, scaled_pt * 2.35))
 
         if 'left' in self.pos_mode:
-            px = 18.0
+            px = 16.0
         elif 'right' in self.pos_mode:
-            px = w - pill_w - 18.0
+            px = w - pill_w - 16.0
         else:
             px = (w - pill_w) / 2.0
 
-        if 'top' in self.pos_mode:
-            py = 24.0
-        else:
-            py = h - pill_h - 14.0
+        py = 24.0 if 'top' in self.pos_mode else (h - pill_h - 14.0)
 
         bg_col = QColor(self.bg_hex)
         if not bg_col.isValid():
             bg_col = QColor('#0A0C10')
         bg_col.setAlpha(int(round(self.opacity * 255)))
         p.setBrush(bg_col)
-        border_pen = QPen(QColor('#6366F1'), 1.2, Qt.PenStyle.DashLine if not self.click_through else Qt.PenStyle.SolidLine)
-        p.setPen(border_pen)
-        pill_rect = QRectF(px, py, pill_w, pill_h)
-        p.drawRoundedRect(pill_rect, 8, 8)
+        p.setPen(QPen(QColor('#6366F1'), 1.2, Qt.PenStyle.DashLine if not self.click_through else Qt.PenStyle.SolidLine))
+        p.drawRoundedRect(QRectF(px, py, pill_w, pill_h), pill_h / 2.2, pill_h / 2.2)
 
-        # Draw sample sentence with optional karaoke pill on "natural"
         txt_col = QColor(self.text_hex)
         if not txt_col.isValid():
             txt_col = QColor('#FFFFFF')
-        font = QFont('Sans', scaled_pt, QFont.Weight.DemiBold)
+        words = ['Speak', 'aloud', 'with', 'natural', 'captions.']
+        fit_pt = scaled_pt
+        while fit_pt > 8:
+            font = QFont('Sans', fit_pt, QFont.Weight.DemiBold)
+            p.setFont(font)
+            fm = p.fontMetrics()
+            space_w = fm.horizontalAdvance(' ')
+            total_txt_w = sum(fm.horizontalAdvance(wd) for wd in words) + space_w * (len(words) - 1) + (12 if self.karaoke else 0)
+            if total_txt_w <= pill_w - 22.0:
+                break
+            fit_pt -= 1
+        font = QFont('Sans', fit_pt, QFont.Weight.DemiBold)
         p.setFont(font)
         fm = p.fontMetrics()
-        words = ['Speak', 'aloud', 'with', 'natural', 'captions.']
         space_w = fm.horizontalAdvance(' ')
-        total_txt_w = sum(fm.horizontalAdvance(wd) for wd in words) + space_w * (len(words) - 1) + (10 if self.karaoke else 0)
-        cx = px + max(10.0, (pill_w - total_txt_w) / 2.0)
+        total_txt_w = sum(fm.horizontalAdvance(wd) for wd in words) + space_w * (len(words) - 1) + (12 if self.karaoke else 0)
+        cx = px + max(12.0, (pill_w - total_txt_w) / 2.0)
         cy = py + (pill_h + fm.ascent() - fm.descent()) / 2.0
 
         for idx, wd in enumerate(words):
             wd_w = fm.horizontalAdvance(wd)
-            if cx + wd_w > px + pill_w - 8:
+            if cx + wd_w > px + pill_w - 12:
                 break
             if self.karaoke and idx == 3:
-                hi = QRectF(cx - 4, py + (pill_h - fm.height()) / 2.0 - 1, wd_w + 8, fm.height() + 2)
+                hi = QRectF(cx - 5, py + (pill_h - fm.height()) / 2.0 - 1, wd_w + 10, fm.height() + 2)
                 p.setBrush(QColor('#4F46E5'))
                 p.setPen(Qt.PenStyle.NoPen)
-                p.drawRoundedRect(hi, 4, 4)
+                p.drawRoundedRect(hi, 6, 6)
                 p.setPen(QColor('#FFFFFF'))
                 p.drawText(QPointF(cx, cy), wd)
                 cx += wd_w + space_w + 6
             else:
                 c = QColor(txt_col)
                 if self.karaoke and idx < 3:
-                    c.setAlpha(135)
+                    c.setAlpha(140)
                 p.setPen(c)
                 p.drawText(QPointF(cx, cy), wd)
                 cx += wd_w + space_w
@@ -412,7 +635,7 @@ class SubtitleLivePreview(QWidget):
 
 
 class HudModeVisualPreview(QWidget):
-    """Live desktop mockup visualizing Standard / Ghost / Edge-Peek / Idle Corner Orb + button labels."""
+    """Compact 136px desktop preview showing Standard / Ghost / Edge-Peek / Idle Corner Orb live."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -421,7 +644,7 @@ class HudModeVisualPreview(QWidget):
         self.active_opacity = 1.0
         self.idle_opacity = 0.15
         self.show_labels = False
-        self.setFixedHeight(148)
+        self.setFixedHeight(136)
 
     def update_preview(
         self,
@@ -444,52 +667,47 @@ class HudModeVisualPreview(QWidget):
         w, h = self.width(), self.height()
 
         p.setBrush(QColor('#0D1320'))
-        p.setPen(QPen(QColor('#2B364C'), 1.2))
-        p.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), 10, 10)
+        p.setPen(QPen(QColor('#263248'), 1.0))
+        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 10, 10)
 
-        # Mock desktop text lines
-        p.setBrush(QColor('#1E293B'))
+        p.setBrush(QColor('#1C2638'))
         p.setPen(Qt.PenStyle.NoPen)
         for i in range(4):
-            p.drawRoundedRect(QRectF(22, 24 + i * 20, w - 120 - (i % 2) * 35, 7), 3, 3)
+            p.drawRoundedRect(QRectF(20, 22 + i * 19, max(80, w - 120 - (i % 2) * 35), 6), 3, 3)
 
         mode_names = {
             'standard': 'STANDARD BAR — Solid while playing',
             'unobtrusive': 'GHOST MODE — Dimmed so text shows through',
             'edge_peek': 'EDGE-PEEK — Tucks into a 14px screen-edge tab',
-            'idle_orb': f'IDLE CORNER ORB — Shrinks to {self.orb_corner.replace("_", "-")} orb when idle',
+            'idle_orb': f'IDLE ORB — Shrinks to {self.orb_corner.replace("_", "-")} corner',
         }
         p.setPen(QColor('#94A3B8'))
         p.setFont(QFont('Sans', 7, QFont.Weight.DemiBold))
         p.drawText(QRectF(12, 6, w - 24, 15), Qt.AlignmentFlag.AlignRight, mode_names.get(self.workflow_mode, ''))
 
         if self.workflow_mode == 'edge_peek':
-            tab = QRectF(w - 16, (h - 54) / 2.0, 13, 54)
-            p.setBrush(QColor(22, 24, 30, 230))
-            p.setPen(QPen(QColor('#818CF8'), 1.4))
+            tab = QRectF(w - 16, (h - 52) / 2.0, 12, 52)
+            p.setBrush(QColor(22, 24, 30, 235))
+            p.setPen(QPen(QColor('#818CF8'), 1.3))
             p.drawRoundedRect(tab, 6, 6)
             p.setBrush(QColor('#10B981'))
             p.setPen(Qt.PenStyle.NoPen)
-            p.drawRoundedRect(QRectF(w - 12, (h - 54) / 2.0 + 18, 5, 28), 2.5, 2.5)
+            p.drawRoundedRect(QRectF(w - 12.5, (h - 52) / 2.0 + 16, 5, 26), 2.5, 2.5)
         elif self.workflow_mode == 'idle_orb':
-            # Draw corner orb in selected corner
-            r = 16.0
+            r = 15.0
             ox = 16.0 if 'left' in self.orb_corner else (w - 16.0 - r * 2)
             oy = 22.0 if 'top' in self.orb_corner else (h - 14.0 - r * 2)
-            p.setBrush(QColor(79, 70, 229, 210))
-            p.setPen(QPen(QColor('#A5B4FC'), 1.6))
+            p.setBrush(QColor(79, 70, 229, 225))
+            p.setPen(QPen(QColor('#A5B4FC'), 1.5))
             p.drawEllipse(QRectF(ox, oy, r * 2, r * 2))
-            p.setPen(QColor('#FFFFFF'))
-            p.setFont(QFont('Sans', 9, QFont.Weight.Bold))
-            p.drawText(QRectF(ox, oy, r * 2, r * 2), Qt.AlignmentFlag.AlignCenter, '🔊')
-
-            # Also show mini active bar in center-right for context
-            self._draw_mini_bar(p, (w - 180) / 2.0, (h - 46) / 2.0, 180, 46, 0.88)
+            vol_px = lucide_pixmap('volume-2', '#FFFFFF', 14)
+            p.drawPixmap(int(ox + r - 7), int(oy + r - 7), vol_px)
+            self._draw_mini_bar(p, (w - 180) / 2.0, (h - 44) / 2.0, 180, 44, 0.88)
         else:
             op = 0.35 if self.workflow_mode == 'unobtrusive' else self.active_opacity
-            bw = 230.0 if self.show_labels else 185.0
-            bh = 56.0 if self.show_labels else 46.0
-            self._draw_mini_bar(p, (w - bw) / 2.0, h - bh - 16.0, bw, bh, op)
+            bw = 236.0 if self.show_labels else 186.0
+            bh = 54.0 if self.show_labels else 44.0
+            self._draw_mini_bar(p, (w - bw) / 2.0, h - bh - 14.0, bw, bh, op)
         p.end()
 
     def _draw_mini_bar(self, p: QPainter, x: float, y: float, bw: float, bh: float, opacity: float):
@@ -498,47 +716,67 @@ class HudModeVisualPreview(QWidget):
         p.setBrush(bg)
         bd = QColor('#4F46E5')
         bd.setAlpha(int(round(opacity * 210)))
-        p.setPen(QPen(bd, 1.3))
+        p.setPen(QPen(bd, 1.2))
         p.drawRoundedRect(QRectF(x, y, bw, bh), 10, 10)
-        # Timeline track + progress
+
         p.setBrush(QColor(148, 163, 184, int(opacity * 90)))
         p.setPen(Qt.PenStyle.NoPen)
-        p.drawRoundedRect(QRectF(x + 12, y + 10, bw - 24, 4), 2, 2)
+        p.drawRoundedRect(QRectF(x + 12, y + 9, bw - 24, 4), 2, 2)
         p.setBrush(QColor(99, 102, 241, int(opacity * 255)))
-        p.drawRoundedRect(QRectF(x + 12, y + 10, (bw - 24) * 0.58, 4), 2, 2)
-        # Transport buttons
+        p.drawRoundedRect(QRectF(x + 12, y + 9, (bw - 24) * 0.58, 4), 2, 2)
+
         mid_x = x + bw / 2.0
         p.setBrush(QColor(79, 70, 229, int(opacity * 255)))
-        p.drawEllipse(QRectF(mid_x - 10, y + 20, 20, 20))
-        p.setPen(QColor(255, 255, 255, int(opacity * 255)))
-        p.setFont(QFont('Sans', 7, QFont.Weight.Bold))
-        p.drawText(QRectF(mid_x - 10, y + 20, 20, 20), Qt.AlignmentFlag.AlignCenter, '▶')
+        p.drawEllipse(QRectF(mid_x - 10, y + 18, 20, 20))
+        p.setOpacity(opacity)
+        play_px = lucide_pixmap('play', '#FFFFFF', 10)
+        p.drawPixmap(int(mid_x - 4.5), int(y + 23), play_px)
+        p.setOpacity(1.0)
+
         if self.show_labels:
             p.setPen(QColor(203, 213, 225, int(opacity * 220)))
             p.setFont(QFont('Sans', 7))
             p.drawText(QRectF(x + 8, y + bh - 14, bw - 16, 12), Qt.AlignmentFlag.AlignCenter, 'Transcript · Subtitles · Playlist · OCR · Save')
 
 
-# ── Reusable Searchable Settings Card ─────────────────────────────────────────
+# ── Reusable Lumina-Style Settings Card ───────────────────────────────────────
 
 class SettingsCard(QFrame):
-    """Clean rounded section card with title, plain-English description, and search metadata."""
+    """Clean rounded card with Lumina-style 2-column rows and search metadata."""
 
-    def __init__(self, title: str, subtitle: str = '', keywords: Optional[List[str]] = None, section_idx: int = 0):
+    def __init__(
+        self,
+        title: str,
+        subtitle: str = '',
+        keywords: Optional[List[str]] = None,
+        section_idx: int = 0,
+        is_advanced: bool = False,
+    ):
         super().__init__()
         self.setObjectName('settingsCard')
         self.card_title = title
         self.card_subtitle = subtitle
         self.section_idx = section_idx
+        self.is_advanced = is_advanced
+        self._row_count = 0
         self.search_blob = ' '.join([title, subtitle] + (keywords or [])).lower()
 
         self.card_layout = QVBoxLayout(self)
         self.card_layout.setContentsMargins(16, 14, 16, 14)
         self.card_layout.setSpacing(10)
 
+        hdr_row = QHBoxLayout()
+        hdr_row.setContentsMargins(0, 0, 0, 0)
+        hdr_row.setSpacing(8)
         hdr = QLabel(title)
         hdr.setObjectName('cardTitle')
-        self.card_layout.addWidget(hdr)
+        hdr_row.addWidget(hdr)
+        if is_advanced:
+            badge = QLabel('ADVANCED')
+            badge.setObjectName('advBadge')
+            hdr_row.addWidget(badge)
+        hdr_row.addStretch(1)
+        self.card_layout.addLayout(hdr_row)
 
         if subtitle:
             sub = QLabel(subtitle)
@@ -546,11 +784,42 @@ class SettingsCard(QFrame):
             sub.setWordWrap(True)
             self.card_layout.addWidget(sub)
 
+    def add_row(self, title: str, description: str, control: QWidget) -> None:
+        """Add a neat Lumina-style 2-column row: bold label + dim description | compact control."""
+        if self._row_count > 0:
+            sep = QFrame()
+            sep.setObjectName('rowDivider')
+            sep.setFixedHeight(1)
+            self.card_layout.addWidget(sep)
+        self._row_count += 1
+        self.search_blob += f' {title.lower()} {description.lower()}'
 
-# ── Main Visual Settings Studio Window ────────────────────────────────────────
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 2, 0, 2)
+        row.setSpacing(16)
+
+        lbl_col = QVBoxLayout()
+        lbl_col.setContentsMargins(0, 0, 0, 0)
+        lbl_col.setSpacing(2)
+        t_lbl = QLabel(title)
+        t_lbl.setObjectName('rowTitle')
+        t_lbl.setWordWrap(True)
+        lbl_col.addWidget(t_lbl)
+        if description:
+            d_lbl = QLabel(description)
+            d_lbl.setObjectName('rowDesc')
+            d_lbl.setWordWrap(True)
+            lbl_col.addWidget(d_lbl)
+        row.addLayout(lbl_col, 1)
+
+        row.addWidget(control, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.card_layout.addLayout(row)
+
+
+# ── Main Lumina-Grade Settings Studio Window ──────────────────────────────────
 
 class TTSSettingsWindow(QWidget):
-    """Clean, visual, searchable Settings Studio with 5 intuitive sidebar sections."""
+    """Lumina-grade visual Settings Studio with Basic/Advanced disclosure and instant search."""
 
     SAMPLE_FILTER_TEXT = (
         "## Neural Speech Demo\n"
@@ -561,23 +830,34 @@ class TTSSettingsWindow(QWidget):
         "Resolution: 1920 x 1080 -> smooth playback."
     )
 
+    NAV_SPECS: Tuple[Tuple[str, str, str, str], ...] = (
+        ('mic', 'Voices & Pace', 'Voices & Pace', 'Choose your speech engine, voices, speed, and natural pause rhythm.'),
+        ('subtitles', 'Subtitles', 'Subtitles', 'Customize movie-style captions with a live preview and on-screen positioning.'),
+        ('sliders', 'Floating Player', 'Floating Player', 'Control how the floating player appears and stays out of your way.'),
+        ('book-open', 'Reading & Filters', 'Reading & Filters', 'Control how text is cleaned before reading and test filters live.'),
+        ('volume-2', 'Audio & System', 'Audio & System', 'Output device, voice clarity, background ducking, and battery saver.'),
+    )
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle('Speak a Loud — Settings Studio')
         self.setMinimumSize(860, 620)
-        self.resize(980, 700)
+        self.resize(900, 650)
         self.catalog = load_shared_catalog()
         self.cards: List[SettingsCard] = []
+        self._adv_groups: Dict[int, Tuple[QWidget, List[SettingsCard]]] = {}
+        self._advanced_mode: bool = False
         self._audio_devices: List[Dict[str, Any]] = []
         self._sub_text_color = '#FFFFFF'
         self._sub_bg_color = '#0A0C10'
+        self._search_icon_action = None
+        self._icon_buttons: List[Tuple[QPushButton, str, int, bool]] = []
 
-        # Backward-compatible button preset checkboxes (always Enable All per user preference)
         self._init_compat_button_flags()
-
         self._build_ui()
         self._apply_stylesheet()
         self._load_values()
+        self._sync_advanced_visibility()
         self._update_all_previews()
 
     def _init_compat_button_flags(self):
@@ -600,34 +880,76 @@ class TTSSettingsWindow(QWidget):
         ):
             getattr(self, attr).setChecked(True)
 
+    # ── UI Construction ───────────────────────────────────────────────────────
+
     def _build_ui(self):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
+        # ── Top Header Bar (52px Lumina-style) ────────────────────────────────
+        header = QFrame()
+        header.setObjectName('headerBar')
+        header.setFixedHeight(52)
+        hl = QHBoxLayout(header)
+        hl.setContentsMargins(16, 0, 16, 0)
+        hl.setSpacing(10)
+
+        logo_lbl = QLabel()
+        logo_lbl.setPixmap(brand_badge_pixmap(28))
+        logo_lbl.setFixedSize(28, 28)
+        hl.addWidget(logo_lbl)
+
+        title_col = QVBoxLayout()
+        title_col.setContentsMargins(0, 0, 0, 0)
+        title_col.setSpacing(0)
+        brand = QLabel('Speak a Loud')
+        brand.setObjectName('brandTitle')
+        brand_sub = QLabel('Simple, natural text-to-speech')
+        brand_sub.setObjectName('brandSub')
+        title_col.addWidget(brand)
+        title_col.addWidget(brand_sub)
+        hl.addLayout(title_col)
+
+        hl.addStretch(1)
+
+        adv_lbl = QLabel('Advanced')
+        adv_lbl.setObjectName('advLabel')
+        adv_lbl.setToolTip('Show power-user voice, academic filter, lexicon, translation, and system cards')
+        hl.addWidget(adv_lbl)
+
+        self.chk_advanced = PillSwitch()
+        self.chk_advanced.setChecked(False)
+        self.chk_advanced.setToolTip('Show power-user voice, academic filter, lexicon, translation, and system cards')
+        self.chk_advanced.toggled.connect(self._on_advanced_toggled)
+        hl.addWidget(self.chk_advanced)
+
+        hl.addSpacing(8)
+
+        self.btn_apply = QPushButton('Apply && Reload')
+        self.btn_apply.setObjectName('primaryBtn')
+        self.btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_apply.clicked.connect(self._save_all)
+        self._register_icon_btn(self.btn_apply, 'check', 14, on_primary=True)
+        hl.addWidget(self.btn_apply)
+
+        root.addWidget(header)
+
+        # ── Main Body: Left Sidebar + Right Page Stack ────────────────────────
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
 
-        # ── Left Sidebar (Search + 5 Clean Sections) ──────────────────────────
         sidebar = QFrame()
         sidebar.setObjectName('sidebar')
-        sidebar.setFixedWidth(226)
+        sidebar.setFixedWidth(206)
         sb_layout = QVBoxLayout(sidebar)
-        sb_layout.setContentsMargins(14, 16, 14, 14)
+        sb_layout.setContentsMargins(12, 14, 12, 12)
         sb_layout.setSpacing(10)
-
-        brand = QLabel('Speak a Loud')
-        brand.setObjectName('brandTitle')
-        sb_layout.addWidget(brand)
-
-        brand_sub = QLabel('Simple, visual preferences')
-        brand_sub.setObjectName('brandSub')
-        sb_layout.addWidget(brand_sub)
 
         self.search_input = QLineEdit()
         self.search_input.setObjectName('searchBox')
-        self.search_input.setPlaceholderText('🔍  Search settings…')
+        self.search_input.setPlaceholderText('Search settings…')
         self.search_input.setClearButtonEnabled(True)
         self.search_input.textChanged.connect(self._on_search_changed)
         sb_layout.addWidget(self.search_input)
@@ -640,23 +962,26 @@ class TTSSettingsWindow(QWidget):
         self.nav_list = QListWidget()
         self.nav_list.setObjectName('navList')
         self.nav_list.setFrameShape(QFrame.Shape.NoFrame)
-        self.nav_list.setSpacing(3)
-        nav_items = [
-            '🎙️   Voices & Pace',
-            '💬   Subtitles (CC)',
-            '🎛️   Floating Player',
-            '📖   Reading & Filters',
-            '🔊   Audio & System',
-        ]
-        for label in nav_items:
-            it = QListWidgetItem(label)
-            it.setSizeHint(it.sizeHint().expandedTo(QPointF(0, 38).toPoint().toSize() if hasattr(QPointF(0, 38).toPoint(), 'toSize') else self.nav_list.sizeHint()))
+        self.nav_list.setUniformItemSizes(True)
+        self.nav_list.setIconSize(QSize(15, 15))
+        self.nav_list.setSpacing(2)
+        self.nav_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.nav_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.nav_list.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        for _ico_name, nav_label, _ptitle, _pdesc in self.NAV_SPECS:
+            it = QListWidgetItem(nav_label)
+            it.setSizeHint(QSize(180, 36))
             self.nav_list.addItem(it)
+
+        self.nav_list.setFixedHeight(len(self.NAV_SPECS) * 42 + 8)
         self.nav_list.setCurrentRow(0)
         self.nav_list.currentRowChanged.connect(self._on_nav_changed)
-        sb_layout.addWidget(self.nav_list, 1)
+        sb_layout.addWidget(self.nav_list)
 
-        tip_box = QLabel('Tip: Hover any slider or option to see live visual examples before saving.')
+        sb_layout.addStretch(1)
+
+        tip_box = QLabel('Toggle Advanced in the top bar for power-user controls, or search above to jump straight to any setting.')
         tip_box.setObjectName('sidebarTip')
         tip_box.setWordWrap(True)
         sb_layout.addWidget(tip_box)
@@ -666,14 +991,6 @@ class TTSSettingsWindow(QWidget):
         # ── Right Content Stack (5 Clean Scrollable Pages) ────────────────────
         self.pages = QStackedWidget()
         self.pages.setObjectName('contentStack')
-        self._section_layouts: List[QVBoxLayout] = []
-        self._section_titles = [
-            ('Voices & Pace', 'Choose your speech engine, voices, speed, and natural pause rhythm.'),
-            ('Subtitles (CC)', 'Customize your movie-style captions with a real-time preview.'),
-            ('Floating Player', 'Pick how the floating player behaves when active or idle.'),
-            ('Reading & Filters', 'Control what gets skipped, fix pronunciations, and test cleaned text live.'),
-            ('Audio & System', 'Output device, sound clarity, background ducking, translation & health.'),
-        ]
 
         builders = [
             self._build_voices_page,
@@ -686,224 +1003,337 @@ class TTSSettingsWindow(QWidget):
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+
             page_w = QWidget()
             page_w.setObjectName('pageWidget')
             pl = QVBoxLayout(page_w)
-            pl.setContentsMargins(24, 20, 24, 24)
+            pl.setContentsMargins(22, 18, 22, 22)
             pl.setSpacing(14)
 
-            p_title = QLabel(self._section_titles[idx][0])
+            p_title = QLabel(self.NAV_SPECS[idx][2])
             p_title.setObjectName('pageTitle')
             pl.addWidget(p_title)
-            p_desc = QLabel(self._section_titles[idx][1])
+
+            p_desc = QLabel(self.NAV_SPECS[idx][3])
             p_desc.setObjectName('pageDesc')
             p_desc.setWordWrap(True)
             pl.addWidget(p_desc)
 
-            self._section_layouts.append(pl)
             builder(pl, idx)
             pl.addStretch(1)
+
             scroll.setWidget(page_w)
             self.pages.addWidget(scroll)
 
         body.addWidget(self.pages, 1)
         root.addLayout(body, 1)
 
-        # ── Sticky Bottom Footer Bar ──────────────────────────────────────────
+        # ── Clean Footer Bar (Lumina-style: Reset | Live Feedback | Close) ────
         footer = QFrame()
         footer.setObjectName('footerBar')
+        footer.setFixedHeight(48)
         fl = QHBoxLayout(footer)
-        fl.setContentsMargins(18, 10, 18, 10)
-        fl.setSpacing(10)
-
-        self.status_lbl = QLabel('Ready — changes apply immediately when you click Save & Apply.')
-        self.status_lbl.setObjectName('footerStatus')
-        fl.addWidget(self.status_lbl, 1)
+        fl.setContentsMargins(16, 0, 16, 0)
+        fl.setSpacing(12)
 
         btn_reset = QPushButton('Reset Defaults')
         btn_reset.setObjectName('secondaryBtn')
+        btn_reset.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_reset.clicked.connect(self._reset_defaults)
+        self._register_icon_btn(btn_reset, 'rotate-ccw', 13)
         fl.addWidget(btn_reset)
+
+        self.status_lbl = QLabel('Ready — click Apply & Reload to apply changes live.')
+        self.status_lbl.setObjectName('footerStatus')
+        self.status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        fl.addWidget(self.status_lbl, 1)
 
         btn_close = QPushButton('Close')
         btn_close.setObjectName('secondaryBtn')
+        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_close.clicked.connect(self.close)
         fl.addWidget(btn_close)
 
-        btn_save = QPushButton('Save && Apply')
-        btn_save.setObjectName('primaryBtn')
-        btn_save.clicked.connect(self._save_all)
-        fl.addWidget(btn_save)
-
         root.addWidget(footer)
 
-    def _add_card(self, layout: QVBoxLayout, title: str, subtitle: str, keywords: List[str], section_idx: int) -> SettingsCard:
-        card = SettingsCard(title, subtitle, keywords, section_idx=section_idx)
+    # ── Helpers for Clean Controls & Cards ────────────────────────────────────
+
+    def _register_icon_btn(self, btn: QPushButton, icon_name: str, size: int = 14, on_primary: bool = False):
+        self._icon_buttons.append((btn, icon_name, size, on_primary))
+        btn.setIconSize(QSize(size, size))
+
+    def _add_card(
+        self,
+        layout: QVBoxLayout,
+        title: str,
+        subtitle: str,
+        keywords: List[str],
+        section_idx: int,
+    ) -> SettingsCard:
+        card = SettingsCard(title, subtitle, keywords, section_idx=section_idx, is_advanced=False)
         self.cards.append(card)
         layout.addWidget(card)
         return card
 
+    def _add_advanced_cards(
+        self,
+        page_layout: QVBoxLayout,
+        section_idx: int,
+        specs: List[Tuple[str, str, List[str]]],
+    ) -> List[SettingsCard]:
+        """Wrap page-level Advanced cards in a collapsible container hidden when Advanced is OFF."""
+        wrapper = QWidget()
+        wrapper.setObjectName('advGroup')
+        wl = QVBoxLayout(wrapper)
+        wl.setContentsMargins(0, 4, 0, 0)
+        wl.setSpacing(12)
+
+        adv_cards: List[SettingsCard] = []
+        for title, subtitle, keywords in specs:
+            card = SettingsCard(title, subtitle, keywords, section_idx=section_idx, is_advanced=True)
+            self.cards.append(card)
+            adv_cards.append(card)
+            wl.addWidget(card)
+
+        page_layout.addWidget(wrapper)
+        self._adv_groups[section_idx] = (wrapper, adv_cards)
+        return adv_cards
+
+    def _make_combo(self, min_w: int = 215, max_w: int = 250) -> QComboBox:
+        cb = QComboBox()
+        cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        cb.setMinimumContentsLength(14)
+        cb.setMinimumWidth(min_w)
+        cb.setMaximumWidth(max_w)
+        return cb
+
+    def _make_slider_control(self, slider: QSlider, value_lbl: QLabel, total_w: int = 220) -> QWidget:
+        box = QWidget()
+        box.setObjectName('controlGroup')
+        box.setFixedWidth(total_w)
+        hl = QHBoxLayout(box)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(10)
+        value_lbl.setFixedWidth(48)
+        value_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        value_lbl.setObjectName('sliderValue')
+        hl.addWidget(slider, 1)
+        hl.addWidget(value_lbl, 0)
+        return box
+
+    def _make_voice_control(self, cb: QComboBox, sample: str) -> QWidget:
+        box = QWidget()
+        box.setObjectName('controlGroup')
+        hl = QHBoxLayout(box)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(8)
+        cb.setMinimumWidth(195)
+        cb.setMaximumWidth(220)
+        btn_t = QPushButton('Test')
+        btn_t.setObjectName('secondaryBtn')
+        btn_t.setFixedWidth(68)
+        btn_t.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_t.clicked.connect(lambda _, c=cb, s=sample: self._test_voice(c.currentData(), s))
+        self._register_icon_btn(btn_t, 'play', 12)
+        hl.addWidget(cb)
+        hl.addWidget(btn_t)
+        return box
+
     # ── Page 0: Voices & Pace ─────────────────────────────────────────────────
 
     def _build_voices_page(self, layout: QVBoxLayout, sec_idx: int):
-        c_eng = self._add_card(
-            layout,
-            'Speech Engine',
-            'Auto uses crisp Microsoft Edge voices online and seamlessly switches to offline voices when disconnected.',
-            ['engine', 'edge', 'supertonic', 'kokoro', 'piper', 'offline', 'online', 'ai', 'neural'],
-            sec_idx,
-        )
-        row_e = QHBoxLayout()
-        row_e.addWidget(QLabel('Primary Engine:'))
-        self.cb_en_engine = QComboBox()
-        self.cb_en_engine.addItem('Auto (Edge Online + Offline Fallback)', 'auto')
-        self.cb_en_engine.addItem('Edge TTS (Online Neural — EN/DE/AR)', 'edge')
-        self.cb_en_engine.addItem('Supertonic 3 (Fast Offline CPU — EN/DE/AR)', 'supertonic')
-        self.cb_en_engine.addItem('Kokoro-82M (Natural Offline English)', 'kokoro')
-        self.cb_en_engine.addItem('Piper (Ultra-Light Battery Saver)', 'piper')
-        row_e.addWidget(self.cb_en_engine, 1)
-        c_eng.card_layout.addLayout(row_e)
-
-        row_k = QHBoxLayout()
-        row_k.addWidget(QLabel('Kokoro Offline Voice:'))
-        self.cb_kokoro_voice = QComboBox()
-        for kv, kl in (
-            ('af_heart', 'Heart (US Female · Warm)'),
-            ('af_bella', 'Bella (US Female · Clear)'),
-            ('af_sarah', 'Sarah (US Female · Smooth)'),
-            ('am_adam', 'Adam (US Male · Deep)'),
-            ('am_michael', 'Michael (US Male · Natural)'),
-            ('bf_emma', 'Emma (UK Female)'),
-            ('bm_george', 'George (UK Male)'),
-        ):
-            self.cb_kokoro_voice.addItem(kl, kv)
-        row_k.addWidget(self.cb_kokoro_voice, 1)
-        c_eng.card_layout.addLayout(row_k)
-
         c_voices = self._add_card(
             layout,
-            'Language Voices & Instant Audition',
-            'Speak a Loud auto-detects English, German, and Arabic. Click Test to hear any voice right away.',
-            ['voice', 'english', 'german', 'arabic', 'test', 'audition', 'christopher', 'conrad', 'hamed', 'custom'],
+            'Engine & Language Voices',
+            'Speak a Loud auto-detects English, German, and Arabic. Click Test to audition any voice.',
+            ['engine', 'edge', 'supertonic', 'kokoro', 'piper', 'offline', 'online', 'voice', 'english', 'german', 'arabic', 'test', 'audition'],
             sec_idx,
         )
-        grid = QGridLayout()
-        grid.setSpacing(8)
 
-        def _populate(cb: QComboBox, items: List[dict]):
+        self.cb_en_engine = self._make_combo(235, 260)
+        self.cb_en_engine.addItem('Auto (Online + Offline)', 'auto')
+        self.cb_en_engine.addItem('Edge TTS (Online Neural)', 'edge')
+        self.cb_en_engine.addItem('Supertonic 3 (Offline CPU)', 'supertonic')
+        self.cb_en_engine.addItem('Kokoro-82M (Offline EN)', 'kokoro')
+        self.cb_en_engine.addItem('Piper (Battery Saver)', 'piper')
+        c_voices.add_row(
+            'Speech Engine',
+            'Auto uses crisp Microsoft Edge online and falls back offline automatically.',
+            self.cb_en_engine,
+        )
+
+        def _populate_voices(cb: QComboBox, items: List[dict]):
             for v in items:
-                cb.addItem(v.get('label', v['id']), v['id'])
+                label = v.get('name') or v.get('label') or v['id']
+                cb.addItem(label, v['id'])
 
-        self.cb_en_voice = QComboBox()
-        _populate(self.cb_en_voice, self.catalog.get('voices', {}).get('english', []))
-        self.cb_de_voice = QComboBox()
-        _populate(self.cb_de_voice, self.catalog.get('voices', {}).get('german', []))
-        self.cb_ar_voice = QComboBox()
-        _populate(self.cb_ar_voice, self.catalog.get('voices', {}).get('arabic', []))
+        self.cb_en_voice = self._make_combo(195, 220)
+        _populate_voices(self.cb_en_voice, self.catalog.get('voices', {}).get('english', []))
+        self.cb_de_voice = self._make_combo(195, 220)
+        _populate_voices(self.cb_de_voice, self.catalog.get('voices', {}).get('german', []))
+        self.cb_ar_voice = self._make_combo(195, 220)
+        _populate_voices(self.cb_ar_voice, self.catalog.get('voices', {}).get('arabic', []))
 
-        for r, (lbl, cb, sample) in enumerate((
-            ('English:', self.cb_en_voice, 'Hello! This is a quick voice preview with natural sentence flow.'),
-            ('German:', self.cb_de_voice, 'Hallo! Dies ist eine kurze Hörprobe mit natürlicher Betonung.'),
-            ('Arabic:', self.cb_ar_voice, 'مرحباً! هذه تجربة سريعة للصوت بنبرة طبيعية وواضحة.'),
-        )):
-            grid.addWidget(QLabel(lbl), r, 0)
-            grid.addWidget(cb, r, 1)
-            btn_t = QPushButton('▶ Test')
-            btn_t.setObjectName('secondaryBtn')
-            btn_t.setFixedWidth(74)
-            btn_t.clicked.connect(lambda _, c=cb, s=sample: self._test_voice(c.currentData(), s))
-            grid.addWidget(btn_t, r, 2)
-
-        grid.addWidget(QLabel('Custom Voice ID:'), 3, 0)
-        self.ed_custom_voice = QLineEdit()
-        self.ed_custom_voice.setPlaceholderText('Optional override (e.g. en-GB-RyanNeural)')
-        grid.addWidget(self.ed_custom_voice, 3, 1, 1, 2)
-        c_voices.card_layout.addLayout(grid)
+        c_voices.add_row(
+            'English Voice',
+            'Default voice for English documents and web pages.',
+            self._make_voice_control(self.cb_en_voice, 'Hello! This is a quick voice preview with natural sentence flow.'),
+        )
+        c_voices.add_row(
+            'German Voice',
+            'Automatically used when reading German passages.',
+            self._make_voice_control(self.cb_de_voice, 'Hallo! Dies ist eine kurze Hörprobe mit natürlicher Betonung.'),
+        )
+        c_voices.add_row(
+            'Arabic Voice',
+            'Automatically used when reading Arabic passages.',
+            self._make_voice_control(self.cb_ar_voice, 'مرحباً! هذه تجربة سريعة للصوت بنبرة طبيعية وواضحة.'),
+        )
 
         c_pace = self._add_card(
             layout,
-            'Speed & Natural Pause Rhythm',
-            'Adjust how fast voices speak and how long they breathe at periods, question marks, and paragraph breaks.',
-            ['speed', 'rate', 'pause', 'pacing', 'rhythm', 'cadence', 'breath', 'paragraph', 'question', 'period'],
+            'Speed & Pause Rhythm',
+            'Adjust speaking pace and how long voices pause at sentences and paragraphs.',
+            ['speed', 'pace', 'pause', 'pacing', 'rhythm', 'cadence', 'breath', 'paragraph', 'question'],
             sec_idx,
         )
         self.cadence_preview = CadenceVisualPreview()
         c_pace.card_layout.addWidget(self.cadence_preview)
 
-        pace_grid = QGridLayout()
-        pace_grid.setSpacing(8)
-        pace_grid.addWidget(QLabel('Playback Speed:'), 0, 0)
         self.sl_speed = QSlider(Qt.Orientation.Horizontal)
         self.sl_speed.setRange(50, 250)
         self.sl_speed.setValue(100)
         self.lbl_speed = QLabel('1.00x')
-        self.lbl_speed.setFixedWidth(48)
         self.sl_speed.valueChanged.connect(lambda v: (self.lbl_speed.setText(f'{v / 100.0:.2f}x'), self._update_cadence_preview()))
-        pace_grid.addWidget(self.sl_speed, 0, 1)
-        pace_grid.addWidget(self.lbl_speed, 0, 2)
+        c_pace.add_row(
+            'Playback Speed',
+            'Overall reading pace from 0.50x to 2.50x.',
+            self._make_slider_control(self.sl_speed, self.lbl_speed),
+        )
 
-        pace_grid.addWidget(QLabel('Pause Pacing:'), 1, 0)
-        self.cb_pause_pacing = QComboBox()
-        self.cb_pause_pacing.addItem('Tight — Snappy, short breaths (65%)', 'tight')
-        self.cb_pause_pacing.addItem('Natural — Balanced conversational pauses (Recommended)', 'natural')
-        self.cb_pause_pacing.addItem('Relaxed — Calm audiobook pauses (135%)', 'relaxed')
+        self.cb_pause_pacing = self._make_combo(235, 260)
+        self.cb_pause_pacing.addItem('Tight (65% · Snappy)', 'tight')
+        self.cb_pause_pacing.addItem('Natural (Recommended)', 'natural')
+        self.cb_pause_pacing.addItem('Relaxed (135% · Calm)', 'relaxed')
         self.cb_pause_pacing.currentIndexChanged.connect(self._update_cadence_preview)
-        pace_grid.addWidget(self.cb_pause_pacing, 1, 1, 1, 2)
+        c_pace.add_row(
+            'Pause Pacing',
+            'Breathing duration at periods, questions, and paragraph breaks.',
+            self.cb_pause_pacing,
+        )
 
-        # Fine-grained synthesis rate (-50% .. +100%)
-        pace_grid.addWidget(QLabel('Voice Base Rate (EN):'), 2, 0)
+        # Advanced Card (hidden until Advanced toggled ON or matched by search)
+        (c_adv,) = self._add_advanced_cards(
+            layout,
+            sec_idx,
+            [(
+                'Voice Fine-Tuning & Overrides',
+                'Power-user options for Kokoro offline voice, custom Edge voice ID, base synthesis rate, and pitch warmth.',
+                ['custom', 'voice id', 'kokoro', 'base rate', 'rate', 'pitch', 'compensation', 'chipmunk', 'advanced'],
+            )],
+        )
+
+        self.cb_kokoro_voice = self._make_combo(225, 260)
+        for kv, kl in (
+            ('af_heart', 'Heart (US · Female · Warm)'),
+            ('af_bella', 'Bella (US · Female · Clear)'),
+            ('af_sarah', 'Sarah (US · Female · Smooth)'),
+            ('am_adam', 'Adam (US · Male · Deep)'),
+            ('am_michael', 'Michael (US · Male · Natural)'),
+            ('bf_emma', 'Emma (UK · Female)'),
+            ('bm_george', 'George (UK · Male)'),
+        ):
+            self.cb_kokoro_voice.addItem(kl, kv)
+        c_adv.add_row('Kokoro Offline Voice', 'Voice preset used when the Kokoro-82M offline engine is active.', self.cb_kokoro_voice)
+
+        self.ed_custom_voice = QLineEdit()
+        self.ed_custom_voice.setPlaceholderText('e.g. en-GB-RyanNeural')
+        self.ed_custom_voice.setFixedWidth(225)
+        c_adv.add_row('Custom Voice ID', 'Optional manual Edge TTS voice override.', self.ed_custom_voice)
+
         self.sl_en_rate = QSlider(Qt.Orientation.Horizontal)
         self.sl_en_rate.setRange(-50, 100)
         self.sl_en_rate.setValue(0)
         self.lbl_en_rate = QLabel('+0%')
-        self.lbl_en_rate.setFixedWidth(48)
         self.sl_en_rate.valueChanged.connect(lambda v: self.lbl_en_rate.setText(f'{v:+d}%'))
-        pace_grid.addWidget(self.sl_en_rate, 2, 1)
-        pace_grid.addWidget(self.lbl_en_rate, 2, 2)
+        c_adv.add_row(
+            'Voice Base Rate (EN)',
+            'Server-side synthesis speed adjustment (-50% to +100%).',
+            self._make_slider_control(self.sl_en_rate, self.lbl_en_rate),
+        )
 
-        self.chk_speed_pitch = QCheckBox('Keep voice warm at high speeds (prevents chipmunk shrillness above 1.5x)')
-        c_pace.card_layout.addLayout(pace_grid)
-        c_pace.card_layout.addWidget(self.chk_speed_pitch)
+        self.chk_speed_pitch = QCheckBox()
+        self.chk_speed_pitch.setAccessibleName('Pitch Compensation')
+        c_adv.add_row(
+            'Pitch Compensation',
+            'Keep voices warm and prevent shrillness above 1.5x speed.',
+            self.chk_speed_pitch,
+        )
 
     # ── Page 1: Subtitles (CC) ────────────────────────────────────────────────
 
     def _build_subtitles_page(self, layout: QVBoxLayout, sec_idx: int):
         c_prev = self._add_card(
             layout,
-            'Live Cinema Subtitle Preview',
-            'See exactly how your movie-style captions look on screen as you adjust size, position, and colors.',
-            ['subtitle', 'subtitles', 'cc', 'caption', 'movie', 'preview', 'karaoke', 'position', 'size'],
+            'Live Cinema Preview',
+            'See how your rounded-pill captions look in real time, or drag and resize them directly on your desktop.',
+            ['subtitle', 'subtitles', 'cc', 'caption', 'movie', 'preview', 'position', 'move', 'resize'],
             sec_idx,
         )
         self.sub_preview = SubtitleLivePreview()
         c_prev.card_layout.addWidget(self.sub_preview)
 
+        # Dedicated uncluttered action row (never crammed with checkboxes)
         act_row = QHBoxLayout()
-        self.chk_subtitles_enabled = QCheckBox('Enable Movie Subtitles (CC)')
-        self.chk_subtitles_auto_show = QCheckBox('Auto-show while speaking & auto-hide when idle')
-        act_row.addWidget(self.chk_subtitles_enabled)
-        act_row.addWidget(self.chk_subtitles_auto_show)
-        act_row.addStretch(1)
-        btn_live_pos = QPushButton('📐 Move && Resize Live on Screen')
+        act_row.setContentsMargins(0, 2, 0, 2)
+        act_row.setSpacing(10)
+        btn_live_pos = QPushButton('Move && Resize Live on Screen')
         btn_live_pos.setObjectName('primaryBtn')
+        btn_live_pos.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_live_pos.clicked.connect(self._launch_live_subtitle_positioner)
+        self._register_icon_btn(btn_live_pos, 'move', 14, on_primary=True)
+
+        btn_reset_sub_pos = QPushButton('Reset Position')
+        btn_reset_sub_pos.setObjectName('secondaryBtn')
+        btn_reset_sub_pos.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_reset_sub_pos.clicked.connect(self._reset_subtitle_position)
+        self._register_icon_btn(btn_reset_sub_pos, 'rotate-ccw', 13)
+
         act_row.addWidget(btn_live_pos)
+        act_row.addWidget(btn_reset_sub_pos)
+        act_row.addStretch(1)
         c_prev.card_layout.addLayout(act_row)
+
+        self.chk_subtitles_enabled = QCheckBox()
+        self.chk_subtitles_enabled.setAccessibleName('Enable Movie Subtitles (CC)')
+        c_prev.add_row(
+            'Enable Movie Subtitles (CC)',
+            'Show floating cinema captions while text is being read aloud.',
+            self.chk_subtitles_enabled,
+        )
+
+        self.chk_subtitles_auto_show = QCheckBox()
+        self.chk_subtitles_auto_show.setAccessibleName('Auto-show while speaking')
+        c_prev.add_row(
+            'Auto-Show While Speaking',
+            'Appear automatically during playback and hide cleanly when idle.',
+            self.chk_subtitles_auto_show,
+        )
 
         c_style = self._add_card(
             layout,
-            'Subtitle Appearance & Behavior',
-            'Customize placement, width, text size, colors, and click-through locking.',
-            ['subtitle', 'font', 'width', 'color', 'opacity', 'click-through', 'karaoke', 'highlight'],
+            'Caption Size & Placement',
+            'Adjust where captions sit, how wide the bar is, and live word highlighting.',
+            ['subtitle', 'font', 'size', 'width', 'opacity', 'karaoke', 'highlight', 'position', 'appearance'],
             sec_idx,
         )
-        sg = QGridLayout()
-        sg.setSpacing(8)
 
-        sg.addWidget(QLabel('Screen Position:'), 0, 0)
-        self.cb_sub_pos = QComboBox()
+        self.cb_sub_pos = self._make_combo(220, 250)
         for k, lbl in (
-            ('bottom_center', 'Bottom Center (Cinema Default)'),
+            ('bottom_center', 'Bottom Center (Default)'),
             ('top_center', 'Top Center'),
             ('bottom_left', 'Bottom Left'),
             ('bottom_right', 'Bottom Right'),
@@ -912,232 +1342,252 @@ class TTSSettingsWindow(QWidget):
         ):
             self.cb_sub_pos.addItem(lbl, k)
         self.cb_sub_pos.currentIndexChanged.connect(self._update_subtitle_preview)
-        sg.addWidget(self.cb_sub_pos, 0, 1, 1, 2)
+        c_style.add_row('Screen Position', 'Default screen alignment when not manually dragged.', self.cb_sub_pos)
 
-        sg.addWidget(QLabel('Bar Width (% of screen):'), 1, 0)
-        self.sl_subtitles_width = QSlider(Qt.Orientation.Horizontal)
-        self.sl_subtitles_width.setRange(40, 95)
-        self.sl_subtitles_width.setValue(80)
-        self.lbl_subtitles_width = QLabel('80%')
-        self.lbl_subtitles_width.setFixedWidth(44)
-        self.sl_subtitles_width.valueChanged.connect(lambda v: (self.lbl_subtitles_width.setText(f'{v}%'), self._update_subtitle_preview()))
-        sg.addWidget(self.sl_subtitles_width, 1, 1)
-        sg.addWidget(self.lbl_subtitles_width, 1, 2)
-
-        sg.addWidget(QLabel('Font Size:'), 2, 0)
         self.sl_sub_font = QSlider(Qt.Orientation.Horizontal)
         self.sl_sub_font.setRange(10, 36)
         self.sl_sub_font.setValue(16)
         self.lbl_sub_font = QLabel('16 pt')
-        self.lbl_sub_font.setFixedWidth(44)
         self.sl_sub_font.valueChanged.connect(lambda v: (self.lbl_sub_font.setText(f'{v} pt'), self._update_subtitle_preview()))
-        sg.addWidget(self.sl_sub_font, 2, 1)
-        sg.addWidget(self.lbl_sub_font, 2, 2)
+        c_style.add_row('Font Size', 'Caption text size in points.', self._make_slider_control(self.sl_sub_font, self.lbl_sub_font))
 
-        sg.addWidget(QLabel('Background Opacity:'), 3, 0)
+        self.sl_subtitles_width = QSlider(Qt.Orientation.Horizontal)
+        self.sl_subtitles_width.setRange(40, 95)
+        self.sl_subtitles_width.setValue(80)
+        self.lbl_subtitles_width = QLabel('80%')
+        self.sl_subtitles_width.valueChanged.connect(lambda v: (self.lbl_subtitles_width.setText(f'{v}%'), self._update_subtitle_preview()))
+        c_style.add_row('Bar Width', 'Percentage of screen width used by the subtitle pill.', self._make_slider_control(self.sl_subtitles_width, self.lbl_subtitles_width))
+
         self.sl_subtitles_opacity = QSlider(Qt.Orientation.Horizontal)
         self.sl_subtitles_opacity.setRange(10, 100)
         self.sl_subtitles_opacity.setValue(85)
         self.lbl_subtitles_opacity = QLabel('85%')
-        self.lbl_subtitles_opacity.setFixedWidth(44)
         self.sl_subtitles_opacity.valueChanged.connect(lambda v: (self.lbl_subtitles_opacity.setText(f'{v}%'), self._update_subtitle_preview()))
-        sg.addWidget(self.sl_subtitles_opacity, 3, 1)
-        sg.addWidget(self.lbl_subtitles_opacity, 3, 2)
+        c_style.add_row('Background Opacity', 'Transparency of the dark caption backdrop.', self._make_slider_control(self.sl_subtitles_opacity, self.lbl_subtitles_opacity))
 
-        col_row = QHBoxLayout()
-        self.btn_sub_text_col = QPushButton('Text Color')
-        self.btn_sub_text_col.setObjectName('secondaryBtn')
-        self.btn_sub_text_col.clicked.connect(lambda: self._pick_color('text'))
-        self.btn_sub_bg_col = QPushButton('Background Color')
-        self.btn_sub_bg_col.setObjectName('secondaryBtn')
-        self.btn_sub_bg_col.clicked.connect(lambda: self._pick_color('bg'))
-        btn_reset_sub_pos = QPushButton('Reset Custom Position')
-        btn_reset_sub_pos.setObjectName('secondaryBtn')
-        btn_reset_sub_pos.clicked.connect(self._reset_subtitle_position)
-        col_row.addWidget(self.btn_sub_text_col)
-        col_row.addWidget(self.btn_sub_bg_col)
-        col_row.addWidget(btn_reset_sub_pos)
-        col_row.addStretch(1)
-        sg.addLayout(col_row, 4, 0, 1, 3)
-        c_style.card_layout.addLayout(sg)
-
-        self.chk_subtitles_karaoke = QCheckBox('Live word-by-word karaoke highlight (works online & offline)')
+        self.chk_subtitles_karaoke = QCheckBox()
+        self.chk_subtitles_karaoke.setAccessibleName('Word-by-Word Karaoke Highlight')
         self.chk_subtitles_karaoke.toggled.connect(self._update_subtitle_preview)
-        self.chk_subtitles_click_through = QCheckBox('Click-through mode (mouse clicks pass right through captions)')
+        c_style.add_row(
+            'Word-by-Word Karaoke Highlight',
+            'Highlight each spoken word live (works online and offline).',
+            self.chk_subtitles_karaoke,
+        )
+
+        # Advanced Card on Subtitles
+        (c_sub_adv,) = self._add_advanced_cards(
+            layout,
+            sec_idx,
+            [(
+                'Colors & Click-Through Lock',
+                'Customize caption text and backdrop colors, or toggle mouse pass-through.',
+                ['color', 'text color', 'background color', 'click-through', 'mouse', 'lock', 'advanced'],
+            )],
+        )
+
+        col_ctrl = QWidget()
+        col_ctrl.setObjectName('controlGroup')
+        col_hl = QHBoxLayout(col_ctrl)
+        col_hl.setContentsMargins(0, 0, 0, 0)
+        col_hl.setSpacing(8)
+        self.btn_sub_text_col = QPushButton('Text')
+        self.btn_sub_text_col.setObjectName('secondaryBtn')
+        self.btn_sub_text_col.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_sub_text_col.clicked.connect(lambda: self._pick_color('text'))
+        self.btn_sub_bg_col = QPushButton('Backdrop')
+        self.btn_sub_bg_col.setObjectName('secondaryBtn')
+        self.btn_sub_bg_col.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_sub_bg_col.clicked.connect(lambda: self._pick_color('bg'))
+        col_hl.addWidget(self.btn_sub_text_col)
+        col_hl.addWidget(self.btn_sub_bg_col)
+        c_sub_adv.add_row('Custom Colors', 'Pick custom caption text and pill background colors.', col_ctrl)
+
+        self.chk_subtitles_click_through = QCheckBox()
+        self.chk_subtitles_click_through.setAccessibleName('Click-Through Mode')
         self.chk_subtitles_click_through.toggled.connect(self._update_subtitle_preview)
-        c_style.card_layout.addWidget(self.chk_subtitles_karaoke)
-        c_style.card_layout.addWidget(self.chk_subtitles_click_through)
+        c_sub_adv.add_row(
+            'Click-Through Mode',
+            'Let mouse clicks pass straight through captions to windows underneath.',
+            self.chk_subtitles_click_through,
+        )
 
     # ── Page 2: Floating Player ───────────────────────────────────────────────
 
     def _build_player_page(self, layout: QVBoxLayout, sec_idx: int):
         c_vis = self._add_card(
             layout,
-            'Floating Player Behavior (Live Preview)',
-            'Pick how the floating player stays out of your way while you read and work.',
-            ['hud', 'player', 'floating', 'orb', 'corner', 'edge', 'peek', 'ghost', 'opacity', 'theme'],
+            'Player Behavior (Live Preview)',
+            'Pick how the floating player stays unobtrusive while you read and work.',
+            ['hud', 'player', 'floating', 'orb', 'corner', 'edge', 'peek', 'ghost', 'theme', 'replay'],
             sec_idx,
         )
         self.hud_preview = HudModeVisualPreview()
         c_vis.card_layout.addWidget(self.hud_preview)
 
-        pg = QGridLayout()
-        pg.setSpacing(8)
-        pg.addWidget(QLabel('Workflow Style:'), 0, 0)
-        self.cb_workflow_mode = QComboBox()
-        self.cb_workflow_mode.addItem('Standard — Solid while playing, fades when idle', 'standard')
-        self.cb_workflow_mode.addItem('Unobtrusive Ghost — Dims while playing so you can read behind it', 'unobtrusive')
-        self.cb_workflow_mode.addItem('Auto Edge-Peek — Tucks into a 14px screen-edge tab', 'edge_peek')
-        self.cb_workflow_mode.addItem('Idle Corner Orb — Shrinks into a tiny corner orb when idle', 'idle_orb')
+        self.cb_workflow_mode = self._make_combo(235, 260)
+        self.cb_workflow_mode.addItem('Standard Bar', 'standard')
+        self.cb_workflow_mode.addItem('Unobtrusive Ghost', 'unobtrusive')
+        self.cb_workflow_mode.addItem('Auto Edge-Peek Tab', 'edge_peek')
+        self.cb_workflow_mode.addItem('Idle Corner Orb', 'idle_orb')
         self.cb_workflow_mode.currentIndexChanged.connect(self._update_hud_preview)
-        pg.addWidget(self.cb_workflow_mode, 0, 1, 1, 2)
+        c_vis.add_row('Workflow Style', 'How the floating bar behaves during playback and idle time.', self.cb_workflow_mode)
 
-        pg.addWidget(QLabel('Idle Orb Corner:'), 1, 0)
-        self.cb_idle_orb_corner = QComboBox()
-        self.cb_idle_orb_corner.addItem('Bottom-Left (OpenWhisper Default)', 'bottom_left')
+        self.cb_idle_orb_corner = self._make_combo(225, 260)
+        self.cb_idle_orb_corner.addItem('Bottom-Left (Default)', 'bottom_left')
         self.cb_idle_orb_corner.addItem('Bottom-Right', 'bottom_right')
         self.cb_idle_orb_corner.addItem('Top-Left', 'top_left')
         self.cb_idle_orb_corner.addItem('Top-Right', 'top_right')
         self.cb_idle_orb_corner.currentIndexChanged.connect(self._update_hud_preview)
-        pg.addWidget(self.cb_idle_orb_corner, 1, 1, 1, 2)
+        c_vis.add_row('Idle Orb Corner', 'Screen corner used when Idle Corner Orb mode is active.', self.cb_idle_orb_corner)
 
-        pg.addWidget(QLabel('Active Opacity:'), 2, 0)
-        self.sl_opacity = QSlider(Qt.Orientation.Horizontal)
-        self.sl_opacity.setRange(20, 100)
-        self.sl_opacity.setValue(100)
-        self.lbl_opacity = QLabel('100%')
-        self.lbl_opacity.setFixedWidth(44)
-        self.sl_opacity.valueChanged.connect(lambda v: (self.lbl_opacity.setText(f'{v}%'), self._update_hud_preview()))
-        pg.addWidget(self.sl_opacity, 2, 1)
-        pg.addWidget(self.lbl_opacity, 2, 2)
-
-        pg.addWidget(QLabel('Idle Opacity:'), 3, 0)
-        self.sl_idle_opacity = QSlider(Qt.Orientation.Horizontal)
-        self.sl_idle_opacity.setRange(5, 100)
-        self.sl_idle_opacity.setValue(15)
-        self.lbl_idle_opacity = QLabel('15%')
-        self.lbl_idle_opacity.setFixedWidth(44)
-        self.sl_idle_opacity.valueChanged.connect(lambda v: (self.lbl_idle_opacity.setText(f'{v}%'), self._update_hud_preview()))
-        pg.addWidget(self.sl_idle_opacity, 3, 1)
-        pg.addWidget(self.lbl_idle_opacity, 3, 2)
-
-        pg.addWidget(QLabel('Color Theme:'), 4, 0)
-        self.cb_theme = QComboBox()
+        self.cb_theme = self._make_combo(225, 260)
         self.cb_theme.addItem('Match System (Auto)', 'auto')
         self.cb_theme.addItem('Studio Dark', 'dark')
         self.cb_theme.addItem('Clean Light', 'light')
-        pg.addWidget(self.cb_theme, 4, 1, 1, 2)
-        c_vis.card_layout.addLayout(pg)
+        c_vis.add_row('Color Theme', 'Appearance for the Floating Player, Queue, and Settings.', self.cb_theme)
 
-        self.chk_show_player = QCheckBox('Show Floating Player automatically when speaking starts')
-        self.chk_enable_replay = QCheckBox('Keep player open at end of speech for 1-click Replay & Seeking')
-        self.chk_idle_fading = QCheckBox('Fade or shrink player after idle timeout')
-        c_vis.card_layout.addWidget(self.chk_show_player)
-        c_vis.card_layout.addWidget(self.chk_enable_replay)
-        c_vis.card_layout.addWidget(self.chk_idle_fading)
+        self.chk_show_player = QCheckBox()
+        self.chk_show_player.setAccessibleName('Show Floating Player Automatically')
+        c_vis.add_row('Show Automatically', 'Open the floating player whenever speaking starts.', self.chk_show_player)
+
+        self.chk_enable_replay = QCheckBox()
+        self.chk_enable_replay.setAccessibleName('Keep Open for Replay')
+        c_vis.add_row('Keep Open for Replay', 'Stay visible after speech ends for 1-click replay and seeking.', self.chk_enable_replay)
 
         c_btns = self._add_card(
             layout,
-            'Button Labels & Jump Intervals',
-            'Choose plain icons or labeled buttons, and set how many seconds the -/+ jump buttons skip.',
-            ['button', 'label', 'text', 'icon', 'compact', 'comfortable', 'jump', 'skip', 'rewind', 'forward'],
+            'Button Labels',
+            'Show plain icons with tooltips or display text labels inside each button.',
+            ['button', 'label', 'text', 'icon', 'compact', 'comfortable', 'view mode'],
             sec_idx,
         )
-        # Backward-compatible view mode combo + plain-language radio options
+        # Backward-compatible hidden combo synced with radios
         self.cb_view_mode = QComboBox()
         self.cb_view_mode.addItem('Compact', 'compact')
         self.cb_view_mode.addItem('Comfortable', 'comfortable')
         self.cb_view_mode.setVisible(False)
 
-        self.rb_show_text = QRadioButton('Display the name next to each button icon (inside)')
-        self.rb_hide_text = QRadioButton('Hide the text (icon-only buttons with tooltips)')
+        self.rb_hide_text = QRadioButton('Hide text (compact icon-only buttons with tooltips)')
+        self.rb_show_text = QRadioButton('Display the name next to each button icon (comfortable)')
         self._bg_view = QButtonGroup(self)
-        self._bg_view.addButton(self.rb_show_text)
         self._bg_view.addButton(self.rb_hide_text)
+        self._bg_view.addButton(self.rb_show_text)
         self.rb_show_text.toggled.connect(self._sync_view_mode_radios)
         self.rb_hide_text.toggled.connect(self._sync_view_mode_radios)
-        c_btns.card_layout.addWidget(self.rb_show_text)
         c_btns.card_layout.addWidget(self.rb_hide_text)
+        c_btns.card_layout.addWidget(self.rb_show_text)
 
-        jrow = QHBoxLayout()
-        jrow.addWidget(QLabel('Jump Back (sec):'))
+        # Advanced Card on Floating Player
+        (c_hud_adv,) = self._add_advanced_cards(
+            layout,
+            sec_idx,
+            [(
+                'Opacity, Jump Intervals & Window Layout',
+                'Fine-tune active/idle transparency, seek jump durations, and saved window positions.',
+                ['opacity', 'fade', 'idle', 'jump', 'skip', 'rewind', 'forward', 'timeout', 'position', 'reset', 'advanced'],
+            )],
+        )
+
+        self.sl_opacity = QSlider(Qt.Orientation.Horizontal)
+        self.sl_opacity.setRange(20, 100)
+        self.sl_opacity.setValue(100)
+        self.lbl_opacity = QLabel('100%')
+        self.sl_opacity.valueChanged.connect(lambda v: (self.lbl_opacity.setText(f'{v}%'), self._update_hud_preview()))
+        c_hud_adv.add_row('Active Opacity', 'Player visibility while speaking.', self._make_slider_control(self.sl_opacity, self.lbl_opacity))
+
+        self.sl_idle_opacity = QSlider(Qt.Orientation.Horizontal)
+        self.sl_idle_opacity.setRange(5, 100)
+        self.sl_idle_opacity.setValue(15)
+        self.lbl_idle_opacity = QLabel('15%')
+        self.sl_idle_opacity.valueChanged.connect(lambda v: (self.lbl_idle_opacity.setText(f'{v}%'), self._update_hud_preview()))
+        c_hud_adv.add_row('Idle Opacity', 'Faded visibility after playback pauses or stops.', self._make_slider_control(self.sl_idle_opacity, self.lbl_idle_opacity))
+
+        self.chk_idle_fading = QCheckBox()
+        self.chk_idle_fading.setAccessibleName('Fade or Shrink After Idle Timeout')
+        c_hud_adv.add_row('Idle Auto-Fade', 'Fade or shrink the floating bar after the idle timeout.', self.chk_idle_fading)
+
         self.sp_jump_back = QSpinBox()
         self.sp_jump_back.setRange(1, 120)
-        self.sp_jump_back.setValue(25)
-        jrow.addWidget(self.sp_jump_back)
-        jrow.addSpacing(16)
-        jrow.addWidget(QLabel('Jump Forward (sec):'))
+        self.sp_jump_back.setSuffix(' s')
+        self.sp_jump_back.setFixedWidth(92)
+        c_hud_adv.add_row('Jump Back Interval', 'Seconds rewound by the jump-back button.', self.sp_jump_back)
+
         self.sp_jump_fwd = QSpinBox()
         self.sp_jump_fwd.setRange(1, 120)
-        self.sp_jump_fwd.setValue(5)
-        jrow.addWidget(self.sp_jump_fwd)
-        jrow.addSpacing(16)
-        jrow.addWidget(QLabel('Idle Delay (sec):'))
+        self.sp_jump_fwd.setSuffix(' s')
+        self.sp_jump_fwd.setFixedWidth(92)
+        c_hud_adv.add_row('Jump Forward Interval', 'Seconds skipped by the jump-forward button.', self.sp_jump_fwd)
+
         self.sp_idle_timeout = QSpinBox()
         self.sp_idle_timeout.setRange(1, 60)
-        self.sp_idle_timeout.setValue(5)
-        jrow.addWidget(self.sp_idle_timeout)
-        jrow.addStretch(1)
-        c_btns.card_layout.addLayout(jrow)
+        self.sp_idle_timeout.setSuffix(' s')
+        self.sp_idle_timeout.setFixedWidth(92)
+        c_hud_adv.add_row('Idle Delay', 'Seconds before the player fades or shrinks.', self.sp_idle_timeout)
 
-        btn_reset_pos = QPushButton('Reset Saved Window Positions && Sizes')
+        btn_reset_pos = QPushButton('Reset Positions')
         btn_reset_pos.setObjectName('secondaryBtn')
+        btn_reset_pos.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_reset_pos.clicked.connect(self._reset_positions)
-        c_btns.card_layout.addWidget(btn_reset_pos)
+        self._register_icon_btn(btn_reset_pos, 'rotate-ccw', 13)
+        c_hud_adv.add_row('Saved Window Geometry', 'Reset remembered player, transcript, and subtitle coordinates.', btn_reset_pos)
 
     # ── Page 3: Reading & Filters ─────────────────────────────────────────────
 
     def _build_reading_page(self, layout: QVBoxLayout, sec_idx: int):
         c_flt = self._add_card(
             layout,
-            'Smart Reading Filters (Live Before → After Preview)',
-            'Toggle any filter below and immediately see how raw text is cleaned before it is spoken aloud.',
-            ['filter', 'markdown', 'url', 'link', 'code', 'citation', 'academic', 'footnote', 'caption', 'symbol', 'prosody', 'sandbox'],
+            'Smart Text Cleaning & Live Preview',
+            'Toggle any filter below to see exactly how raw text is cleaned before it is spoken.',
+            ['filter', 'markdown', 'url', 'link', 'code', 'symbol', 'sandbox', 'preview', 'mp3'],
             sec_idx,
         )
-        fg = QGridLayout()
-        fg.setSpacing(6)
-        self.chk_filter_md = QCheckBox('Clean Markdown (headings, bold, links, tables)')
-        self.chk_filter_urls = QCheckBox('Strip raw URLs (https://…)')
-        self.chk_replace_symbols = QCheckBox('Speak math & arrow symbols (1920x1080 → by, → to)')
-        self.chk_adaptive_prosody = QCheckBox('Natural aside pauses around (parentheticals)')
-        self.chk_skip_citations = QCheckBox('Skip academic citations [1, 2], (Smith, 2024)')
-        self.chk_skip_footnotes = QCheckBox('Skip Figure/Table captions & footnote lines')
 
-        for idx_c, cb in enumerate((
-            self.chk_filter_md, self.chk_filter_urls,
-            self.chk_replace_symbols, self.chk_adaptive_prosody,
-            self.chk_skip_citations, self.chk_skip_footnotes,
-        )):
-            cb.toggled.connect(self._update_filter_sandbox)
-            fg.addWidget(cb, idx_c // 2, idx_c % 2)
+        self.chk_filter_md = QCheckBox()
+        self.chk_filter_md.toggled.connect(self._update_filter_sandbox)
+        c_flt.add_row('Clean Markdown', 'Strip headings, bold asterisks, link URLs, and table pipes.', self.chk_filter_md)
 
-        cb_row = QHBoxLayout()
-        cb_row.addWidget(QLabel('Fenced Code Blocks (```…```):'))
-        self.cb_code_block_mode = QComboBox()
+        self.chk_filter_urls = QCheckBox()
+        self.chk_filter_urls.toggled.connect(self._update_filter_sandbox)
+        c_flt.add_row('Strip Raw URLs', 'Skip long https:// links instead of spelling them aloud.', self.chk_filter_urls)
+
+        self.chk_replace_symbols = QCheckBox()
+        self.chk_replace_symbols.toggled.connect(self._update_filter_sandbox)
+        c_flt.add_row('Speak Math and Arrow Symbols', 'Read 1920 x 1080 as "by" and arrows as "to".', self.chk_replace_symbols)
+
+        self.cb_code_block_mode = self._make_combo(215, 250)
         self.cb_code_block_mode.addItem('Read code aloud', 'read')
         self.cb_code_block_mode.addItem('Say "Code block." instead', 'announce')
         self.cb_code_block_mode.addItem('Skip completely', 'skip')
         self.cb_code_block_mode.currentIndexChanged.connect(self._update_filter_sandbox)
-        cb_row.addWidget(self.cb_code_block_mode, 1)
-        c_flt.card_layout.addLayout(fg)
-        c_flt.card_layout.addLayout(cb_row)
+        c_flt.add_row('Fenced Code Blocks', 'How to handle ```code``` snippets in articles or notes.', self.cb_code_block_mode)
 
-        # Live side-by-side Before -> After Sandbox
+        # Compact Before -> After Sandbox
+        sep = QFrame()
+        sep.setObjectName('rowDivider')
+        sep.setFixedHeight(1)
+        c_flt.card_layout.addWidget(sep)
+
         sbx = QHBoxLayout()
         sbx.setSpacing(10)
+
         left_col = QVBoxLayout()
-        left_col.addWidget(QLabel('Raw Input (editable sample):'))
+        left_col.setSpacing(4)
+        l_in = QLabel('Raw Input (editable)')
+        l_in.setObjectName('rowDesc')
+        left_col.addWidget(l_in)
         self.ed_sandbox_in = QPlainTextEdit(self.SAMPLE_FILTER_TEXT)
-        self.ed_sandbox_in.setFixedHeight(104)
+        self.ed_sandbox_in.setFixedHeight(96)
         self.ed_sandbox_in.textChanged.connect(self._update_filter_sandbox)
         left_col.addWidget(self.ed_sandbox_in)
 
         right_col = QVBoxLayout()
-        right_col.addWidget(QLabel('What Speak a Loud Actually Reads:'))
+        right_col.setSpacing(4)
+        l_out = QLabel('Cleaned Spoken Output')
+        l_out.setObjectName('rowDesc')
+        right_col.addWidget(l_out)
         self.ed_sandbox_out = QPlainTextEdit()
         self.ed_sandbox_out.setReadOnly(True)
-        self.ed_sandbox_out.setFixedHeight(104)
+        self.ed_sandbox_out.setFixedHeight(96)
         right_col.addWidget(self.ed_sandbox_out)
 
         sbx.addLayout(left_col, 1)
@@ -1145,44 +1595,84 @@ class TTSSettingsWindow(QWidget):
         c_flt.card_layout.addLayout(sbx)
 
         sbtn_row = QHBoxLayout()
-        btn_speak_sbx = QPushButton('▶ Speak Preview Text')
+        sbtn_row.setSpacing(8)
+        btn_speak_sbx = QPushButton('Speak Preview')
         btn_speak_sbx.setObjectName('secondaryBtn')
+        btn_speak_sbx.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_speak_sbx.clicked.connect(self._speak_sandbox_text)
-        btn_export_sbx = QPushButton('💾 Save Preview as MP3…')
+        self._register_icon_btn(btn_speak_sbx, 'play', 12)
+
+        btn_export_sbx = QPushButton('Save MP3…')
         btn_export_sbx.setObjectName('secondaryBtn')
+        btn_export_sbx.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_export_sbx.clicked.connect(self._export_sandbox_mp3)
+        self._register_icon_btn(btn_export_sbx, 'download', 13)
+
         sbtn_row.addWidget(btn_speak_sbx)
         sbtn_row.addWidget(btn_export_sbx)
         sbtn_row.addStretch(1)
         c_flt.card_layout.addLayout(sbtn_row)
 
-        c_lex = self._add_card(
+        # Advanced Cards on Reading & Filters
+        c_acad, c_lex = self._add_advanced_cards(
             layout,
-            'Pronunciation Dictionary (Lexicon)',
-            'Teach custom pronunciations (for example: nginx → engine X, PyQt6 → Pie Cute 6).',
-            ['lexicon', 'pronunciation', 'dictionary', 'word', 'acronym', 'jargon'],
             sec_idx,
+            [
+                (
+                    'Academic Skip Filters & Prosody',
+                    'Tailor research-paper reading by skipping citations, captions, and adding natural aside pauses.',
+                    ['citation', 'academic', 'footnote', 'caption', 'figure', 'table', 'prosody', 'parenthetical', 'advanced'],
+                ),
+                (
+                    'Pronunciation Dictionary (Lexicon)',
+                    'Teach custom pronunciations (for example: nginx -> engine X, PyQt6 -> Pie Cute 6).',
+                    ['lexicon', 'pronunciation', 'dictionary', 'word', 'acronym', 'jargon', 'advanced'],
+                ),
+            ],
         )
-        self.chk_use_lexicon = QCheckBox('Enable custom pronunciation dictionary')
+
+        self.chk_adaptive_prosody = QCheckBox()
+        self.chk_adaptive_prosody.toggled.connect(self._update_filter_sandbox)
+        c_acad.add_row('Natural Aside Pauses', 'Add subtle conversational breaths around (parenthetical) asides.', self.chk_adaptive_prosody)
+
+        self.chk_skip_citations = QCheckBox()
+        self.chk_skip_citations.toggled.connect(self._update_filter_sandbox)
+        c_acad.add_row('Skip Academic Citations', 'Skip inline references like [1, 2] and (Smith et al., 2024).', self.chk_skip_citations)
+
+        self.chk_skip_footnotes = QCheckBox()
+        self.chk_skip_footnotes.toggled.connect(self._update_filter_sandbox)
+        c_acad.add_row('Skip Captions and Footnotes', 'Skip Figure/Table captions and footnote marker lines.', self.chk_skip_footnotes)
+
+        self.chk_use_lexicon = QCheckBox()
         self.chk_use_lexicon.toggled.connect(self._update_filter_sandbox)
-        c_lex.card_layout.addWidget(self.chk_use_lexicon)
+        c_lex.add_row('Enable Pronunciation Lexicon', 'Replace matching words using the table below before synthesis.', self.chk_use_lexicon)
 
         self.tbl_lexicon = QTableWidget(0, 2)
         self.tbl_lexicon.setHorizontalHeaderLabels(['Written Word', 'Spoken As'])
         self.tbl_lexicon.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.tbl_lexicon.setFixedHeight(130)
+        self.tbl_lexicon.verticalHeader().setVisible(False)
+        self.tbl_lexicon.setFixedHeight(128)
         c_lex.card_layout.addWidget(self.tbl_lexicon)
 
         lrow = QHBoxLayout()
-        btn_add_l = QPushButton('+ Add Word')
+        lrow.setSpacing(8)
+        btn_add_l = QPushButton('Add Word')
         btn_add_l.setObjectName('secondaryBtn')
+        btn_add_l.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_add_l.clicked.connect(lambda: self.tbl_lexicon.insertRow(self.tbl_lexicon.rowCount()))
-        btn_del_l = QPushButton('Remove Selected')
+        self._register_icon_btn(btn_add_l, 'plus', 13)
+
+        btn_del_l = QPushButton('Remove')
         btn_del_l.setObjectName('secondaryBtn')
+        btn_del_l.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_del_l.clicked.connect(lambda: self.tbl_lexicon.removeRow(self.tbl_lexicon.currentRow()) if self.tbl_lexicon.currentRow() >= 0 else None)
+        self._register_icon_btn(btn_del_l, 'trash-2', 13)
+
         btn_imp_l = QPushButton('Import Dev Pack')
         btn_imp_l.setObjectName('secondaryBtn')
+        btn_imp_l.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_imp_l.clicked.connect(self._import_dev_lexicon)
+
         lrow.addWidget(btn_add_l)
         lrow.addWidget(btn_del_l)
         lrow.addWidget(btn_imp_l)
@@ -1194,105 +1684,154 @@ class TTSSettingsWindow(QWidget):
     def _build_audio_system_page(self, layout: QVBoxLayout, sec_idx: int):
         c_aud = self._add_card(
             layout,
-            'Audio Output & Sound Quality',
-            'Choose your speakers/headphones, enhance speech clarity, and automatically lower background music.',
-            ['audio', 'output', 'speaker', 'headphone', 'device', 'sink', 'eq', 'clarity', 'duck', 'bluetooth'],
+            'Audio Output & Playback',
+            'Choose your output speakers or headphones, boost voice clarity, and duck background apps.',
+            ['audio', 'output', 'speaker', 'headphone', 'device', 'sink', 'eq', 'clarity', 'duck', 'bluetooth', 'battery'],
             sec_idx,
         )
-        arow = QHBoxLayout()
-        arow.addWidget(QLabel('Output Device:'))
-        self.cb_audio_device = QComboBox()
-        arow.addWidget(self.cb_audio_device, 1)
-        btn_ref = QPushButton('↻ Refresh')
-        btn_ref.setObjectName('secondaryBtn')
+
+        dev_ctrl = QWidget()
+        dev_ctrl.setObjectName('controlGroup')
+        dev_hl = QHBoxLayout(dev_ctrl)
+        dev_hl.setContentsMargins(0, 0, 0, 0)
+        dev_hl.setSpacing(6)
+        self.cb_audio_device = self._make_combo(190, 220)
+        btn_ref = QPushButton()
+        btn_ref.setObjectName('iconBtn')
+        btn_ref.setFixedSize(32, 30)
+        btn_ref.setToolTip('Refresh audio output devices')
+        btn_ref.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_ref.clicked.connect(self._refresh_audio_devices)
-        btn_set_dev = QPushButton('Use Device')
+        self._register_icon_btn(btn_ref, 'refresh-cw', 13)
+
+        btn_set_dev = QPushButton('Use')
         btn_set_dev.setObjectName('secondaryBtn')
+        btn_set_dev.setFixedWidth(56)
+        btn_set_dev.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_set_dev.clicked.connect(self._apply_audio_device)
-        arow.addWidget(btn_ref)
-        arow.addWidget(btn_set_dev)
-        c_aud.card_layout.addLayout(arow)
 
-        self.chk_voice_clarity = QCheckBox('Voice Clarity EQ (crisper speech on laptop speakers)')
-        self.chk_duck_audio = QCheckBox('Lower background apps (YouTube, Spotify) while speaking')
-        self.chk_auto_pause_bt = QCheckBox('Auto-pause if Bluetooth headphones disconnect (rewind 3s on reconnect)')
-        self.chk_battery_saver = QCheckBox('Battery Saver (limit parallel synthesis on battery power)')
-        for cb in (self.chk_voice_clarity, self.chk_duck_audio, self.chk_auto_pause_bt, self.chk_battery_saver):
-            c_aud.card_layout.addWidget(cb)
+        dev_hl.addWidget(self.cb_audio_device)
+        dev_hl.addWidget(btn_ref)
+        dev_hl.addWidget(btn_set_dev)
+        c_aud.add_row('Output Device', 'Active PipeWire or PulseAudio playback sink.', dev_ctrl)
 
-        drow = QHBoxLayout()
-        drow.addWidget(QLabel('Background Volume While Speaking:'))
+        self.chk_voice_clarity = QCheckBox()
+        c_aud.add_row('Voice Clarity EQ', 'Apply crisp vocal shaping for laptop speakers.', self.chk_voice_clarity)
+
+        self.chk_duck_audio = QCheckBox()
+        c_aud.add_row('Background Ducking', 'Temporarily lower music and browser audio while speaking.', self.chk_duck_audio)
+
         self.sl_duck_vol = QSlider(Qt.Orientation.Horizontal)
         self.sl_duck_vol.setRange(5, 90)
         self.sl_duck_vol.setValue(40)
         self.lbl_duck_vol = QLabel('40%')
-        self.lbl_duck_vol.setFixedWidth(40)
         self.sl_duck_vol.valueChanged.connect(lambda v: self.lbl_duck_vol.setText(f'{v}%'))
-        drow.addWidget(self.sl_duck_vol, 1)
-        drow.addWidget(self.lbl_duck_vol)
-        c_aud.card_layout.addLayout(drow)
-
-        c_tr = self._add_card(
-            layout,
-            'Optional Translation',
-            'Automatically translate highlighted text before reading it aloud.',
-            ['translate', 'translation', 'deepl', 'google', 'language'],
-            sec_idx,
+        c_aud.add_row(
+            'Ducked Background Volume',
+            'Target volume for other apps while Speak a Loud is talking.',
+            self._make_slider_control(self.sl_duck_vol, self.lbl_duck_vol),
         )
-        self.chk_translate = QCheckBox('Translate text before speaking')
-        c_tr.card_layout.addWidget(self.chk_translate)
-        tg = QGridLayout()
-        tg.addWidget(QLabel('Target Language:'), 0, 0)
-        self.cb_trans_to = QComboBox()
+
+        self.chk_auto_pause_bt = QCheckBox()
+        c_aud.add_row('Bluetooth Auto-Pause', 'Pause automatically if headphones disconnect and rewind 3s on reconnect.', self.chk_auto_pause_bt)
+
+        self.chk_battery_saver = QCheckBox()
+        c_aud.add_row('Battery Saver', 'Limit parallel speech synthesis workers when running on battery.', self.chk_battery_saver)
+
+        # Advanced Cards on Audio & System
+        c_tr, c_sys = self._add_advanced_cards(
+            layout,
+            sec_idx,
+            [
+                (
+                    'Optional Translation',
+                    'Automatically translate highlighted text into another language before reading it aloud.',
+                    ['translate', 'translation', 'deepl', 'google', 'language', 'advanced'],
+                ),
+                (
+                    'Cache Encryption, History & Health Check',
+                    'Encrypt cached audio at rest, clear cached MP3s, export reading history, or run diagnostics.',
+                    ['cache', 'clear', 'encrypt', 'encryption', 'aes', 'history', 'export', 'markdown', 'csv', 'diagnostics', 'health', 'doctor', 'advanced'],
+                ),
+            ],
+        )
+
+        self.chk_translate = QCheckBox()
+        c_tr.add_row('Translate Before Speaking', 'Send selected text through the chosen translator before synthesis.', self.chk_translate)
+
+        self.cb_trans_to = self._make_combo(180, 220)
         for code, name in (('en', 'English'), ('de', 'German'), ('ar', 'Arabic'), ('fr', 'French'), ('es', 'Spanish')):
             self.cb_trans_to.addItem(name, code)
-        tg.addWidget(self.cb_trans_to, 0, 1)
-        tg.addWidget(QLabel('Provider:'), 0, 2)
-        self.cb_trans_prov = QComboBox()
+        c_tr.add_row('Target Language', 'Language to translate into before speaking.', self.cb_trans_to)
+
+        self.cb_trans_prov = self._make_combo(180, 220)
         self.cb_trans_prov.addItem('Google (Free)', 'google')
         self.cb_trans_prov.addItem('DeepL API', 'deepl')
-        tg.addWidget(self.cb_trans_prov, 0, 3)
-        c_tr.card_layout.addLayout(tg)
+        c_tr.add_row('Translation Provider', 'Backend service used for on-the-fly translation.', self.cb_trans_prov)
 
-        c_sys = self._add_card(
-            layout,
-            'Cache, History Export & System Health',
-            'Manage cached audio files, export your spoken reading log, or run a quick health check.',
-            ['cache', 'clear', 'encrypt', 'history', 'export', 'markdown', 'csv', 'diagnostics', 'health', 'doctor'],
-            sec_idx,
-        )
-        self.chk_encrypt_cache = QCheckBox('Encrypt cached audio files at rest (AES-256)')
-        c_sys.card_layout.addWidget(self.chk_encrypt_cache)
+        self.chk_encrypt_cache = QCheckBox()
+        c_sys.add_row('Encrypt Audio Cache', 'Protect cached MP3 segments on disk with AES-256 encryption.', self.chk_encrypt_cache)
 
-        sys_row = QHBoxLayout()
-        self.lbl_cache_size = QLabel('Cache: …')
-        sys_row.addWidget(self.lbl_cache_size)
-        sys_row.addStretch(1)
+        cache_ctrl = QWidget()
+        cache_ctrl.setObjectName('controlGroup')
+        cache_hl = QHBoxLayout(cache_ctrl)
+        cache_hl.setContentsMargins(0, 0, 0, 0)
+        cache_hl.setSpacing(8)
+        self.lbl_cache_size = QLabel('0 files (0.0 MB)')
+        self.lbl_cache_size.setObjectName('rowDesc')
         btn_clr = QPushButton('Clear Cache')
         btn_clr.setObjectName('secondaryBtn')
+        btn_clr.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_clr.clicked.connect(self._clear_cache)
-        btn_md = QPushButton('Export History (.md)')
-        btn_md.setObjectName('secondaryBtn')
-        btn_md.clicked.connect(self._export_history_md)
-        btn_diag = QPushButton('Run Health Check')
-        btn_diag.setObjectName('secondaryBtn')
-        btn_diag.clicked.connect(self._run_diagnostics)
-        sys_row.addWidget(btn_clr)
-        sys_row.addWidget(btn_md)
-        sys_row.addWidget(btn_diag)
-        c_sys.card_layout.addLayout(sys_row)
+        self._register_icon_btn(btn_clr, 'trash-2', 13)
+        cache_hl.addWidget(self.lbl_cache_size)
+        cache_hl.addWidget(btn_clr)
+        c_sys.add_row('Audio Cache Storage', 'Remove temporary synthesized audio files from disk.', cache_ctrl)
 
-    # ── Navigation & Instant Search ───────────────────────────────────────────
+        tools_ctrl = QWidget()
+        tools_ctrl.setObjectName('controlGroup')
+        tools_hl = QHBoxLayout(tools_ctrl)
+        tools_hl.setContentsMargins(0, 0, 0, 0)
+        tools_hl.setSpacing(8)
+        btn_md = QPushButton('Export History')
+        btn_md.setObjectName('secondaryBtn')
+        btn_md.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_md.clicked.connect(self._export_history_md)
+        self._register_icon_btn(btn_md, 'download', 13)
+
+        btn_diag = QPushButton('Health Check')
+        btn_diag.setObjectName('secondaryBtn')
+        btn_diag.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_diag.clicked.connect(self._run_diagnostics)
+        self._register_icon_btn(btn_diag, 'activity', 13)
+
+        tools_hl.addWidget(btn_md)
+        tools_hl.addWidget(btn_diag)
+        c_sys.add_row('History and Diagnostics', 'Export spoken reading logs (.md/.csv) or inspect system health.', tools_ctrl)
+
+    # ── Navigation, Progressive Disclosure & Instant Search ───────────────────
 
     def _on_nav_changed(self, row: int):
         if 0 <= row < self.pages.count():
             self.pages.setCurrentIndex(row)
+
+    def _on_advanced_toggled(self, checked: bool):
+        self._advanced_mode = bool(checked)
+        if self.search_input.text().strip():
+            self._on_search_changed(self.search_input.text())
+        else:
+            self._sync_advanced_visibility()
+
+    def _sync_advanced_visibility(self):
+        for wrapper, _adv_cards in self._adv_groups.values():
+            wrapper.setVisible(self._advanced_mode)
 
     def _on_search_changed(self, query: str):
         q = (query or '').strip().lower()
         if not q:
             for c in self.cards:
                 c.setVisible(True)
+            self._sync_advanced_visibility()
             self.search_hint_lbl.setVisible(False)
             return
 
@@ -1305,14 +1844,17 @@ class TTSSettingsWindow(QWidget):
                 total_matches += 1
                 matches_by_section[c.section_idx] = matches_by_section.get(c.section_idx, 0) + 1
 
+        # Temporarily reveal any Advanced group that contains a matching card
+        for wrapper, adv_cards in self._adv_groups.values():
+            wrapper.setVisible(any(not c.isHidden() for c in adv_cards))
+
         if total_matches == 0:
             self.search_hint_lbl.setText('No matching settings found.')
             self.search_hint_lbl.setVisible(True)
         else:
-            # Automatically jump to the first section that has a match
             first_sec = min(matches_by_section.keys())
             self.nav_list.setCurrentRow(first_sec)
-            self.search_hint_lbl.setText(f'Showing {total_matches} matching card(s)')
+            self.search_hint_lbl.setText(f'{total_matches} matching section(s)')
             self.search_hint_lbl.setVisible(True)
 
     # ── Live Preview Updaters ─────────────────────────────────────────────────
@@ -1341,6 +1883,15 @@ class TTSSettingsWindow(QWidget):
             karaoke=self.chk_subtitles_karaoke.isChecked(),
             click_through=self.chk_subtitles_click_through.isChecked(),
         )
+        self._refresh_color_swatches()
+
+    def _refresh_color_swatches(self):
+        self.btn_sub_text_col.setIcon(color_swatch_icon(self._sub_text_color))
+        self.btn_sub_text_col.setIconSize(QSize(13, 13))
+        self.btn_sub_text_col.setText(f'Text {self._sub_text_color}')
+        self.btn_sub_bg_col.setIcon(color_swatch_icon(self._sub_bg_color))
+        self.btn_sub_bg_col.setIconSize(QSize(13, 13))
+        self.btn_sub_bg_col.setText(f'Bg {self._sub_bg_color}')
 
     def _update_hud_preview(self):
         self.hud_preview.update_preview(
@@ -1373,6 +1924,17 @@ class TTSSettingsWindow(QWidget):
         self._update_hud_preview()
         self._update_filter_sandbox()
 
+    # ── Status Feedback ───────────────────────────────────────────────────────
+
+    def _set_feedback(self, message: str, status: str = 'neutral'):
+        self.status_lbl.setText(message)
+        if status == 'ok':
+            self.status_lbl.setStyleSheet('color: #10B981; font-weight: 600; background: transparent;')
+        elif status == 'error':
+            self.status_lbl.setStyleSheet('color: #EF4444; font-weight: 600; background: transparent;')
+        else:
+            self.status_lbl.setStyleSheet('')
+
     # ── Actions & Load/Save ───────────────────────────────────────────────────
 
     def _refresh_audio_devices(self):
@@ -1393,9 +1955,11 @@ class TTSSettingsWindow(QWidget):
         dev = self.cb_audio_device.currentData()
         if isinstance(dev, dict):
             ok = set_audio_output_device(dev.get('id', ''), dev.get('backend', 'wpctl'))
-            self.status_lbl.setText('Audio output switched!' if ok else 'Could not switch audio device.')
             if ok:
+                self._set_feedback('Audio output switched.', 'ok')
                 self._refresh_audio_devices()
+            else:
+                self._set_feedback('Could not switch audio output device.', 'error')
 
     def _pick_color(self, which: str):
         cur = QColor(self._sub_text_color if which == 'text' else self._sub_bg_color)
@@ -1410,7 +1974,7 @@ class TTSSettingsWindow(QWidget):
     def _test_voice(self, voice_id: str, sample_text: str):
         if not voice_id:
             return
-        self.status_lbl.setText(f'Playing voice preview ({voice_id})…')
+        self._set_feedback(f'Playing preview ({voice_id})…', 'neutral')
         subprocess.Popen(
             ['bash', os.path.join(SCRIPT_DIR, 'speak.sh'), '--en-voice', voice_id, '--de-voice', voice_id, '--ar-voice', voice_id, '--text', sample_text],
             stdout=subprocess.DEVNULL,
@@ -1427,6 +1991,7 @@ class TTSSettingsWindow(QWidget):
                 stderr=subprocess.DEVNULL,
                 env=get_sanitized_env(),
             )
+            self._set_feedback('Speaking preview text…', 'neutral')
 
     def _export_sandbox_mp3(self):
         txt = self.ed_sandbox_out.toPlainText().strip()
@@ -1442,42 +2007,43 @@ class TTSSettingsWindow(QWidget):
                 stderr=subprocess.DEVNULL,
                 env=get_sanitized_env(),
             )
-            self.status_lbl.setText(f'Exporting MP3 to {os.path.basename(dest)}…')
+            self._set_feedback(f'Exporting MP3 to {os.path.basename(dest)}…', 'ok')
 
     def _launch_live_subtitle_positioner(self):
         self.chk_subtitles_enabled.setChecked(True)
         self._save_all()
         if send_hud_ipc('edit-subtitles'):
-            self.status_lbl.setText('Live Subtitle bar unlocked on screen — drag to move, drag edges to resize, then click Lock!')
+            self._set_feedback('Live Subtitle bar unlocked — drag to move/resize, then click Lock.', 'ok')
         else:
-            self.status_lbl.setText('Saved! Start or restart speak-aloud-daemon to position live on screen.')
+            self._set_feedback('Saved. Start speak-aloud-daemon to position live on screen.', 'neutral')
 
     def _reset_subtitle_position(self):
         pos_file = os.path.join(CONFIG_DIR, 'ui_positions.json')
         try:
             if os.path.isfile(pos_file):
-                data = json.load(open(pos_file, 'r', encoding='utf-8'))
+                with open(pos_file, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
                 data.pop('subtitles_window', None)
                 with open(pos_file, 'w', encoding='utf-8') as f:
                     json.dump(data, f, indent=2)
             send_hud_ipc('reload-settings')
-            self.status_lbl.setText('Subtitle position reset to preset alignment.')
+            self._set_feedback('Subtitle position reset to preset alignment.', 'ok')
         except Exception:
-            pass
+            self._set_feedback('Could not reset subtitle position.', 'error')
 
     def _reset_positions(self):
         pos_file = os.path.join(CONFIG_DIR, 'ui_positions.json')
         try:
             if os.path.isfile(pos_file):
                 os.unlink(pos_file)
-            self.status_lbl.setText('Window positions & sizes reset to defaults.')
+            self._set_feedback('Saved window positions reset to defaults.', 'ok')
         except OSError:
-            pass
+            self._set_feedback('Could not reset window positions.', 'error')
 
     def _import_dev_lexicon(self):
         added = import_community_lexicon(config_dir=CONFIG_DIR)
         self._load_lexicon_table()
-        self.status_lbl.setText(f'Added {added} developer pronunciation entries.')
+        self._set_feedback(f'Imported {added} developer pronunciation entries.', 'ok')
 
     def _load_lexicon_table(self):
         lex = load_lexicon(config_dir=CONFIG_DIR)
@@ -1500,7 +2066,7 @@ class TTSSettingsWindow(QWidget):
                     except OSError:
                         pass
         mb = total / (1024 * 1024)
-        self.lbl_cache_size.setText(f'Audio Cache: {count} files ({mb:.1f} MB)')
+        self.lbl_cache_size.setText(f'{count} files ({mb:.1f} MB)')
 
     def _clear_cache(self):
         if os.path.isdir(CACHE_DIR):
@@ -1510,13 +2076,16 @@ class TTSSettingsWindow(QWidget):
                 except OSError:
                     pass
         self._refresh_cache_label()
-        self.status_lbl.setText('Audio cache cleared.')
+        self._set_feedback('Audio cache cleared.', 'ok')
 
     def _export_history_md(self):
         dest, _ = QFileDialog.getSaveFileName(self, 'Export Spoken History', os.path.expanduser('~/Downloads/spoken_history.md'), 'Markdown (*.md);;CSV (*.csv)')
         if dest:
             ok = export_history_as_csv(dest) if dest.lower().endswith('.csv') else export_history_as_markdown(dest)
-            self.status_lbl.setText(f'Exported history to {os.path.basename(dest)}' if ok else 'No history to export yet.')
+            if ok:
+                self._set_feedback(f'Exported history to {os.path.basename(dest)}.', 'ok')
+            else:
+                self._set_feedback('No spoken history to export yet.', 'neutral')
 
     def _run_diagnostics(self):
         report = generate_system_diagnostics()
@@ -1666,7 +2235,6 @@ class TTSSettingsWindow(QWidget):
 
         TTSSettingsStore(CONFIG_DIR).save(payload)
 
-        # Save pronunciation lexicon table
         lex: Dict[str, str] = {}
         for r in range(self.tbl_lexicon.rowCount()):
             k_it = self.tbl_lexicon.item(r, 0)
@@ -1677,58 +2245,423 @@ class TTSSettingsWindow(QWidget):
                 lex[k] = v
         save_lexicon(lex, config_dir=CONFIG_DIR)
 
+        invalidate_theme_cache()
+        self._apply_stylesheet()
         send_hud_ipc('reload-settings')
-        self.status_lbl.setText('✓ Saved and applied live to your Floating Player & Subtitles!')
+        self._set_feedback('Saved and applied live to your Floating Player and Subtitles.', 'ok')
 
     def _reset_defaults(self):
         TTSSettingsStore(CONFIG_DIR).save(dict(TTSSettingsStore.DEFAULTS))
         self._load_values()
         self._update_all_previews()
+        invalidate_theme_cache()
+        self._apply_stylesheet()
         send_hud_ipc('reload-settings')
-        self.status_lbl.setText('Restored clean factory defaults.')
+        self._set_feedback('Restored clean factory defaults.', 'ok')
+
+    # ── Theme-Aware Stylesheet & Vector Icons ─────────────────────────────────
+
+    def _refresh_icons(self, theme: str):
+        icon_fg = '#475569' if theme == 'light' else '#94A3B8'
+        btn_fg = '#334155' if theme == 'light' else '#CBD5E1'
+
+        # Sidebar 15px crisp Lucide vector icons (normal + selected white)
+        for idx, (ico_name, _lbl, _pt, _pd) in enumerate(self.NAV_SPECS):
+            it = self.nav_list.item(idx)
+            if it is not None:
+                it.setIcon(lucide_icon(ico_name, color=icon_fg, size=15, selected_color='#FFFFFF'))
+
+        # Search input leading vector icon
+        if self._search_icon_action is not None:
+            self.search_input.removeAction(self._search_icon_action)
+        self._search_icon_action = self.search_input.addAction(
+            lucide_icon('search', color=icon_fg, size=14),
+            QLineEdit.ActionPosition.LeadingPosition,
+        )
+
+        # Registered buttons
+        for btn, ico_name, sz, on_primary in self._icon_buttons:
+            btn.setIcon(lucide_icon(ico_name, color='#FFFFFF' if on_primary else btn_fg, size=sz))
 
     def _apply_stylesheet(self):
         theme = get_effective_theme(QApplication.instance())
+        self.chk_advanced.set_theme(theme)
+        self._refresh_icons(theme)
+
+        check_svg = _ensure_qss_svg_asset(
+            'settings_check_white.svg',
+            '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24">'
+            '<path d="M20 6 9 17l-5-5" stroke="#FFFFFF" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+            '</svg>',
+        )
+        chev_color = '#475569' if theme == 'light' else '#94A3B8'
+        chev_svg = _ensure_qss_svg_asset(
+            f'settings_chevron_{theme}.svg',
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24">'
+            f'<path d="m6 9 6 6 6-6" stroke="{chev_color}" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+            '</svg>',
+        )
+
         if theme == 'light':
-            bg, sb, card, border, fg, sub = '#F8FAFC', '#EEF2F7', '#FFFFFF', '#CBD5E1', '#0F172A', '#475569'
+            bg = '#F8FAFC'
+            chrome = '#FFFFFF'
+            sb = '#F1F5F9'
+            card = '#FFFFFF'
+            input_bg = '#F8FAFC'
+            border = '#CBD5E1'
+            divider = '#E2E8F0'
+            fg = '#0F172A'
+            sub = '#475569'
+            chk_bg = '#FFFFFF'
+            chk_border = '#64748B'
+            groove = '#CBD5E1'
+            scroll_h = 'rgba(71, 85, 105, 0.30)'
+            scroll_h_hov = 'rgba(71, 85, 105, 0.55)'
+            nav_hover = 'rgba(79, 70, 229, 0.10)'
+            badge_bg = '#EEF2FF'
+            badge_fg = '#4338CA'
         else:
-            bg, sb, card, border, fg, sub = '#0F131B', '#141925', '#181E2C', '#283247', '#F1F5F9', '#94A3B8'
+            bg = '#0E121A'
+            chrome = '#131824'
+            sb = '#121722'
+            card = '#171D2B'
+            input_bg = '#0F141E'
+            border = '#263146'
+            divider = '#202A3C'
+            fg = '#F1F5F9'
+            sub = '#94A3B8'
+            chk_bg = '#111622'
+            chk_border = '#475569'
+            groove = '#283347'
+            scroll_h = 'rgba(148, 163, 184, 0.30)'
+            scroll_h_hov = 'rgba(148, 163, 184, 0.55)'
+            nav_hover = 'rgba(99, 102, 241, 0.16)'
+            badge_bg = 'rgba(99, 102, 241, 0.18)'
+            badge_fg = '#A5B4FC'
+
+        check_img_rule = f'image: url("{check_svg}");' if check_svg else ''
+        chev_img_rule = f'image: url("{chev_svg}");' if chev_svg else ''
 
         self.setStyleSheet(f"""
-            QWidget {{ background-color: {bg}; color: {fg}; font-family: 'Inter', 'Segoe UI', sans-serif; font-size: 13px; }}
-            QFrame#sidebar {{ background-color: {sb}; border-right: 1px solid {border}; }}
-            QLabel#brandTitle {{ font-size: 17px; font-weight: 700; color: #818CF8; background: transparent; }}
-            QLabel#brandSub {{ font-size: 11px; color: {sub}; background: transparent; margin-bottom: 4px; }}
-            QLineEdit#searchBox {{ background-color: {card}; border: 1px solid {border}; border-radius: 8px; padding: 7px 10px; }}
-            QLineEdit#searchBox:focus {{ border-color: #6366F1; }}
-            QLabel#searchHint {{ font-size: 11px; color: #818CF8; background: transparent; }}
-            QListWidget#navList {{ background: transparent; outline: none; }}
-            QListWidget#navList::item {{ padding: 9px 10px; border-radius: 8px; color: {fg}; font-weight: 500; }}
-            QListWidget#navList::item:selected {{ background-color: #4F46E5; color: #FFFFFF; font-weight: 600; }}
-            QListWidget#navList::item:hover:!selected {{ background-color: rgba(99, 102, 241, 0.16); }}
-            QLabel#sidebarTip {{ font-size: 11px; color: {sub}; background: transparent; padding-top: 6px; }}
-            QLabel#pageTitle {{ font-size: 20px; font-weight: 700; background: transparent; }}
-            QLabel#pageDesc {{ font-size: 12px; color: {sub}; background: transparent; margin-bottom: 4px; }}
-            QFrame#settingsCard {{ background-color: {card}; border: 1px solid {border}; border-radius: 12px; }}
-            QLabel#cardTitle {{ font-size: 14px; font-weight: 700; background: transparent; }}
-            QLabel#cardSubtitle {{ font-size: 12px; color: {sub}; background: transparent; }}
-            QLabel {{ background: transparent; }}
-            QCheckBox, QRadioButton {{ background: transparent; spacing: 8px; }}
+            QWidget {{
+                background-color: {bg};
+                color: {fg};
+                font-family: 'Inter', 'Segoe UI', 'Noto Sans', sans-serif;
+                font-size: 13px;
+            }}
+
+            QFrame#headerBar {{
+                background-color: {chrome};
+                border-bottom: 1px solid {border};
+            }}
+            QLabel#brandTitle {{
+                font-size: 14px;
+                font-weight: 700;
+                color: {fg};
+                background: transparent;
+            }}
+            QLabel#brandSub {{
+                font-size: 11px;
+                color: {sub};
+                background: transparent;
+            }}
+            QLabel#advLabel {{
+                font-size: 12px;
+                font-weight: 600;
+                color: {sub};
+                background: transparent;
+            }}
+
+            QFrame#sidebar {{
+                background-color: {sb};
+                border-right: 1px solid {border};
+            }}
+            QLineEdit#searchBox {{
+                background-color: {card};
+                border: 1px solid {border};
+                border-radius: 8px;
+                padding: 6px 8px;
+                font-size: 12px;
+            }}
+            QLineEdit#searchBox:focus {{
+                border-color: #6366F1;
+            }}
+            QLabel#searchHint {{
+                font-size: 11px;
+                color: #818CF8;
+                background: transparent;
+            }}
+            QListWidget#navList {{
+                background: transparent;
+                outline: none;
+                border: none;
+            }}
+            QListWidget#navList::item {{
+                padding: 0px 10px;
+                border-radius: 8px;
+                color: {fg};
+                font-size: 13px;
+                font-weight: 500;
+            }}
+            QListWidget#navList::item:selected {{
+                background-color: #4F46E5;
+                color: #FFFFFF;
+                font-weight: 600;
+            }}
+            QListWidget#navList::item:hover:!selected {{
+                background-color: {nav_hover};
+            }}
+            QLabel#sidebarTip {{
+                font-size: 11px;
+                color: {sub};
+                background: transparent;
+                line-height: 1.35;
+            }}
+
+            QWidget#pageWidget {{
+                background-color: {bg};
+            }}
+            QLabel#pageTitle {{
+                font-size: 19px;
+                font-weight: 700;
+                color: {fg};
+                background: transparent;
+            }}
+            QLabel#pageDesc {{
+                font-size: 12px;
+                color: {sub};
+                background: transparent;
+                margin-bottom: 2px;
+            }}
+
+            QFrame#settingsCard {{
+                background-color: {card};
+                border: 1px solid {border};
+                border-radius: 12px;
+            }}
+            QWidget#controlGroup, QWidget#advGroup {{
+                background: transparent;
+            }}
+            QLabel#cardTitle {{
+                font-size: 14px;
+                font-weight: 700;
+                color: {fg};
+                background: transparent;
+            }}
+            QLabel#cardSubtitle {{
+                font-size: 12px;
+                color: {sub};
+                background: transparent;
+            }}
+            QLabel#advBadge {{
+                font-size: 10px;
+                font-weight: 700;
+                color: {badge_fg};
+                background-color: {badge_bg};
+                border-radius: 4px;
+                padding: 2px 6px;
+            }}
+            QLabel#rowTitle {{
+                font-size: 13px;
+                font-weight: 600;
+                color: {fg};
+                background: transparent;
+            }}
+            QLabel#rowDesc {{
+                font-size: 11.5px;
+                color: {sub};
+                background: transparent;
+            }}
+            QLabel#sliderValue {{
+                font-size: 12px;
+                font-weight: 600;
+                color: {fg};
+                background: transparent;
+            }}
+            QFrame#rowDivider {{
+                background-color: {divider};
+                border: none;
+            }}
+            QLabel {{
+                background: transparent;
+            }}
+
+            /* Crisp Checkboxes & Radios */
+            QCheckBox, QRadioButton {{
+                background: transparent;
+                spacing: 8px;
+                color: {fg};
+            }}
+            QCheckBox::indicator {{
+                width: 16px;
+                height: 16px;
+                border-radius: 4px;
+                border: 1.5px solid {chk_border};
+                background-color: {chk_bg};
+            }}
+            QCheckBox::indicator:hover {{
+                border-color: #6366F1;
+            }}
+            QCheckBox::indicator:checked {{
+                background-color: #4F46E5;
+                border: 1.5px solid #4F46E5;
+                {check_img_rule}
+            }}
+            QRadioButton::indicator {{
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                border: 1.5px solid {chk_border};
+                background-color: {chk_bg};
+            }}
+            QRadioButton::indicator:hover {{
+                border-color: #6366F1;
+            }}
+            QRadioButton::indicator:checked {{
+                border: 5px solid #4F46E5;
+                background-color: #FFFFFF;
+            }}
+
+            /* Modern Sliders */
+            QSlider::groove:horizontal {{
+                height: 4px;
+                background: {groove};
+                border-radius: 2px;
+            }}
+            QSlider::sub-page:horizontal {{
+                background: #4F46E5;
+                border-radius: 2px;
+            }}
+            QSlider::handle:horizontal {{
+                background: #FFFFFF;
+                border: 2px solid #4F46E5;
+                width: 14px;
+                height: 14px;
+                margin: -6px 0;
+                border-radius: 8px;
+            }}
+            QSlider::handle:horizontal:hover {{
+                border-color: #6366F1;
+                background: #EEF2FF;
+            }}
+
+            /* Inputs, Combos & Tables */
             QComboBox, QLineEdit, QSpinBox, QPlainTextEdit, QTableWidget {{
-                background-color: {bg}; border: 1px solid {border}; border-radius: 7px; padding: 5px 8px; color: {fg};
+                background-color: {input_bg};
+                border: 1px solid {border};
+                border-radius: 7px;
+                padding: 5px 8px;
+                color: {fg};
             }}
+            QComboBox:focus, QLineEdit:focus, QSpinBox:focus, QPlainTextEdit:focus {{
+                border-color: #6366F1;
+            }}
+            QComboBox {{
+                padding-right: 26px;
+            }}
+            QComboBox::drop-down {{
+                subcontrol-origin: padding;
+                subcontrol-position: top right;
+                width: 24px;
+                border: none;
+                background: transparent;
+            }}
+            QComboBox::down-arrow {{
+                width: 12px;
+                height: 12px;
+                {chev_img_rule}
+            }}
+            QComboBox QAbstractItemView {{
+                background-color: {card};
+                color: {fg};
+                border: 1px solid {border};
+                selection-background-color: #4F46E5;
+                selection-color: #FFFFFF;
+                outline: none;
+            }}
+            QHeaderView::section {{
+                background-color: {sb};
+                color: {sub};
+                border: none;
+                border-bottom: 1px solid {border};
+                padding: 5px 8px;
+                font-size: 12px;
+                font-weight: 600;
+            }}
+
+            /* Buttons */
             QPushButton#primaryBtn {{
-                background-color: #4F46E5; color: #FFFFFF; border: none; border-radius: 8px;
-                padding: 8px 16px; font-weight: 600;
+                background-color: #4F46E5;
+                color: #FFFFFF;
+                border: none;
+                border-radius: 8px;
+                padding: 7px 14px;
+                font-weight: 600;
             }}
-            QPushButton#primaryBtn:hover {{ background-color: #6366F1; }}
+            QPushButton#primaryBtn:hover {{
+                background-color: #6366F1;
+            }}
             QPushButton#secondaryBtn {{
-                background-color: {card}; color: {fg}; border: 1px solid {border}; border-radius: 8px;
-                padding: 6px 12px; font-weight: 500;
+                background-color: {card};
+                color: {fg};
+                border: 1px solid {border};
+                border-radius: 8px;
+                padding: 6px 12px;
+                font-weight: 500;
             }}
-            QPushButton#secondaryBtn:hover {{ border-color: #6366F1; }}
-            QFrame#footerBar {{ background-color: {sb}; border-top: 1px solid {border}; }}
-            QLabel#footerStatus {{ font-size: 12px; color: {sub}; background: transparent; }}
+            QPushButton#secondaryBtn:hover {{
+                border-color: #6366F1;
+            }}
+            QPushButton#iconBtn {{
+                background-color: {card};
+                color: {fg};
+                border: 1px solid {border};
+                border-radius: 7px;
+                padding: 4px;
+            }}
+            QPushButton#iconBtn:hover {{
+                border-color: #6366F1;
+            }}
+
+            /* Slim 6px Modern Scrollbars */
+            QScrollArea {{
+                background: transparent;
+                border: none;
+            }}
+            QScrollBar:vertical {{
+                background: transparent;
+                width: 6px;
+                margin: 4px 1px 4px 0px;
+            }}
+            QScrollBar::handle:vertical {{
+                background: {scroll_h};
+                border-radius: 3px;
+                min-height: 28px;
+            }}
+            QScrollBar::handle:vertical:hover {{
+                background: {scroll_h_hov};
+            }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+                background: none;
+                height: 0px;
+                border: none;
+            }}
+            QScrollBar:horizontal {{
+                height: 0px;
+                background: transparent;
+            }}
+
+            /* Footer Bar */
+            QFrame#footerBar {{
+                background-color: {chrome};
+                border-top: 1px solid {border};
+            }}
+            QLabel#footerStatus {{
+                font-size: 12px;
+                color: {sub};
+                background: transparent;
+            }}
         """)
 
 

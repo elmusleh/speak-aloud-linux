@@ -115,8 +115,11 @@ chmod +x "$SCRIPT_DIR/tts_synth_worker.py"
 chmod +x "$SCRIPT_DIR/tts_ocr.py"
 chmod +x "$SCRIPT_DIR/get-selected-text.py"
 chmod +x "$SCRIPT_DIR/setup-tts-shortcuts.sh"
+chmod +x "$SCRIPT_DIR/speak_aloud_cli.py"
+mkdir -p "$HOME/.local/bin"
+ln -sfn "$SCRIPT_DIR/speak_aloud_cli.py" "$HOME/.local/bin/speak-aloud"
 python3 "$SCRIPT_DIR/tts_text_processor.py" --sync-settings 2>/dev/null || true
-echo -e "${GREEN}✓ Scripts are executable and settings schema initialized${RESET}"
+echo -e "${GREEN}✓ Scripts are executable, speak-aloud CLI linked (~/.local/bin/speak-aloud), and settings schema initialized${RESET}"
 echo ""
 
 # ── Step 5: Desktop entry & Systemd User Service ────────────────────
@@ -239,6 +242,7 @@ echo -e "${GREEN}${BOLD}━━━━━━━━━━━━━━━━━━�
 echo ""
 echo -e "${BOLD}Launch the app:${RESET}"
 echo -e "  • ${CYAN}App Menu → Speak a Loud${RESET} (TTS settings)"
+echo -e "  • ${CYAN}speak-aloud${RESET} — unified CLI dashboard & controls (${CYAN}speak-aloud help${RESET})"
 echo ""
 if [ "$SHORTCUTS_CONFIGURED" -eq 1 ]; then
     echo -e "${GREEN}✓ Keyboard shortcuts are configured.${RESET}"

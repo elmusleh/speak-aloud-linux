@@ -153,20 +153,6 @@ This document tracks **only unimplemented / deferred Post-Implementation Suggest
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: User-configurable Custom Lexicon in Settings Studio already allows custom alias definitions for any specific acronym.
 
-22. **Pre-Synthesis Text Pronunciation Sandbox Previewer in Settings Studio** — Priority 70% (Nice to have) [Best practices]
-    - **What**: Add a "Test Speech Output" interactive text box in Settings Studio that highlights exactly how input text will be split, cleaned, and pronounced before playing.
-    - **Why**: Lets users inspect how complex technical text, foreign names, or equations will sound and verify zero markup tags leak through before reading a long document.
-    - **How**: In `tts-settings.py`, add a preview tab calling `clean_and_filter_text()` and showing a diff of raw text vs spoken words.
-    - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: Lexicon tab already has a test word speaker; full paragraph preview can be added to the Lexicon & Cleaning tab.
-
-23. **Markdown Footnote & Citation Auto-Silencing Toggle** — Priority 64% (Nice to have) [Professionalism]
-    - **What**: Add a toggle in Settings Studio to optionally skip academic bracketed citations (e.g. `[1]`, `[12-14]`, `[Smith et al., 2020]`) completely instead of reading them.
-    - **Why**: Listening to dense academic literature with citation numbers every sentence disrupts listening comprehension and flow.
-    - **How**: Add `skip_bracketed_citations` in `clean_and_filter_text()` using regex `\[\d+(?:[–,-]\d+)*\]` and `\[[A-Z][a-z]+(?:\s+et\s+al\.)?,\s*\d{4}\]`.
-    - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: Some users studying academic papers prefer hearing citations; making this a configurable toggle is ideal when requested.
-
 24. **Miniature In-Player Waveform Visualizer on Scrubber** — Priority 79% (High value) [Professionalism]
     - **What**: Render a lightweight amplitude micro-waveform directly inside the horizontal seek slider groove using ffmpeg peak levels computed during synthesis.
     - **Why**: Allows users to visually see pauses, sentence breaks, and passage density before seeking, making navigation through long narrations intuitive.
@@ -328,26 +314,12 @@ This document tracks **only unimplemented / deferred Post-Implementation Suggest
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: Awaiting user styling preferences; default high-contrast white-on-black overlay with semi-translucent background provides strong baseline readability.
 
-47. **Live Transcript Full-Text Export with Spoken Timestamp Alignments (SRT / VTT)** — Priority 82% (High value) [Best practices]
-    - **What**: Add a one-click button in the Live Transcript window to export the active spoken session directly as standard `.srt` or `.vtt` subtitle files.
-    - **Why**: Enables users to repurpose synthesized speech and aligned word boundaries for video editing, lecture dubbing, or accessible presentations without manual transcription.
-    - **How**: Map `controller.chunks_meta` and word timings into timestamped SRT subtitle blocks (`00:00:01,000 --> 00:00:04,500`) and save via file dialog or copy to clipboard.
-    - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: Standard Markdown and CSV export is currently supported via Spoken History in Settings Studio; dedicated SRT/VTT time-coded export can be added when requested.
-
 48. **Subtitles Click-Through Mode Hotkey Toggle (<kbd>Ctrl+C</kbd>) with Visual Border Cue** — Priority 79% (High value) [Professionalism]
     - **What**: Allow toggling subtitle click-through mode on the fly via hotkey, displaying a subtle 1px dashed accent border when interactive and borderless when click-through is engaged.
     - **Why**: When click-through is enabled, users can interact with underlying applications; the dashed border provides clear visual confirmation of whether the subtitle window is currently capturing mouse clicks for repositioning.
     - **How**: In `SubtitlesWindow`, toggle `Qt.WidgetAttribute.WA_TransparentForMouseEvents` dynamically and update stylesheet border on <kbd>Ctrl+C</kbd>.
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: Subtitles click-through is currently configured cleanly in Settings Studio; in-flight hotkey toggling can be introduced in a future iteration.
-
-49. **Live Transcript Auto-Scroll Lock / Follow-Along Pause on Manual User Scroll** — Priority 73% (High value) [Best practices]
-    - **What**: Automatically pause transcript auto-scrolling when the user scrolls up to read earlier sentences, and resume follow-along scrolling when scrolled back to the bottom.
-    - **Why**: Prevents the reading position from violently snapping back down while the user is trying to inspect, select, or copy a previously spoken sentence.
-    - **How**: Connect `QScrollBar.valueChanged` on the transcript scroll area; detect when slider is within 10px of maximum to re-engage auto-scroll lock.
-    - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: Current auto-scroll ensures the spoken line is always in view; scroll-lock pause can be added for deeper long-form transcript inspection.
 
 50. **Closed Captions Window Draggable Snapping to Screen Edges & Centering Guides** — Priority 70% (Nice to have) [Professionalism]
     - **What**: Add magnetic snapping when dragging the subtitle overlay within 24px of screen edges or screen horizontal center.
@@ -362,13 +334,6 @@ This document tracks **only unimplemented / deferred Post-Implementation Suggest
     - **How**: In `FloatingPlayerWindow.contextMenuEvent`, populate a `Presets` submenu with actions connected to `_apply_button_preset()`.
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: Context menu already provides direct access to Settings Studio and individual toggle actions; preset switching can be added as a sub-menu.
-
-52. **Subtitles Live Word Timing Interpolation for Cloud Voices Without Token Timestamps** — Priority 80% (High value) [Professionalism]
-    - **What**: Estimate word-by-word karaoke highlights proportionally based on character length and syllable count when a TTS engine does not provide native word boundary events.
-    - **Why**: Ensures smooth, engaging karaoke highlighting works consistently across all engines and local Piper fallback models, not just Edge TTS neural streams.
-    - **How**: Calculate syllable/character duration weights for each word in the segment, generating synthetic timeline bounds across the known segment duration.
-    - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: Edge TTS neural voices already supply exact boundary tokens via WebSocket metadata; interpolation is only required for legacy engines.
 
 53. **Secure Subtitles Text Redaction Filter for Sensitive Strings (Passwords / Tokens)** — Priority 77% (High value) [Security]
     - **What**: Automatically detect and mask API keys, auth tokens, passwords, and credit card patterns (e.g. `sk-[a-zA-Z0-9]{20,}`, `Bearer [a-zA-Z0-9_\-\.]+`) with `••••••••` in the Closed Captions and Live Transcript displays.
@@ -390,13 +355,6 @@ This document tracks **only unimplemented / deferred Post-Implementation Suggest
    - **How**: Detect `$XDG_CURRENT_DESKTOP` in `setup-tts-shortcuts.sh` and dispatch to Cinnamon, GNOME, KDE, or Wayland compositor snippet output.
    - **Status**: ⏳ Unimplemented
    - **Reason Deferred**: Current host uses Cinnamon (`org.cinnamon.desktop.keybindings`); cross-DE installer branches should be tested on each target desktop before enabling automatically.
-
-56. **Machine-Readable Health Output (`speak.sh --doctor --json`) for Panel Applets** — Priority 74% (High value) [Best practices]
-   - **What**: Add a `--json` flag to `speak.sh --doctor` so Cinnamon desklets, Waybar, Polybar, or monitoring scripts can read structured health status without parsing text.
-   - **Why**: Enables status bars and applets to show a subtle warning dot immediately if the daemon stops, a socket breaks, or audio output goes missing.
-   - **How**: Pass `--json` in `tts_text_processor.py` main() to emit `json.dumps(run_doctor_audit(...), indent=2)`.
-   - **Status**: ⏳ Unimplemented
-   - **Reason Deferred**: Human-readable report already covers interactive CLI troubleshooting; JSON output can be added when integrating with panel widgets.
 
 57. **Subtle Engine Fallback Indicator When Switching Online Edge TTS → Offline Piper/eSpeak** — Priority 72% (High value) [Professionalism]
    - **What**: Show a compact non-intrusive tooltip/badge indicator (e.g. `Offline: Piper` or `Fallback: eSpeak`) on the HUD when a segment falls back from Microsoft Edge neural voices to a local offline engine.
@@ -481,3 +439,45 @@ This document tracks **only unimplemented / deferred Post-Implementation Suggest
     - **How**: Tag heading/blockquote chunks with `role` in `tts_text_processor.py` and apply slight pitch/voice profile offsets in `tts_synth_worker.py`.
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: Core prosody, paragraph pauses, and academic skip filters landed first.
+
+69. **Automated Visual Regression Snapshot Suite in CI (`QT_QPA_PLATFORM=offscreen`)** — Priority 86% (High value) [Best practices]
+    - **What**: Add a pytest check that renders Settings Studio, Compact HUD, Docked Panel, and Cinema Subtitles offscreen and asserts key layout invariants (sidebar row heights <= 44px, zero horizontal scrollbar overflow, subtitle width preservation after Lock).
+    - **Why**: Prevents regressions like giant sidebar bricks, clipped controls, or narrow-collapsing subtitles from ever sneaking back in during future refactors.
+    - **How**: Expand `test_lumina_grade_overhaul_cli_subtitles_and_settings` with `scrollArea.horizontalScrollBar().maximum() == 0` assertions across all 5 Settings pages (Basic & Advanced) and dark/light themes.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Core functional assertions and manual offscreen PNG inspection are already complete; full matrix layout assertions can be added in the next test pass.
+
+70. **Shell Tab-Completion for `speak-aloud` (`bash` & `zsh`)** — Priority 81% (High value) [Professionalism]
+    - **What**: Generate and install bash/zsh completion scripts for `speak-aloud` subcommands (`status`, `cc`, `queue`, `config`, `doctor`, etc.) and valid config keys.
+    - **Why**: Makes `speak-aloud config set <Tab>` and `speak-aloud cc <Tab>` effortless to discover and type without memorizing exact key names.
+    - **How**: Add `speak-aloud completion bash|zsh` in `speak_aloud_cli.py` (mirroring `lumina`) and have `install.sh` drop completions into `~/.local/share/bash-completion/completions/speak-aloud`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Core `speak-aloud` CLI subcommands and rich `--help` shipped first; shell completions are a quick follow-up.
+
+71. **Auto-Tighten `~/.config/tts_settings` Permissions (`0700`) Inside `TTSSettingsStore.save()`** — Priority 80% (High value) [Security]
+    - **What**: Automatically enforce `0o700` directory mode on `~/.config/tts_settings` and `0o600` on `settings.json` whenever Settings Studio or `speak-aloud config set` saves settings.
+    - **Why**: `speak-aloud doctor` currently flags permissive `0o775` mode on the config directory; enforcing `0o700` on save protects stored translation API keys and custom lexicon history from other local users automatically.
+    - **How**: Call `os.chmod(self.config_dir, 0o700)` and `os.chmod(tmp_path, 0o600)` inside `TTSSettingsStore.save()` in `tts_text_processor.py`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: `speak-aloud doctor --fix` already repairs this on demand; automatic enforcement on save can be enabled next.
+
+72. **Per-Monitor Saved Subtitle Anchors for Dual/Docked Laptop Setups** — Priority 78% (High value) [Professionalism]
+    - **What**: Store `SubtitlesWindow` `(cx, by, width_percent)` keyed by monitor name/resolution (`eDP-1`, `DP-1`, etc.) in `ui_positions.json` instead of a single global entry.
+    - **Why**: When moving between an external 4K monitor and the built-in laptop display, your preferred subtitle width and vertical clearance stay tuned to each screen automatically.
+    - **How**: Key `subtitles_window` entries by `f"{screen.name()}_{geo.width()}x{geo.height()}"` in `save_ui_position()` with fallback to the default key.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Relative `cx`/`by` ratios and percentage widths already adapt smoothly across monitors; per-monitor overrides are a nice multi-display refinement.
+
+73. **Live `speak-aloud watch` Terminal Mini-Player & Karaoke Stream** — Priority 73% (High value) [Professionalism]
+    - **What**: Add a `speak-aloud watch` subcommand that renders a live refreshing terminal status line + currently spoken sentence and highlighted word in ANSI color.
+    - **Why**: Gives terminal-centric workflows (and SSH/tiling-WM users) the same glanceable progress and captions as the desktop HUD without leaving the terminal.
+    - **How**: Poll `status` + `WORK_DIR/manifest.json` + active `seg_XXX.words.json` at 5Hz in `speak_aloud_cli.py` using ANSI cursor rewind until `Ctrl+C`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: `speak-aloud status` provides instant snapshot diagnostics first; live watch mode is a clean CLI enhancement.
+
+74. **Audio Cache Auto-Pruning Cap (`cache_max_mb`) in Settings Studio & Daemon** — Priority 72% (High value) [Best practices]
+    - **What**: Add an automatic LRU cache size cap (e.g. `500 MB` default, configurable in Advanced → System) that prunes the oldest cached audio files once exceeded.
+    - **Why**: `speak-aloud status` currently shows `750 MB (14,750 files)` in `~/.cache/speak-aloud`; an automatic LRU cap keeps disk usage bounded without losing recently replayed clips.
+    - **How**: Run a lightweight background LRU sweep in `tts-daemon.py` once per day (or after synthesis) sorting `~/.cache/speak-aloud/*.mp3` by `atime`/`mtime` when total size exceeds `cache_max_mb`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Manual "Clear Audio Cache" in Settings Studio and `speak-aloud` status visibility landed first; automatic LRU eviction can be added next.

@@ -36,7 +36,10 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 from tts_text_processor import (
+    CONFIG_DIR,
+    TTSSettingsStore,
     ensure_runtime_symlinks,
+    get_effective_theme,
     get_hud_socket_path,
     get_mpv_socket_path,
     get_pid_path,
@@ -44,6 +47,7 @@ from tts_text_processor import (
     get_runtime_dir,
     get_sanitized_env,
     get_status_path,
+    invalidate_theme_cache,
     prune_audio_cache,
     prune_runtime_dir,
     read_bool_config,
@@ -65,12 +69,83 @@ LOG_DIR = os.path.expanduser('~/.local/share/speak-aloud')
 LOG_FILE = os.path.join(LOG_DIR, 'daemon.log')
 
 _STATE_LABELS = {
-    'IDLE':       '○  Ready',
-    'GENERATING': '⟳  Generating…',
-    'RETRYING':   '⟳  Retrying…',
-    'PLAYING':    '♪  Playing',
-    'PAUSED':     '⏸  Paused',
+    'IDLE':       'Ready',
+    'GENERATING': 'Generating…',
+    'RETRYING':   'Retrying…',
+    'PLAYING':    'Playing',
+    'PAUSED':     'Paused',
+    'ERROR':      'Error',
 }
+
+_TRAY_SPEED_PRESETS = (0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
+
+_WORKFLOW_MODES = (
+    ('standard', 'Standard'),
+    ('unobtrusive', 'Ghost'),
+    ('edge_peek', 'Edge-Peek'),
+    ('idle_orb', 'Idle Orb'),
+)
+
+
+def _format_speed_label(speed: float) -> str:
+    """Format a playback speed cleanly (e.g., 1.0x, 1.25x, 1.75x, 2.0x)."""
+    try:
+        val = float(speed)
+    except (TypeError, ValueError):
+        val = 1.0
+    if abs(val - round(val)) < 0.01:
+        return f'{val:.1f}x'
+    return f'{val:.2f}'.rstrip('0').rstrip('.') + 'x'
+
+
+def _format_sec_label(seconds: float) -> str:
+    """Format jump seconds cleanly (e.g., 25, 5, 2.5)."""
+    try:
+        val = float(seconds)
+    except (TypeError, ValueError):
+        val = 10.0
+    if abs(val - round(val)) < 0.01:
+        return str(int(round(val)))
+    return f'{val:g}'
+
+
+def _format_timecode(seconds: float) -> str:
+    """Format elapsed/total seconds as M:SS or H:MM:SS."""
+    if seconds is None or seconds < 0 or seconds == float('inf'):
+        return '0:00'
+    total = int(round(seconds))
+    if total >= 3600:
+        hrs = total // 3600
+        mins = (total % 3600) // 60
+        secs = total % 60
+        return f'{hrs}:{mins:02d}:{secs:02d}'
+    mins = total // 60
+    secs = total % 60
+    return f'{mins}:{secs:02d}'
+
+
+def _short_voice_name(voice_id: str) -> str:
+    """Turn an edge-tts / Piper voice identifier into a friendly short name."""
+    raw = (voice_id or '').strip()
+    if not raw:
+        return 'Auto'
+    if '/' in raw or raw.lower().endswith('.onnx'):
+        base = os.path.basename(raw)
+        if base.lower().endswith('.onnx'):
+            base = base[:-5]
+        parts = [p for p in base.split('-') if p]
+        if len(parts) >= 2:
+            return parts[1].capitalize()
+        return parts[0].capitalize() if parts else 'Piper'
+    if '-' in raw:
+        tail = raw.split('-')[-1]
+        for suffix in ('MultilingualNeural', 'Neural', 'Multilingual'):
+            if tail.endswith(suffix) and len(tail) > len(suffix):
+                tail = tail[:-len(suffix)]
+                break
+        if tail:
+            return tail
+    return raw[:18]
 
 
 def sd_notify(state: str) -> bool:
@@ -312,6 +387,7 @@ class MediaKeyBridge(QObject):
 # ── PyQt6 Tray + Floating HUD Implementation ──────────────────────────────────
 
 def _make_tray_qicon(state: str):
+    """Render a crisp dark-slate rounded speaker-wave badge recognizable at 16–22px on any panel."""
     from PyQt6.QtCore import QPointF, QRectF, Qt
     from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 
@@ -319,32 +395,69 @@ def _make_tray_qicon(state: str):
     px.fill(QColor(0, 0, 0, 0))
     p = QPainter(px)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setPen(Qt.PenStyle.NoPen)
 
-    if state in ('GENERATING', 'RETRYING'):
-        p.setBrush(QColor(156, 39, 176))
-        p.drawEllipse(2, 2, 60, 60)
-        pen = QPen(QColor(255, 255, 255), 6)
+    # Dark-slate rounded badge with subtle state-tinted hairline border for light & dark panels
+    border_colors = {
+        'PLAYING':    QColor(52, 211, 153, 185),   # Emerald
+        'PAUSED':     QColor(56, 189, 248, 185),   # Sky-blue
+        'GENERATING': QColor(251, 191, 36, 190),   # Amber
+        'RETRYING':   QColor(251, 191, 36, 190),   # Amber
+        'ERROR':      QColor(248, 113, 113, 210),  # Red
+    }
+    border_col = border_colors.get(state, QColor(148, 163, 184, 135))
+    p.setBrush(QColor(30, 41, 59))  # Dark slate (#1E293B)
+    p.setPen(QPen(border_col, 2.2))
+    p.drawRoundedRect(QRectF(3.0, 3.0, 58.0, 58.0), 14.0, 14.0)
+
+    # Recognizable crisp white speaker cone on left side
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(255, 255, 255))
+    p.drawRoundedRect(QRectF(11.0, 24.0, 9.0, 16.0), 2.5, 2.5)
+    cone = QPolygonF([
+        QPointF(18.5, 24.0),
+        QPointF(32.0, 13.5),
+        QPointF(32.0, 50.5),
+        QPointF(18.5, 40.0),
+    ])
+    p.drawPolygon(cone)
+
+    # State-specific right-side glyph
+    if state == 'PLAYING':
+        pen = QPen(QColor(52, 211, 153), 5.2)  # Emerald sound-wave arcs
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(pen)
-        p.drawArc(QRectF(16, 16, 32, 32), 0, 270 * 16)
-    elif state == 'PLAYING':
-        p.setBrush(QColor(16, 185, 129))
-        p.drawEllipse(2, 2, 60, 60)
-        p.setBrush(QColor(255, 255, 255))
-        tri = QPolygonF([QPointF(24, 18), QPointF(24, 46), QPointF(46, 32)])
-        p.drawPolygon(tri)
+        p.drawArc(QRectF(27.0, 21.5, 16.0, 21.0), -48 * 16, 96 * 16)
+        p.drawArc(QRectF(25.0, 13.0, 27.5, 38.0), -50 * 16, 100 * 16)
     elif state == 'PAUSED':
-        p.setBrush(QColor(249, 115, 22))
-        p.drawEllipse(2, 2, 60, 60)
-        p.setBrush(QColor(255, 255, 255))
-        p.drawRoundedRect(QRectF(21, 18, 8, 28), 2, 2)
-        p.drawRoundedRect(QRectF(35, 18, 8, 28), 2, 2)
+        p.setBrush(QColor(56, 189, 248))  # Sky-blue pause bars
+        p.drawRoundedRect(QRectF(37.5, 19.5, 6.5, 25.0), 2.5, 2.5)
+        p.drawRoundedRect(QRectF(47.5, 19.5, 6.5, 25.0), 2.5, 2.5)
+    elif state in ('GENERATING', 'RETRYING'):
+        # Amber pulse dot + outer pulse arc
+        p.setBrush(QColor(251, 191, 36))
+        p.drawEllipse(QRectF(37.5, 26.5, 11.0, 11.0))
+        pen = QPen(QColor(251, 191, 36, 220), 4.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(pen)
+        p.drawArc(QRectF(31.0, 15.5, 23.0, 33.0), -52 * 16, 104 * 16)
+    elif state == 'ERROR':
+        # Bold red exclamation mark
+        p.setBrush(QColor(248, 113, 113))
+        p.drawRoundedRect(QRectF(42.0, 16.0, 7.0, 20.0), 3.0, 3.0)
+        p.drawEllipse(QRectF(42.0, 40.5, 7.0, 7.0))
     else:
-        p.setBrush(QColor(99, 102, 241))
-        p.drawEllipse(2, 2, 60, 60)
-        p.setBrush(QColor(255, 255, 255))
-        p.drawEllipse(22, 22, 20, 20)
+        # IDLE: crisp neutral white sound-wave arcs
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        inner_pen = QPen(QColor(255, 255, 255, 220), 4.6)
+        inner_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(inner_pen)
+        p.drawArc(QRectF(27.0, 22.0, 16.0, 20.0), -46 * 16, 92 * 16)
+        outer_pen = QPen(QColor(255, 255, 255, 140), 4.6)
+        outer_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(outer_pen)
+        p.drawArc(QRectF(25.0, 14.0, 26.0, 36.0), -48 * 16, 96 * 16)
 
     p.end()
     return QIcon(px)
@@ -473,6 +586,11 @@ class QtTTSDaemon:
         self._state = 'IDLE'
         self._listener = None
         self._save_ui_position = save_ui_position
+        self._syncing_menu = False
+        self._last_tooltip = ''
+        self._tray_theme = None
+        self._voice_cache_time = 0.0
+        self._voice_cache = {}
 
         self._icons = {
             'IDLE':       _make_tray_qicon('IDLE'),
@@ -480,6 +598,7 @@ class QtTTSDaemon:
             'RETRYING':   _make_tray_qicon('RETRYING'),
             'PLAYING':    _make_tray_qicon('PLAYING'),
             'PAUSED':     _make_tray_qicon('PAUSED'),
+            'ERROR':      _make_tray_qicon('ERROR'),
         }
 
         self.controller = MPVTimelineController()
@@ -512,12 +631,7 @@ class QtTTSDaemon:
         # Real-time desktop theme change listener (org.freedesktop.portal.Settings)
         try:
             from PyQt6.QtDBus import QDBusConnection
-            from tts_text_processor import invalidate_theme_cache
-            self._theme_watcher = ThemeWatcher(lambda: (
-                invalidate_theme_cache(),
-                self.player_window.apply_theme(),
-                getattr(self.player_window, 'queue_window', None) and self.player_window.queue_window.apply_theme()
-            ))
+            self._theme_watcher = ThemeWatcher(self._on_theme_changed)
             ok = QDBusConnection.sessionBus().connect(
                 'org.freedesktop.portal.Desktop',
                 '/org/freedesktop/portal/desktop',
@@ -572,94 +686,530 @@ class QtTTSDaemon:
             self.log.info('Using native X11 fallback for global media keys')
             self._x11_listener = NativeX11MediaKeyListener(self._media_key_bridge.keyAction.emit)
 
-    def _build_tray(self, QSystemTrayIcon, QMenu):
-        self.tray = QSystemTrayIcon(self._icons['IDLE'], self.app)
-        self.tray.setToolTip('Speak a Loud — ○ Ready')
+    def _apply_tray_theme(self, theme=None):
+        """Style the tray context menu and submenus dynamically for Light or Dark desktop themes."""
+        menu = getattr(self, 'menu', None)
+        if menu is None:
+            return
+        target = (theme or get_effective_theme(getattr(self, 'app', None))).strip().lower()
+        if target not in ('light', 'dark'):
+            target = 'dark'
+        self._tray_theme = target
 
-        menu = QMenu()
-        menu.setStyleSheet("""
-            QMenu {
-                background-color: #16181E;
-                color: #F3F4F6;
-                border: 1px solid rgba(255, 255, 255, 0.12);
+        if target == 'light':
+            bg = '#FFFFFF'
+            fg = '#1E293B'
+            disabled_fg = '#64748B'
+            border = 'rgba(15, 23, 42, 0.14)'
+            sep = 'rgba(15, 23, 42, 0.09)'
+            sel_bg = '#4F46E5'
+            sel_fg = '#FFFFFF'
+        else:
+            bg = '#181B22'
+            fg = '#F1F5F9'
+            disabled_fg = '#94A3B8'
+            border = 'rgba(255, 255, 255, 0.12)'
+            sep = 'rgba(255, 255, 255, 0.09)'
+            sel_bg = '#6366F1'
+            sel_fg = '#FFFFFF'
+
+        qss = f"""
+            QMenu {{
+                background-color: {bg};
+                color: {fg};
+                border: 1px solid {border};
                 border-radius: 8px;
                 padding: 5px;
-            }
-            QMenu::item {
-                padding: 6px 18px;
+            }}
+            QMenu::item {{
+                padding: 6px 20px 6px 14px;
                 border-radius: 5px;
                 font-size: 12px;
-            }
-            QMenu::item:selected {
-                background-color: #6366F1;
-                color: #FFFFFF;
-            }
-            QMenu::separator {
+                color: {fg};
+            }}
+            QMenu::item:selected {{
+                background-color: {sel_bg};
+                color: {sel_fg};
+            }}
+            QMenu::item:disabled {{
+                color: {disabled_fg};
+                background-color: transparent;
+            }}
+            QMenu::separator {{
                 height: 1px;
-                background: rgba(255, 255, 255, 0.08);
+                background: {sep};
                 margin: 4px 8px;
-            }
-        """)
+            }}
+            QMenu::indicator {{
+                width: 14px;
+                height: 14px;
+                margin-left: 4px;
+            }}
+        """
+        for m in (
+            menu,
+            getattr(self, 'speed_menu', None),
+            getattr(self, 'player_menu', None),
+            getattr(self, 'workflow_menu', None),
+        ):
+            if m is not None:
+                m.setStyleSheet(qss)
 
-        act_speak = menu.addAction('Speak Selection (Super+S)')
-        act_speak.triggered.connect(lambda: self._run('speak.sh'))
+    def _on_theme_changed(self):
+        """Refresh HUD, Queue window, and Tray menu styling on desktop theme change."""
+        try:
+            invalidate_theme_cache()
+            eff = get_effective_theme(getattr(self, 'app', None), max_age_sec=0)
+            if hasattr(self, 'player_window') and self.player_window is not None:
+                self.player_window.apply_theme(eff)
+                qw = getattr(self.player_window, 'queue_window', None)
+                if qw is not None:
+                    qw.apply_theme(eff)
+            self._apply_tray_theme(eff)
+        except Exception as exc:
+            self.log.debug('Theme refresh error: %s', exc)
 
-        act_ocr = menu.addAction('Read Screen Region via OCR…')
-        act_ocr.triggered.connect(self.player_window._on_ocr_clicked)
+    def _build_tray(self, QSystemTrayIcon, QMenu):
+        self._syncing_menu = False
+        self._last_tooltip = ''
+        self.tray = QSystemTrayIcon(self._icons['IDLE'], self.app)
 
-        act_queue_add = menu.addAction('Add Selection to Queue')
-        act_queue_add.triggered.connect(self.queue_window.enqueue_current_selection)
+        menu = QMenu()
+        self.menu = menu
 
-        menu.addSeparator()
-
-        act_player = menu.addAction('Show / Hide Floating Player')
-        act_player.triggered.connect(self._toggle_player)
-
-        act_transcript = menu.addAction('Show / Hide Live Transcript')
-        act_transcript.triggered.connect(self._toggle_transcript_from_tray)
-
-        act_queue = menu.addAction('Show / Hide Playback Queue')
-        act_queue.triggered.connect(self.player_window._toggle_queue_window)
-
-        act_reset_pos = menu.addAction('Reset Floating Player Position')
-        act_reset_pos.triggered.connect(self._reset_player_position)
-
-        act_peek = menu.addAction('Tuck / Expand Player to Screen Edge (H)')
-        act_peek.triggered.connect(self.player_window.toggle_edge_peek)
-
-        act_dodge = menu.addAction('Move Player to Opposite Corner (Shift+D)')
-        act_dodge.triggered.connect(self.player_window.dodge_to_opposite_corner)
-
-        menu.addSeparator()
-
-        act_pause = menu.addAction('Play / Pause (Super+P)')
-        act_pause.triggered.connect(self._on_pause)
-
-        act_stop = menu.addAction('Stop (Shift+Super+S)')
-        act_stop.triggered.connect(self._on_stop)
-
-        act_back = menu.addAction('Seek -10s')
-        act_back.triggered.connect(self._on_seek_back)
-
-        act_fwd = menu.addAction('Seek +10s')
-        act_fwd.triggered.connect(self._on_seek_forward)
+        # ── Live 2-line status header (insensitive labels) ──
+        self.act_status_main = menu.addAction('Ready  ·  1.0x  ·  Auto')
+        self.act_status_main.setEnabled(False)
+        self.act_status_sub = menu.addAction('Left-click: Player · Middle-click: Pause')
+        self.act_status_sub.setEnabled(False)
 
         menu.addSeparator()
 
-        act_settings = menu.addAction('TTS Settings… (Super+T)')
-        act_settings.triggered.connect(self._on_show_settings)
+        # ── Direct daily actions ──
+        self.act_speak = menu.addAction('Speak Selection / Clipboard  (Super+S)')
+        self.act_speak.triggered.connect(lambda: self._run('speak.sh'))
 
-        act_quit = menu.addAction('Quit')
-        act_quit.triggered.connect(self._on_quit)
+        self.act_ocr = menu.addAction('Read Screen Region (OCR)…  (Alt+Super+O)')
+        self.act_ocr.triggered.connect(self.player_window._on_ocr_clicked)
+
+        self.act_open = menu.addAction('Open File or URL…')
+        self.act_open.triggered.connect(self._open_file_or_url_from_tray)
+
+        menu.addSeparator()
+
+        # ── Contextual Playback controls ──
+        self.act_pause = menu.addAction('Pause')
+        self.act_pause.triggered.connect(self._on_pause)
+
+        self.act_stop = menu.addAction('Stop Speaking')
+        self.act_stop.triggered.connect(self._on_stop)
+        self.act_stop.setVisible(False)
+
+        back_sec = float(getattr(self.player_window, 'jump_backward_sec', 25.0) or 25.0)
+        fwd_sec = float(getattr(self.player_window, 'jump_forward_sec', 5.0) or 5.0)
+        self.act_back = menu.addAction(f'Jump -{_format_sec_label(back_sec)}s')
+        self.act_back.triggered.connect(self._on_seek_back)
+
+        self.act_fwd = menu.addAction(f'Jump +{_format_sec_label(fwd_sec)}s')
+        self.act_fwd.triggered.connect(self._on_seek_forward)
+
+        menu.addSeparator()
+
+        # ── Checkable 1-Click Toggles & Clean Submenus ──
+        self.act_cc = menu.addAction('Movie Subtitles (CC)')
+        self.act_cc.setCheckable(True)
+        self.act_cc.toggled.connect(self._on_cc_toggled)
+
+        self.act_edit_subs = menu.addAction('Move / Resize Subtitles…')
+        self.act_edit_subs.triggered.connect(self._on_edit_subtitles_from_tray)
+
+        self.act_queue_mode = menu.addAction('Queue Mode (Append Selections)  (Super+Q)')
+        self.act_queue_mode.setCheckable(True)
+        self.act_queue_mode.toggled.connect(self._on_queue_mode_toggled)
+
+        self.speed_menu = menu.addMenu('Speed (1.0x)')
+        self._speed_actions = {}
+        for spd in _TRAY_SPEED_PRESETS:
+            act_spd = self.speed_menu.addAction(_format_speed_label(spd))
+            act_spd.setCheckable(True)
+            act_spd.triggered.connect(lambda _checked=False, s=spd: self._on_speed_selected(s))
+            self._speed_actions[spd] = act_spd
+
+        self.player_menu = menu.addMenu('Player Window')
+        self.act_player = self.player_menu.addAction('Show / Hide Floating Bar')
+        self.act_player.triggered.connect(self._toggle_player)
+
+        self.act_transcript = self.player_menu.addAction('Transcript Panel')
+        self.act_transcript.triggered.connect(self._toggle_transcript_from_tray)
+
+        self.act_queue = self.player_menu.addAction('Playlist & History')
+        self.act_queue.triggered.connect(self._toggle_queue_from_tray)
+
+        self.player_menu.addSeparator()
+
+        self.workflow_menu = self.player_menu.addMenu('Workflow Mode')
+        self._workflow_actions = {}
+        for wf_key, wf_label in _WORKFLOW_MODES:
+            act_wf = self.workflow_menu.addAction(wf_label)
+            act_wf.setCheckable(True)
+            act_wf.triggered.connect(lambda _checked=False, m=wf_key: self._on_workflow_mode_selected(m))
+            self._workflow_actions[wf_key] = act_wf
+
+        self.player_menu.addSeparator()
+
+        self.act_peek = self.player_menu.addAction('Tuck / Expand  (Super+H)')
+        self.act_peek.triggered.connect(self._toggle_edge_peek_from_tray)
+
+        self.act_dodge = self.player_menu.addAction('Dodge Corner  (Shift+Super+D)')
+        self.act_dodge.triggered.connect(self._dodge_corner_from_tray)
+
+        self.act_reset_pos = self.player_menu.addAction('Reset Window Position')
+        self.act_reset_pos.triggered.connect(self._reset_player_position)
+
+        menu.addSeparator()
+
+        self.act_settings = menu.addAction('Settings…  (Super+T)')
+        self.act_settings.triggered.connect(self._on_show_settings)
+
+        self.act_quit = menu.addAction('Quit Tray & Stop Audio')
+        self.act_quit.triggered.connect(self._on_quit)
+
+        menu.aboutToShow.connect(lambda: self._sync_tray_menu(force=True))
+
+        self._apply_tray_theme()
+        self._sync_tray_menu(force=True)
 
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self._on_tray_activated)
         self.tray.show()
 
+    def _get_voice_label(self, state: str) -> str:
+        """Return a short human voice name (e.g. 'Christopher' or 'Auto') with lightweight caching."""
+        now = time.time()
+        cache_t = getattr(self, '_voice_cache_time', 0.0)
+        cfg = getattr(self, '_voice_cache', None)
+        if not isinstance(cfg, dict) or (now - cache_t) >= 2.0:
+            try:
+                cdir = getattr(getattr(self, 'player_window', None), 'config_dir', CONFIG_DIR)
+                cfg = TTSSettingsStore(config_dir=cdir).load()
+            except Exception:
+                cfg = {}
+            self._voice_cache = cfg
+            self._voice_cache_time = now
+
+        if state in ('PLAYING', 'PAUSED', 'GENERATING', 'RETRYING'):
+            ctrl = getattr(self, 'controller', None)
+            lang = str(getattr(ctrl, 'active_lang', 'en') or 'en').lower()
+            voice_id = cfg.get(f'voice_{lang}') or cfg.get('voice_en', '')
+            return _short_voice_name(voice_id)
+
+        src_lang = str(cfg.get('translate_from', 'auto') or 'auto').strip().lower()
+        if src_lang in ('en', 'ar', 'de'):
+            return _short_voice_name(cfg.get(f'voice_{src_lang}', ''))
+        return 'Auto'
+
+    def _get_active_title(self) -> str:
+        """Extract a concise, single-line title for the active speech session."""
+        ctrl = getattr(self, 'controller', None)
+        raw = str(getattr(ctrl, 'title', '') or '').strip()
+        if not raw and ctrl is not None:
+            chunks = getattr(ctrl, 'chunks_meta', None) or []
+            idx = int(getattr(ctrl, 'active_segment_index', 0) or 0)
+            if 0 <= idx < len(chunks):
+                raw = str(chunks[idx].get('text', '') or '').strip()
+            elif chunks:
+                raw = str(chunks[0].get('text', '') or '').strip()
+        if not raw:
+            return 'Speak a Loud'
+        first_line = ' '.join(raw.splitlines()).strip()
+        if len(first_line) > 38:
+            return first_line[:37].rstrip() + '…'
+        return first_line
+
+    def _has_session(self) -> bool:
+        ctrl = getattr(self, 'controller', None)
+        if ctrl is None:
+            return False
+        if getattr(self, '_state', 'IDLE') in ('PLAYING', 'PAUSED', 'GENERATING', 'RETRYING'):
+            return True
+        if getattr(ctrl, 'had_active_session', False) or getattr(ctrl, 'is_at_end', False):
+            return True
+        if float(getattr(ctrl, 'total_duration', 0.0) or 0.0) > 0.0:
+            return True
+        if getattr(ctrl, 'chunks_meta', None):
+            return True
+        return False
+
+    def _is_subtitles_on(self) -> bool:
+        pw = getattr(self, 'player_window', None)
+        sub = getattr(pw, 'subtitles_window', None) if pw is not None else None
+        if sub is not None:
+            try:
+                if sub.isVisible():
+                    return True
+            except Exception:
+                pass
+        return bool(read_bool_config('subtitles_enabled', False))
+
+    def _set_subtitles_enabled(self, enabled: bool) -> None:
+        """Enable or disable live Movie Subtitles (CC) cleanly and persist preference."""
+        pw = getattr(self, 'player_window', None)
+        sub = getattr(pw, 'subtitles_window', None) if pw is not None else None
+        cdir = getattr(pw, 'config_dir', CONFIG_DIR) if pw is not None else CONFIG_DIR
+        try:
+            TTSSettingsStore(config_dir=cdir).save({
+                'subtitles_enabled': 'yes' if enabled else 'no',
+            })
+        except Exception:
+            pass
+
+        if pw is not None and hasattr(pw, 'btn_cc'):
+            try:
+                pw.btn_cc.setChecked(bool(enabled))
+            except Exception:
+                pass
+
+        if sub is not None:
+            if enabled:
+                try:
+                    from PyQt6.QtGui import QCursor
+                    anchor = pw.pos() if (pw is not None and pw.isVisible()) else QCursor.pos()
+                except Exception:
+                    anchor = pw.pos() if pw is not None else None
+                sub.load_settings()
+                sub.reposition(anchor_pos=anchor)
+                ctrl = getattr(self, 'controller', None)
+                has_chunks = bool(getattr(ctrl, 'chunks_meta', None)) if ctrl is not None else False
+                if has_chunks and self._state in ('PLAYING', 'PAUSED', 'GENERATING', 'RETRYING'):
+                    sub.show()
+                    sub.sync_audio(
+                        ctrl.session_id,
+                        ctrl.chunks_meta,
+                        ctrl.active_segment_index,
+                        ctrl.current_time,
+                        ctrl.chunk_durations,
+                    )
+                else:
+                    sub._preview_until = time.time() + 3.5
+                    sub.lbl_text.setText(
+                        '<span>Subtitles enabled — captions will appear here while speaking</span>'
+                    )
+                    sub.reposition(anchor_pos=anchor)
+                    sub.show()
+                sub._ensure_stays_on_top(force=True)
+            else:
+                sub._edit_mode = False
+                sub._preview_until = 0.0
+                if hasattr(sub, 'edit_bar'):
+                    sub.edit_bar.setVisible(False)
+                sub.hide()
+
+        self._sync_tray_menu(force=True)
+
+    def _reset_subtitles_position(self) -> None:
+        """Clear saved subtitle geometry and restore default bottom-center position."""
+        pw = getattr(self, 'player_window', None)
+        sub = getattr(pw, 'subtitles_window', None) if pw is not None else None
+        cdir = getattr(pw, 'config_dir', CONFIG_DIR) if pw is not None else CONFIG_DIR
+        try:
+            from tts_hud import POSITIONS_FILE, load_ui_positions
+            data = load_ui_positions()
+            if 'subtitles_window' in data:
+                data.pop('subtitles_window', None)
+                os.makedirs(os.path.dirname(POSITIONS_FILE), exist_ok=True)
+                tmp = POSITIONS_FILE + '.tmp'
+                with open(tmp, 'w', encoding='utf-8') as f:
+                    json.dump(data, f, indent=2)
+                os.replace(tmp, POSITIONS_FILE)
+        except Exception as exc:
+            self.log.debug('Failed clearing saved subtitles position: %s', exc)
+        try:
+            TTSSettingsStore(config_dir=cdir).save({
+                'subtitles_position': 'bottom_center',
+                'subtitles_width_percent': '80',
+            })
+        except Exception as exc:
+            self.log.debug('Failed resetting subtitles settings: %s', exc)
+        if sub is not None:
+            sub._edit_mode = False
+            if hasattr(sub, 'edit_bar'):
+                sub.edit_bar.setVisible(False)
+            sub.load_settings()
+            anchor = pw.pos() if (pw is not None and pw.isVisible()) else None
+            sub.reposition(anchor_pos=anchor)
+            if sub.isVisible():
+                sub._ensure_stays_on_top(force=True)
+
+    def _sync_tray_menu(self, force: bool = False):
+        """Sync live tray status header, contextual controls, checkmarks, and 4-line tooltip."""
+        state = getattr(self, '_state', 'IDLE')
+        is_active = state in ('PLAYING', 'PAUSED', 'GENERATING', 'RETRYING')
+        ctrl = getattr(self, 'controller', None)
+        pw = getattr(self, 'player_window', None)
+        qw = getattr(self, 'queue_window', None)
+
+        base_speed = float(getattr(ctrl, 'speed', 1.0) or 1.0)
+        eff_speed = float(getattr(ctrl, 'effective_speed', 0.0) or base_speed)
+        spd_display = _format_speed_label(eff_speed if is_active else base_speed)
+        spd_menu_txt = _format_speed_label(base_speed)
+
+        state_word = _STATE_LABELS.get(state, 'Ready')
+        cur_t = float(getattr(ctrl, 'current_time', 0.0) or 0.0)
+        dur_t = float(getattr(ctrl, 'total_duration', 0.0) or 0.0)
+        has_session = self._has_session()
+        title = self._get_active_title()
+        sub_on = self._is_subtitles_on()
+        q_mode = bool(qw._read_queue_mode()) if (qw is not None and hasattr(qw, '_read_queue_mode')) else False
+
+        # Rich 4-line hover tooltip (only sent to Qt when changed)
+        if is_active:
+            line2 = f'{title}  ·  {_format_timecode(cur_t)} / {_format_timecode(dur_t)}' if dur_t > 0 else title
+        elif has_session and dur_t > 0:
+            line2 = f'{title}  ·  {_format_timecode(dur_t)}'
+        else:
+            line2 = 'No active speech — press Super+S to speak selection'
+
+        tooltip = (
+            f'Speak a Loud  ·  {state_word} ({spd_display})\n'
+            f'{line2}\n'
+            f"Subtitles: {'On' if sub_on else 'Off'}  ·  Queue Mode: {'On' if q_mode else 'Off'}\n"
+            'Left-click: Show/Hide Player  ·  Middle-click: Pause/Resume  ·  Right-click: Menu'
+        )
+        tray = getattr(self, 'tray', None)
+        if tray is not None and (force or tooltip != getattr(self, '_last_tooltip', '')):
+            self._last_tooltip = tooltip
+            tray.setToolTip(tooltip)
+
+        # Guard for minimal test mocks that instantiate QtTTSDaemon via __new__ without _build_tray
+        if not hasattr(self, 'act_status_main'):
+            return
+
+        voice_name = self._get_voice_label(state)
+        back_sec = float(getattr(pw, 'jump_backward_sec', 25.0) or 25.0)
+        fwd_sec = float(getattr(pw, 'jump_forward_sec', 5.0) or 5.0)
+        wf_mode = str(getattr(pw, 'hud_workflow_mode', 'standard') or 'standard').strip().lower()
+
+        self._syncing_menu = True
+        try:
+            self.act_status_main.setText(f'{state_word}  ·  {spd_display}  ·  {voice_name}')
+            if is_active:
+                self.act_status_sub.setText(line2)
+            else:
+                self.act_status_sub.setText('Left-click: Player · Middle-click: Pause')
+
+            # Dynamic Pause / Resume / Replay verb (disabled only if no session exists)
+            if state == 'PLAYING':
+                self.act_pause.setText('Pause  (Super+P)')
+                self.act_pause.setEnabled(True)
+            elif state == 'PAUSED':
+                self.act_pause.setText('Resume  (Super+P)')
+                self.act_pause.setEnabled(True)
+            elif state in ('GENERATING', 'RETRYING'):
+                self.act_pause.setText('Pause  (Super+P)')
+                self.act_pause.setEnabled(True)
+            elif has_session:
+                self.act_pause.setText('Replay  (Super+P)')
+                self.act_pause.setEnabled(True)
+            else:
+                self.act_pause.setText('Pause  (Super+P)')
+                self.act_pause.setEnabled(False)
+
+            # Stop Speaking is hidden when IDLE / ERROR (Lumina pattern)
+            self.act_stop.setVisible(is_active)
+
+            # Dynamic jump labels & enabled state
+            self.act_back.setText(f'Jump -{_format_sec_label(back_sec)}s')
+            self.act_fwd.setText(f'Jump +{_format_sec_label(fwd_sec)}s')
+            can_seek = state in ('PLAYING', 'PAUSED')
+            self.act_back.setEnabled(can_seek)
+            self.act_fwd.setEnabled(can_seek)
+
+            # Live checkable toggles
+            self.act_cc.setChecked(sub_on)
+            self.act_queue_mode.setChecked(q_mode)
+
+            # Speed submenu title & live checkmark
+            if hasattr(self, 'speed_menu'):
+                self.speed_menu.setTitle(f'Speed ({spd_menu_txt})')
+            for s, act_spd in getattr(self, '_speed_actions', {}).items():
+                act_spd.setChecked(abs(s - base_speed) < 0.03)
+
+            # Workflow Mode submenu live checkmarks
+            for mode_key, act_wf in getattr(self, '_workflow_actions', {}).items():
+                act_wf.setChecked(mode_key == wf_mode)
+        finally:
+            self._syncing_menu = False
+
+    def _on_cc_toggled(self, checked: bool):
+        if getattr(self, '_syncing_menu', False):
+            return
+        self._set_subtitles_enabled(bool(checked))
+
+    def _on_edit_subtitles_from_tray(self):
+        sub = getattr(self.player_window, 'subtitles_window', None)
+        if sub is None:
+            return
+        try:
+            from PyQt6.QtGui import QCursor
+            anchor = QCursor.pos()
+        except Exception:
+            anchor = self.player_window.pos()
+        sub._anchor_pos = anchor
+        sub.load_settings()
+        sub.reposition(anchor_pos=anchor)
+        sub.set_edit_mode(True)
+        sub._ensure_stays_on_top(force=True)
+        self._sync_tray_menu(force=True)
+
+    def _on_queue_mode_toggled(self, checked: bool):
+        if getattr(self, '_syncing_menu', False):
+            return
+        self.queue_window.set_queue_mode(bool(checked))
+        self._sync_tray_menu(force=True)
+
+    def _on_speed_selected(self, speed: float):
+        if getattr(self, '_syncing_menu', False):
+            return
+        self.controller.set_speed(speed)
+        if hasattr(self.player_window, 'btn_speed'):
+            self.player_window.btn_speed.setText(_format_speed_label(speed))
+        if hasattr(self.player_window, '_refresh_duration_label'):
+            self.player_window._refresh_duration_label(speed=self.controller.speed)
+        self._sync_tray_menu(force=True)
+
+    def _on_workflow_mode_selected(self, mode: str):
+        if getattr(self, '_syncing_menu', False):
+            return
+        self.player_window.set_workflow_mode(mode)
+        self._sync_tray_menu(force=True)
+
+    def _open_file_or_url_from_tray(self):
+        self.player_window._on_open_file_or_url()
+
+    def _toggle_edge_peek_from_tray(self):
+        if getattr(self.player_window, '_in_idle_orb', False) and hasattr(self.player_window, '_expand_from_orb'):
+            self.player_window._expand_from_orb()
+        if not self.player_window.isVisible():
+            self.player_window.manually_opened = True
+            self.player_window.user_dismissed_session = ''
+            self.player_window.show()
+        self.player_window.toggle_edge_peek()
+
+    def _dodge_corner_from_tray(self):
+        if getattr(self.player_window, '_in_idle_orb', False) and hasattr(self.player_window, '_expand_from_orb'):
+            self.player_window._expand_from_orb()
+        if not self.player_window.isVisible():
+            self.player_window.manually_opened = True
+            self.player_window.user_dismissed_session = ''
+            self.player_window.show()
+        self.player_window.dodge_to_opposite_corner()
+
     def _on_tray_activated(self, reason):
         from PyQt6.QtWidgets import QSystemTrayIcon
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
             self._toggle_player()
+        elif reason == QSystemTrayIcon.ActivationReason.MiddleClick:
+            self._on_pause()
 
     def _on_hud_command(self, raw_action: str):
         """Dispatch HUD control actions received over $RUNTIME_DIR/hud.sock on the Qt main thread."""
@@ -684,12 +1234,15 @@ class QtTTSDaemon:
             cur = getattr(self.player_window, 'hud_workflow_mode', 'standard')
             nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else 'unobtrusive'
             self.player_window.set_workflow_mode(nxt)
+            self._sync_tray_menu(force=True)
         elif action.startswith('set_workflow_mode:') or action.startswith('set-workflow-mode:'):
             mode = action.split(':', 1)[1].strip()
             self.player_window.set_workflow_mode(mode)
+            self._sync_tray_menu(force=True)
         elif action in ('toggle-queue-mode', 'toggle_queue_mode'):
             new_state = not self.queue_window._read_queue_mode()
             self.queue_window.set_queue_mode(new_state)
+            self._sync_tray_menu(force=True)
             label = 'Queue Mode: ON' if new_state else 'Queue Mode: OFF'
             body = 'New selections will append to queue.' if new_state else 'New selections will play immediately.'
             self.log.info('HUD IPC %s', label)
@@ -702,7 +1255,21 @@ class QtTTSDaemon:
                     )
                 except OSError:
                     pass
-        elif action in ('edit-subtitles', 'edit_subtitles'):
+        elif action in ('cc-on', 'cc_on'):
+            self._set_subtitles_enabled(True)
+        elif action in ('cc-off', 'cc_off'):
+            self._set_subtitles_enabled(False)
+        elif action in ('cc-toggle', 'cc_toggle'):
+            self._set_subtitles_enabled(not self._is_subtitles_on())
+        elif action in ('cc-lock', 'cc_lock'):
+            sub = getattr(self.player_window, 'subtitles_window', None)
+            if sub is not None:
+                sub.set_edit_mode(False)
+            self._sync_tray_menu(force=True)
+        elif action in ('cc-reset', 'cc_reset'):
+            self._reset_subtitles_position()
+            self._sync_tray_menu(force=True)
+        elif action in ('edit-subtitles', 'edit_subtitles', 'cc-edit', 'cc_edit'):
             sub = getattr(self.player_window, 'subtitles_window', None)
             if sub is not None:
                 sub._anchor_pos = self.player_window.pos()
@@ -710,17 +1277,34 @@ class QtTTSDaemon:
                 sub.reposition(anchor_pos=self.player_window.pos())
                 sub.set_edit_mode(True)
                 sub._ensure_stays_on_top(force=True)
+            self._sync_tray_menu(force=True)
         elif action in ('reload-settings', 'reload_settings'):
             try:
+                self._voice_cache_time = 0.0
+                invalidate_theme_cache()
                 self.player_window.apply_button_settings()
                 if hasattr(self.player_window, 'subtitles_window'):
                     self.player_window.subtitles_window.load_settings()
                     self.player_window.subtitles_window.reposition(anchor_pos=self.player_window.pos())
                 self.player_window.apply_theme()
+                if getattr(self.player_window, 'queue_window', None):
+                    self.player_window.queue_window.apply_theme()
+                self._apply_tray_theme()
+                self._sync_tray_menu(force=True)
             except Exception as exc:
                 self.log.warning('Failed to reload settings on HUD: %s', exc)
 
     def _toggle_player(self):
+        if getattr(self.player_window, '_in_idle_orb', False):
+            if hasattr(self.player_window, '_expand_from_orb'):
+                self.player_window._expand_from_orb()
+            else:
+                self.player_window._in_idle_orb = False
+            self.player_window.manually_opened = True
+            self.player_window.user_dismissed_session = ''
+            self.player_window.show()
+            self.player_window.raise_()
+            return
         if self.player_window.isVisible():
             self.player_window.manually_opened = False
             self.player_window.hide()
@@ -731,22 +1315,61 @@ class QtTTSDaemon:
             self.player_window.raise_()
 
     def _toggle_transcript_from_tray(self):
-        if not self.player_window.isVisible():
+        was_hidden = not self.player_window.isVisible() or getattr(self.player_window, '_in_idle_orb', False)
+        if getattr(self.player_window, '_in_idle_orb', False) and hasattr(self.player_window, '_expand_from_orb'):
+            self.player_window._expand_from_orb()
+        if getattr(self.player_window, '_edge_peeked', False) and hasattr(self.player_window, '_set_edge_peeked'):
+            self.player_window._set_edge_peeked(False, manual=False)
+        if was_hidden:
             self.player_window.manually_opened = True
             self.player_window.user_dismissed_session = ''
             self.player_window.show()
             self.player_window.raise_()
-        self.player_window._toggle_transcript()
+            self.player_window._open_docked_tab('transcript')
+        else:
+            self.player_window._toggle_transcript()
+
+    def _toggle_queue_from_tray(self):
+        was_hidden = not self.player_window.isVisible() or getattr(self.player_window, '_in_idle_orb', False)
+        if getattr(self.player_window, '_in_idle_orb', False) and hasattr(self.player_window, '_expand_from_orb'):
+            self.player_window._expand_from_orb()
+        if getattr(self.player_window, '_edge_peeked', False) and hasattr(self.player_window, '_set_edge_peeked'):
+            self.player_window._set_edge_peeked(False, manual=False)
+        if was_hidden:
+            self.player_window.manually_opened = True
+            self.player_window.user_dismissed_session = ''
+            self.player_window.show()
+            self.player_window.raise_()
+            self.player_window._open_docked_tab('playlist')
+        else:
+            self.player_window._toggle_queue_window()
 
     def _reset_player_position(self):
         from PyQt6.QtWidgets import QApplication
+        if getattr(self.player_window, '_in_idle_orb', False):
+            if hasattr(self.player_window, '_expand_from_orb'):
+                self.player_window._expand_from_orb()
+            else:
+                self.player_window._in_idle_orb = False
+                orb = getattr(self.player_window, 'idle_orb', None)
+                if orb is not None:
+                    orb.hide()
+        if getattr(self.player_window, '_edge_peeked', False):
+            if hasattr(self.player_window, '_set_edge_peeked'):
+                self.player_window._set_edge_peeked(False, manual=False)
+            else:
+                self.player_window._edge_peeked = False
+        self.player_window._manual_peek_locked = False
         screen = QApplication.primaryScreen()
         if screen:
             avail = screen.availableGeometry()
             x = int(avail.right()) - self.player_window.width() - 28
-            y = int(avail.bottom()) - 185
+            y = int(avail.bottom()) - max(self.player_window.height() + 28, 185)
             self.player_window.move(x, y)
+            if hasattr(self.player_window, '_anchor_y'):
+                self.player_window._anchor_y = y
             self._save_ui_position('floating_player', x, y)
+        self.player_window.manually_opened = True
         self.player_window.user_dismissed_session = ''
         self.player_window.show()
         self.player_window.raise_()
@@ -794,8 +1417,6 @@ class QtTTSDaemon:
         prev_state = self._state
         if state != self._state:
             self._state = state
-            label = _STATE_LABELS.get(state, '○  Ready')
-            self.tray.setToolTip(f'Speak a Loud — {label}')
             self.tray.setIcon(self._icons.get(state, self._icons['IDLE']))
             self.log.info('State: %s — icon updated', state)
             self._sync_media_keys(state)
@@ -845,6 +1466,9 @@ class QtTTSDaemon:
 
         # Update Floating Player HUD & Queue Manager
         self.player_window.update_from_state(state)
+
+        # Keep Tray Menu & 4-line Tooltip live-synced
+        self._sync_tray_menu()
 
         # Periodic cache & tmpfs garbage collection (every 6 hours)
         if now - getattr(self, '_last_prune_time', 0.0) > 21600:
@@ -918,12 +1542,8 @@ class QtTTSDaemon:
             ns = str(namespace).lower()
             k = str(key).lower()
             if 'interface' in ns or k in ('color-scheme', 'gtk-theme'):
-                self.log.info('Desktop theme signal received (%s.%s) — updating HUD', ns, k)
-                from tts_text_processor import invalidate_theme_cache
-                invalidate_theme_cache()
-                self.player_window.apply_theme()
-                if hasattr(self.player_window, 'queue_window'):
-                    self.player_window.queue_window.apply_theme()
+                self.log.info('Desktop theme signal received (%s.%s) — updating HUD & tray', ns, k)
+                self._on_theme_changed()
         except Exception as e:
             self.log.debug('Theme change handling error: %s', e)
 
@@ -1022,18 +1642,29 @@ class QtTTSDaemon:
             self.log.error('Failed to launch tts-settings.sh: %s', e)
 
     def _on_pause(self):
-        self.controller.toggle_pause()
+        if self._state in ('PLAYING', 'PAUSED'):
+            self.controller.toggle_pause()
+        elif self._has_session():
+            if getattr(self.controller, 'is_at_end', False):
+                self.controller.replay()
+            else:
+                self.controller.toggle_pause()
+        else:
+            self.log.debug('Play/Pause ignored: no active or previous session')
 
     def _on_stop(self):
         self.player_window._on_stop_clicked()
+        self._sync_tray_menu(force=True)
 
     def _on_seek_back(self):
-        self.log.info('Seek -10s')
-        self.controller.jump_backward(10.0)
+        sec = float(getattr(getattr(self, 'player_window', None), 'jump_backward_sec', 25.0) or 25.0)
+        self.log.info('Seek -%gs', sec)
+        self.controller.jump_backward(sec)
 
     def _on_seek_forward(self):
-        self.log.info('Seek +10s')
-        self.controller.jump_forward(10.0)
+        sec = float(getattr(getattr(self, 'player_window', None), 'jump_forward_sec', 5.0) or 5.0)
+        self.log.info('Seek +%gs', sec)
+        self.controller.jump_forward(sec)
 
     def _on_quit(self):
         self.log.info('Quit requested')
@@ -1045,22 +1676,53 @@ class QtTTSDaemon:
                 self._playing_accum_sec = 0.0
             except Exception:
                 pass
-        self.timer.stop()
+        if hasattr(self, 'timer') and self.timer is not None:
+            self.timer.stop()
         self._stop_keys()
         if getattr(self, '_x11_listener', None) is not None:
             self._x11_listener.stop()
         if hasattr(self, 'hud_cmd_server') and self.hud_cmd_server is not None:
             self.hud_cmd_server.stop()
-        if hasattr(self, 'ducker'):
+        # Cleanly stop any active mpv / speak.sh process so quitting never leaves orphaned audio
+        ctrl = getattr(self, 'controller', None)
+        if ctrl is not None and hasattr(ctrl, 'stop'):
+            try:
+                ctrl.stop()
+            except Exception as exc:
+                self.log.debug('Error stopping active playback on quit: %s', exc)
+        # Hide overlay windows (Subtitles, Idle Orb, Floating Player)
+        pw = getattr(self, 'player_window', None)
+        if pw is not None:
+            sub = getattr(pw, 'subtitles_window', None)
+            if sub is not None:
+                try:
+                    sub._edit_mode = False
+                    sub._preview_until = 0.0
+                    sub.hide()
+                except Exception:
+                    pass
+            orb = getattr(pw, 'idle_orb', None)
+            if orb is not None:
+                try:
+                    orb.hide()
+                except Exception:
+                    pass
+            try:
+                pw.hide()
+            except Exception:
+                pass
+        if hasattr(self, 'ducker') and self.ducker is not None:
             self.ducker.unduck()
-        if self._lock_fd:
+        if getattr(self, '_lock_fd', None):
             try:
                 fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
                 self._lock_fd.close()
             except OSError:
                 pass
-        self.tray.hide()
-        self.app.quit()
+        if hasattr(self, 'tray') and self.tray is not None:
+            self.tray.hide()
+        if hasattr(self, 'app') and self.app is not None:
+            self.app.quit()
 
     def run(self):
         sys.exit(self.app.exec())

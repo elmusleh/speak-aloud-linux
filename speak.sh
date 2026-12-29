@@ -11,7 +11,7 @@ if [ "${1:-}" = "--doctor" ]; then
 fi
 
 # ── Ensure tray & floating player daemon is running ───────────────────────────
-if [ "${1:-}" != "--help" ] && [ "${1:-}" != "--hud" ]; then
+if [ "${1:-}" != "--help" ] && [ "${1:-}" != "-h" ] && [ "${1:-}" != "--hud" ]; then
     if ! systemctl --user is-active --quiet speak-aloud-daemon.service 2>/dev/null && ! pgrep -f "tts-daemon.py" > /dev/null 2>&1; then
         systemctl --user start speak-aloud-daemon.service 2>/dev/null || setsid python3 "$SCRIPT_DIR/tts-daemon.py" > /dev/null 2>&1 < /dev/null &
     fi
@@ -91,16 +91,21 @@ show_help() {
     cat << 'EOF'
 Usage: speak.sh [OPTIONS]
 
+Tip: For a unified dashboard and daily CLI controls, use: speak-aloud --help
+
 Options:
   --text TEXT                Speak explicit text
   --file FILE                Read text from PDF, EPUB, or text file
   --page N                   Page number for PDF (1-based)
   --url URL                  Extract article text from webpage URL
+  --summarize                Summarize long text before speaking
   --ocr                      Select a screen region via rubber-band & read via OCR
   --ocr-image FILE           Extract text from an image file via OCR & speak it
-  --queue                    Add selected (or --text / --ocr) content to the playback queue
+  --queue, -q                Add selected (or --text / --ocr) content to the playback queue
   --generate-only            Generate segment audio files without playing
-  --hud ACTION               Control floating HUD via IPC (toggle-edge-peek, dodge-corner, toggle, cycle-workflow)
+  --hud ACTION               Control floating HUD via IPC (toggle-edge-peek, dodge-corner,
+                             toggle, cycle-workflow, toggle-queue-mode, edit-subtitles,
+                             reload-settings)
   --doctor [--fix]           Run health, socket, and permission audit (optionally auto-repairing safe issues)
   --en-voice VOICE           Override English voice
   --ar-voice VOICE           Override Arabic voice
@@ -117,7 +122,7 @@ Options:
   --translate-api-key KEY    API key for translation service
   --pause-punctuation yes/no Enable/disable punctuation pauses
   --pause-delay-ms MS        Pause delay between segments in ms (default 100)
-  --help                     Show this help message
+  -h, --help                 Show this help message
 
 Audio file locations:
   Cache folder (30-day persistent): ~/.cache/speak-aloud/
@@ -125,40 +130,51 @@ Audio file locations:
 EOF
 }
 
+require_arg() {
+    if [ "$#" -lt 2 ]; then
+        printf "Error: Option '%s' requires an argument. Run 'speak.sh --help' or 'speak-aloud --help'.\n" "$1" >&2
+        exit 2
+    fi
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --text)               OVERRIDE_TEXT="$2";              shift 2 ;;
-        --file)               FILE_INPUT="$2";                 shift 2 ;;
-        --page)               PAGE_INPUT="$2";                 shift 2 ;;
-        --url)                URL_INPUT="$2";                  shift 2 ;;
-        --bundle)             BUNDLE_OUTPUT="$2";              shift 2 ;;
-        --summarize)          SUMMARIZE_MODE="yes";            shift 1 ;;
-        --first-chunk-max)    OVERRIDE_FIRST_CHUNK="$2";       shift 2 ;;
-        --max-segment-chars)  OVERRIDE_MAX_SEG="$2";           shift 2 ;;
-        --voice-clarity-eq)   OVERRIDE_VOICE_CLARITY="$2";     shift 2 ;;
-        --ocr)                OCR_MODE="yes";                  shift 1 ;;
-        --ocr-image)          OCR_MODE="yes"; OCR_IMAGE="$2";  shift 2 ;;
-        --queue|-q)           TTS_MODE="queue";                shift 1 ;;
-        --generate-only)      TTS_MODE="generate";             shift 1 ;;
-        --en-voice)           OVERRIDE_EN_VOICE="$2";          shift 2 ;;
-        --ar-voice)           OVERRIDE_AR_VOICE="$2";          shift 2 ;;
-        --de-voice)           OVERRIDE_DE_VOICE="$2";          shift 2 ;;
-        --en-rate)            OVERRIDE_EN_RATE="$2";           shift 2 ;;
-        --ar-rate)            OVERRIDE_AR_RATE="$2";           shift 2 ;;
-        --de-rate)            OVERRIDE_DE_RATE="$2";           shift 2 ;;
-        --speed)              OVERRIDE_SPEED="$2";             shift 2 ;;
-        --output)             OUTPUT_FILE="$2";                shift 2 ;;
-        --source-lang)        OVERRIDE_SOURCE_LANG="$2";       shift 2 ;;
-        --translate-enabled)  OVERRIDE_TRANSLATE_ENABLED="$2"; shift 2 ;;
-        --translate-provider) OVERRIDE_TRANSLATE_PROVIDER="$2"; shift 2 ;;
-        --translate-target)   OVERRIDE_TRANSLATE_TARGET="$2";  shift 2 ;;
-        --translate-api-key)  OVERRIDE_TRANSLATE_KEY="$2";     shift 2 ;;
-        --pause-punctuation)  OVERRIDE_PAUSE_PUNCTUATION="$2"; shift 2 ;;
-        --pause-delay-ms)     OVERRIDE_PAUSE_DELAY_MS="$2";    shift 2 ;;
-        --hud)                HUD_ACTION="$2";                 shift 2 ;;
-        --doctor)             DOCTOR_MODE="yes";               shift 1 ;;
-        --fix)                DOCTOR_FIX="yes";                shift 1 ;;
-        --help)               show_help; exit 0 ;;
+        --text)               require_arg "$@"; OVERRIDE_TEXT="$2";              shift 2 ;;
+        --file)               require_arg "$@"; FILE_INPUT="$2";                 shift 2 ;;
+        --page)               require_arg "$@"; PAGE_INPUT="$2";                 shift 2 ;;
+        --url)                require_arg "$@"; URL_INPUT="$2";                  shift 2 ;;
+        --bundle)             require_arg "$@"; BUNDLE_OUTPUT="$2";              shift 2 ;;
+        --summarize)          SUMMARIZE_MODE="yes";                              shift 1 ;;
+        --first-chunk-max)    require_arg "$@"; OVERRIDE_FIRST_CHUNK="$2";       shift 2 ;;
+        --max-segment-chars)  require_arg "$@"; OVERRIDE_MAX_SEG="$2";           shift 2 ;;
+        --voice-clarity-eq)   require_arg "$@"; OVERRIDE_VOICE_CLARITY="$2";     shift 2 ;;
+        --ocr)                OCR_MODE="yes";                                    shift 1 ;;
+        --ocr-image)          require_arg "$@"; OCR_MODE="yes"; OCR_IMAGE="$2";  shift 2 ;;
+        --queue|-q)           TTS_MODE="queue";                                  shift 1 ;;
+        --generate-only)      TTS_MODE="generate";                               shift 1 ;;
+        --en-voice)           require_arg "$@"; OVERRIDE_EN_VOICE="$2";          shift 2 ;;
+        --ar-voice)           require_arg "$@"; OVERRIDE_AR_VOICE="$2";          shift 2 ;;
+        --de-voice)           require_arg "$@"; OVERRIDE_DE_VOICE="$2";          shift 2 ;;
+        --en-rate)            require_arg "$@"; OVERRIDE_EN_RATE="$2";           shift 2 ;;
+        --ar-rate)            require_arg "$@"; OVERRIDE_AR_RATE="$2";           shift 2 ;;
+        --de-rate)            require_arg "$@"; OVERRIDE_DE_RATE="$2";           shift 2 ;;
+        --speed)              require_arg "$@"; OVERRIDE_SPEED="$2";             shift 2 ;;
+        --output)             require_arg "$@"; OUTPUT_FILE="$2";                shift 2 ;;
+        --source-lang)        require_arg "$@"; OVERRIDE_SOURCE_LANG="$2";       shift 2 ;;
+        --translate-enabled)  require_arg "$@"; OVERRIDE_TRANSLATE_ENABLED="$2"; shift 2 ;;
+        --translate-provider) require_arg "$@"; OVERRIDE_TRANSLATE_PROVIDER="$2"; shift 2 ;;
+        --translate-target)   require_arg "$@"; OVERRIDE_TRANSLATE_TARGET="$2";  shift 2 ;;
+        --translate-api-key)  require_arg "$@"; OVERRIDE_TRANSLATE_KEY="$2";     shift 2 ;;
+        --pause-punctuation)  require_arg "$@"; OVERRIDE_PAUSE_PUNCTUATION="$2"; shift 2 ;;
+        --pause-delay-ms)     require_arg "$@"; OVERRIDE_PAUSE_DELAY_MS="$2";    shift 2 ;;
+        --hud)                require_arg "$@"; HUD_ACTION="$2";                 shift 2 ;;
+        --doctor)             DOCTOR_MODE="yes";                                 shift 1 ;;
+        --fix)                DOCTOR_FIX="yes";                                  shift 1 ;;
+        -h|--help)            show_help; exit 0 ;;
+        --*|-*)
+            printf "Unknown option: %s. Run 'speak.sh --help' or 'speak-aloud --help'.\n" "$1" >&2
+            exit 2
+            ;;
         *)                    shift ;;
     esac
 done
