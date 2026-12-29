@@ -2,6 +2,12 @@
 
 ## 2026-12-29
 
+- **Unified Collapsible Resizable Player Window & Interactive Cinema Subtitle Strip (`tts_hud.py`, `tests/test_tts_suite.py`, `PREFERENCES.md`)**:
+  - **One Unified Resizable Window**: Embedded **Transcript**, **Playlist (Queue)**, and **Recent History** directly inside a collapsible tabbed panel (`[ Transcript | Playlist | History ]`) attached below the Floating Player bar (`self.docked_panel` + `QStackedWidget`), eliminating confusing separate floating windows while preserving the compact `315px` Mini-Player Bar when collapsed.
+  - **True 8-Edge Native Resizing & Size Memory**: Added `detect_resize_edges()`, `cursor_for_edges()`, `save_ui_size()`, and `load_ui_size()` using Qt6's `windowHandle().startSystemResize()` (with software fallback and bottom-right `QSizeGrip`). Unlocked `QueueManagerWindow` from `setFixedWidth(368)` and persisted expanded `(width, height)` automatically in `ui_positions.json`.
+  - **Interactive Move & Resize Mode for Subtitles (`SubtitlesWindow.set_edit_mode`)**: Added **"Move / Resize Subtitles (Unlock)"** in the HUD right-click menu, showing a sleek edit bar (`Drag to move · Drag edges to resize · Scroll for font size · [Lock]`), saving custom position, width percentage, and font size before restoring click-through mode.
+  - **Automated Verification**: Added `test_unified_docked_panel_8edge_resize_and_subtitle_edit` (**98/98 tests passing**, `py_compile` clean).
+
 - **Fix: Settings Button `NameError` in Floating HUD (`tts_hud.py`)**:
   - Defined `RUNTIME_DIR = get_runtime_dir()` in `tts_hud.py` so `_on_open_settings()` opens Settings Studio cleanly instead of raising `NameError: name 'RUNTIME_DIR' is not defined`.
 

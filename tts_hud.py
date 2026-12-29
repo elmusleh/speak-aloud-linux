@@ -59,6 +59,7 @@ from PyQt6.QtWidgets import (
     QSizeGrip,
     QSizePolicy,
     QSlider,
+    QStackedWidget,
     QStyle,
     QStyleOptionSlider,
     QVBoxLayout,
@@ -304,7 +305,10 @@ def load_ui_positions() -> dict:
 def save_ui_position(key: str, x: int, y: int) -> None:
     os.makedirs(CONFIG_DIR, exist_ok=True)
     data = load_ui_positions()
-    data[key] = {'x': int(x), 'y': int(y)}
+    entry = dict(data.get(key) or {}) if isinstance(data.get(key), dict) else {}
+    entry['x'] = int(x)
+    entry['y'] = int(y)
+    data[key] = entry
     tmp = POSITIONS_FILE + '.tmp'
     try:
         with open(tmp, 'w', encoding='utf-8') as f:
@@ -312,6 +316,64 @@ def save_ui_position(key: str, x: int, y: int) -> None:
         os.replace(tmp, POSITIONS_FILE)
     except Exception:
         pass
+
+
+def save_ui_size(key: str, w: int, h: int) -> None:
+    """Persist custom window dimensions (width, height) in ui_positions.json."""
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    data = load_ui_positions()
+    entry = dict(data.get(key) or {}) if isinstance(data.get(key), dict) else {}
+    entry['w'] = int(w)
+    entry['h'] = int(h)
+    data[key] = entry
+    tmp = POSITIONS_FILE + '.tmp'
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, POSITIONS_FILE)
+    except Exception:
+        pass
+
+
+def load_ui_size(key: str, default_w: int, default_h: int) -> Tuple[int, int]:
+    """Load saved window dimensions (w, h) from ui_positions.json with safe fallback."""
+    entry = load_ui_positions().get(key)
+    if isinstance(entry, dict) and isinstance(entry.get('w'), int) and isinstance(entry.get('h'), int):
+        return (max(260, entry['w']), max(160, entry['h']))
+    return (default_w, default_h)
+
+
+def detect_resize_edges(widget: QWidget, pos: QPoint, margin: int = 8) -> Qt.Edge:
+    """Return Qt.Edge flags for 8-edge frameless resizing near widget borders."""
+    edges = Qt.Edge(0)
+    x, y = pos.x(), pos.y()
+    w, h = widget.width(), widget.height()
+    if x <= margin:
+        edges |= Qt.Edge.LeftEdge
+    elif x >= w - margin:
+        edges |= Qt.Edge.RightEdge
+    if y <= margin:
+        edges |= Qt.Edge.TopEdge
+    elif y >= h - margin:
+        edges |= Qt.Edge.BottomEdge
+    return edges
+
+
+def cursor_for_edges(edges: Qt.Edge) -> Qt.CursorShape:
+    """Map Qt.Edge flags to the appropriate resize cursor."""
+    left = bool(edges & Qt.Edge.LeftEdge)
+    right = bool(edges & Qt.Edge.RightEdge)
+    top = bool(edges & Qt.Edge.TopEdge)
+    bottom = bool(edges & Qt.Edge.BottomEdge)
+    if (left and top) or (right and bottom):
+        return Qt.CursorShape.SizeFDiagCursor
+    if (right and top) or (left and bottom):
+        return Qt.CursorShape.SizeBDiagCursor
+    if left or right:
+        return Qt.CursorShape.SizeHorCursor
+    if top or bottom:
+        return Qt.CursorShape.SizeVerCursor
+    return Qt.CursorShape.ArrowCursor
 
 
 def read_bool_config(filename: str, default: bool = True) -> bool:
@@ -2565,9 +2627,9 @@ class QueueManagerWindow(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setFixedWidth(368)
-        self.setMinimumHeight(250)
-        self.setMaximumHeight(460)
+        self.setMinimumSize(300, 220)
+        self.setMaximumSize(1200, 900)
+        self.resize(380, 340)
 
         self._dragging = False
         self._drag_offset = QPoint(0, 0)
@@ -3163,6 +3225,13 @@ class SubtitlesWindow(QWidget):
         self.auto_show: bool = False
         self.font_size: int = 16
         self._sentence_groups: List[dict] = []
+        self._edit_mode: bool = False
+        self._dragging_sub: bool = False
+        self._resizing_sub_edges: Qt.Edge = Qt.Edge(0)
+        self._drag_sub_offset: QPoint = QPoint(0, 0)
+        self._resize_start_geo: QRect = QRect()
+        self._resize_start_global: QPoint = QPoint(0, 0)
+        self.setMouseTracking(True)
 
         self._build_ui()
         self.load_settings()
@@ -3177,6 +3246,27 @@ class SubtitlesWindow(QWidget):
         self.card.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         card_layout = QVBoxLayout(self.card)
         card_layout.setContentsMargins(18, 10, 18, 10)
+        card_layout.setSpacing(4)
+
+        # Interactive Move/Resize bar (only visible when unlocked for visual adjustment)
+        self.edit_bar = QFrame(self.card)
+        eb_layout = QHBoxLayout(self.edit_bar)
+        eb_layout.setContentsMargins(0, 0, 0, 2)
+        eb_layout.setSpacing(8)
+        eb_hint = QLabel('Drag to move · Drag edges to resize · Scroll for font size')
+        eb_hint.setStyleSheet('color: #A5B4FC; font-size: 10px; font-weight: 600;')
+        eb_layout.addWidget(eb_hint)
+        eb_layout.addStretch(1)
+        self.btn_lock_subs = QPushButton('Lock')
+        self.btn_lock_subs.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_lock_subs.setStyleSheet(
+            'QPushButton { background-color: #4F46E5; color: #FFFFFF; font-size: 10px; '
+            'font-weight: 600; padding: 2px 8px; border-radius: 4px; border: none; }'
+        )
+        self.btn_lock_subs.clicked.connect(lambda: self.set_edit_mode(False))
+        eb_layout.addWidget(self.btn_lock_subs)
+        self.edit_bar.setVisible(False)
+        card_layout.addWidget(self.edit_bar)
 
         self.lbl_text = QLabel('')
         self.lbl_text.setObjectName('subtitlesText')
@@ -3186,6 +3276,85 @@ class SubtitlesWindow(QWidget):
 
         layout.addWidget(self.card)
 
+    def set_edit_mode(self, enabled: bool):
+        """Toggle interactive Move & Resize mode for the Cinema Subtitle Strip."""
+        self._edit_mode = bool(enabled)
+        if hasattr(self, 'edit_bar'):
+            self.edit_bar.setVisible(self._edit_mode)
+        if self._edit_mode:
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+            self.card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            if not self.lbl_text.text().strip():
+                self.lbl_text.setText('<span>Subtitle preview — drag to move, drag edges to resize, scroll for font size.</span>')
+            self.show()
+            self.raise_()
+        else:
+            self.card.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+            # Persist custom position and width percent
+            save_ui_position('subtitles_window', self.x(), self.y())
+            screen = QGuiApplication.primaryScreen()
+            if screen:
+                geo = screen.availableGeometry()
+                if geo.width() > 0:
+                    pct = max(40, min(95, int(round((self.width() / float(geo.width())) * 100))))
+                    self.width_percent = pct
+                    try:
+                        TTSSettingsStore(self.config_dir).save({'subtitles_width_percent': str(pct)})
+                    except Exception:
+                        pass
+            self.load_settings()
+
+    def mousePressEvent(self, event):
+        if self._edit_mode and event.button() == Qt.MouseButton.LeftButton:
+            edges = detect_resize_edges(self, event.pos(), margin=12)
+            if edges & (Qt.Edge.LeftEdge | Qt.Edge.RightEdge):
+                wh = self.windowHandle()
+                if wh is not None and wh.startSystemResize(edges):
+                    event.accept()
+                    return
+                self._resizing_sub_edges = edges
+                self._resize_start_geo = self.geometry()
+                self._resize_start_global = event.globalPosition().toPoint()
+                event.accept()
+                return
+            self._dragging_sub = True
+            self._drag_sub_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._edit_mode:
+            if self._resizing_sub_edges:
+                delta = event.globalPosition().toPoint() - self._resize_start_global
+                geo = QRect(self._resize_start_geo)
+                if self._resizing_sub_edges & Qt.Edge.RightEdge:
+                    geo.setWidth(max(280, geo.width() + delta.x()))
+                elif self._resizing_sub_edges & Qt.Edge.LeftEdge:
+                    new_w = max(280, geo.width() - delta.x())
+                    geo.setLeft(geo.right() - new_w)
+                self.setGeometry(geo)
+                event.accept()
+                return
+            if self._dragging_sub:
+                self.move(event.globalPosition().toPoint() - self._drag_sub_offset)
+                event.accept()
+                return
+            edges = detect_resize_edges(self, event.pos(), margin=12)
+            self.setCursor(QCursor(cursor_for_edges(edges & (Qt.Edge.LeftEdge | Qt.Edge.RightEdge))))
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._edit_mode and (self._dragging_sub or self._resizing_sub_edges):
+            self._dragging_sub = False
+            self._resizing_sub_edges = Qt.Edge(0)
+            self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+            save_ui_position('subtitles_window', self.x(), self.y())
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
     def load_settings(self):
         try:
             store = TTSSettingsStore(self.config_dir)
@@ -3193,7 +3362,7 @@ class SubtitlesWindow(QWidget):
         except Exception:
             st = {}
 
-        click_through = st.get('subtitles_click_through', 'yes') == 'yes'
+        click_through = (st.get('subtitles_click_through', 'yes') == 'yes') and not getattr(self, '_edit_mode', False)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, click_through)
 
         self.position_mode = st.get('subtitles_position', 'bottom_center').lower()
@@ -3229,8 +3398,8 @@ class SubtitlesWindow(QWidget):
         self.reposition()
 
     def wheelEvent(self, event):
-        """Item #15: Ctrl+Scroll resizes subtitle font live and persists it."""
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+        """Item #15: Scroll (in edit mode) or Ctrl+Scroll resizes subtitle font live and persists it."""
+        if self._edit_mode or (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
             delta = event.angleDelta().y()
             if delta != 0:
                 new_sz = max(10, min(36, self.font_size + (1 if delta > 0 else -1)))
@@ -3260,6 +3429,17 @@ class SubtitlesWindow(QWidget):
 
         w = self.width()
         h = self.height()
+
+        saved_sub = load_ui_positions().get('subtitles_window')
+        if (
+            isinstance(saved_sub, dict)
+            and isinstance(saved_sub.get('x'), int)
+            and isinstance(saved_sub.get('y'), int)
+        ):
+            x = max(geo.left() + 8, min(saved_sub['x'], geo.right() - w - 8))
+            y = max(geo.top() + 8, min(saved_sub['y'], geo.bottom() - h - 8))
+            self.move(x, y)
+            return
 
         if self.position_mode == 'top_center':
             x = geo.left() + (geo.width() - w) // 2
@@ -4165,6 +4345,11 @@ class FloatingPlayerWindow(QWidget):
 
         self._dragging = False
         self._drag_offset = QPoint(0, 0)
+        self._resizing_edges: Qt.Edge = Qt.Edge(0)
+        self._resize_start_geo: QRect = QRect()
+        self._resize_start_global: QPoint = QPoint(0, 0)
+        self._docked_active_tab: str = ''
+        self.setMouseTracking(True)
 
         self._build_ui()
         self._restore_position()
@@ -4398,6 +4583,90 @@ class FloatingPlayerWindow(QWidget):
 
         self.chunk_box.setVisible(False)
         deck_layout.addWidget(self.chunk_box)
+
+        # ── Unified Collapsible Tabbed Panel: [ Transcript | Playlist | History ] ──
+        self.docked_panel = QFrame(self.deck)
+        self.docked_panel.setObjectName('dockedPanel')
+        dp_layout = QVBoxLayout(self.docked_panel)
+        dp_layout.setContentsMargins(0, 6, 0, 0)
+        dp_layout.setSpacing(6)
+
+        dp_tab_row = QHBoxLayout()
+        dp_tab_row.setContentsMargins(2, 0, 2, 0)
+        dp_tab_row.setSpacing(4)
+        tab_btn_style = (
+            'QPushButton { font-size: 11px; padding: 4px 10px; border-radius: 6px; '
+            'background: transparent; color: #9CA3AF; border: 1px solid transparent; } '
+            'QPushButton:hover { background: rgba(99, 102, 241, 0.14); color: #E5E7EB; } '
+            'QPushButton:checked { background: #4F46E5; color: #FFFFFF; font-weight: 600; }'
+        )
+        self.btn_dock_transcript = QPushButton('Transcript')
+        self.btn_dock_transcript.setCheckable(True)
+        self.btn_dock_transcript.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_dock_transcript.setStyleSheet(tab_btn_style)
+        self.btn_dock_transcript.clicked.connect(lambda: self._open_docked_tab('transcript'))
+        dp_tab_row.addWidget(self.btn_dock_transcript)
+
+        self.btn_dock_playlist = QPushButton('Playlist')
+        self.btn_dock_playlist.setCheckable(True)
+        self.btn_dock_playlist.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_dock_playlist.setStyleSheet(tab_btn_style)
+        self.btn_dock_playlist.clicked.connect(lambda: self._open_docked_tab('playlist'))
+        dp_tab_row.addWidget(self.btn_dock_playlist)
+
+        self.btn_dock_history = QPushButton('History')
+        self.btn_dock_history.setCheckable(True)
+        self.btn_dock_history.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_dock_history.setStyleSheet(tab_btn_style)
+        self.btn_dock_history.clicked.connect(lambda: self._open_docked_tab('history'))
+        dp_tab_row.addWidget(self.btn_dock_history)
+
+        dp_tab_row.addStretch(1)
+
+        self.btn_dock_close = QPushButton()
+        self.btn_dock_close.setProperty('class', 'utilBtn')
+        self.btn_dock_close.setIcon(lucide_icon('x', '#9CA3AF', 13))
+        self.btn_dock_close.setToolTip('Collapse panel back to Mini-Player Bar')
+        self.btn_dock_close.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_dock_close.clicked.connect(self._close_docked_panel)
+        dp_tab_row.addWidget(self.btn_dock_close)
+        dp_layout.addLayout(dp_tab_row)
+
+        self.docked_stack = QStackedWidget(self.docked_panel)
+        # Embed Transcript & Queue/History directly inside this single window (no separate floating clutter!)
+        self.transcript_window.setWindowFlags(Qt.WindowType.Widget)
+        self.transcript_window.setMinimumSize(0, 0)
+        self.transcript_window.setMaximumSize(16777215, 16777215)
+        if self.transcript_window.layout():
+            self.transcript_window.layout().setContentsMargins(0, 0, 0, 0)
+        if hasattr(self.transcript_window, 'btn_close'):
+            self.transcript_window.btn_close.setVisible(False)
+        self.docked_stack.addWidget(self.transcript_window)
+
+        self.queue_window.setWindowFlags(Qt.WindowType.Widget)
+        self.queue_window.setMinimumSize(0, 0)
+        self.queue_window.setMaximumSize(16777215, 16777215)
+        if self.queue_window.layout():
+            self.queue_window.layout().setContentsMargins(0, 0, 0, 0)
+        if hasattr(self.queue_window, 'btn_close'):
+            self.queue_window.btn_close.setVisible(False)
+        self.docked_stack.addWidget(self.queue_window)
+        dp_layout.addWidget(self.docked_stack, 1)
+
+        grip_bar = QHBoxLayout()
+        grip_bar.setContentsMargins(4, 0, 2, 0)
+        grip_hint = QLabel('Drag any edge or corner to resize')
+        grip_hint.setStyleSheet('color: #6B7280; font-size: 9px;')
+        grip_bar.addWidget(grip_hint)
+        grip_bar.addStretch(1)
+        self.dock_size_grip = QSizeGrip(self.docked_panel)
+        self.dock_size_grip.setFixedSize(14, 14)
+        grip_bar.addWidget(self.dock_size_grip)
+        dp_layout.addLayout(grip_bar)
+
+        self.docked_panel.setVisible(False)
+        self.transcript_window.setVisible(False)
+        deck_layout.addWidget(self.docked_panel, 1)
 
         # ── Sleek Edge-Peek Handle (only shown when tucked to screen edge) ────
         self.edge_handle = QFrame(self)
@@ -4667,6 +4936,24 @@ class FloatingPlayerWindow(QWidget):
             self.setMinimumHeight(76)
             self.setMaximumHeight(84)
             self.resize(26, 80)
+            return
+
+        # Unified Expanded Mode: allow full 8-edge resizing and restore user's preferred size
+        if hasattr(self, 'docked_panel') and self.docked_panel.isVisible():
+            self.setMinimumSize(340, 300)
+            self.setMaximumSize(1200, 920)
+            saved_w, saved_h = load_ui_size('floating_player_expanded', 440, 420)
+            target_w = max(340, min(1200, self.width() if self.width() >= 340 else saved_w))
+            target_h = max(300, min(920, self.height() if self.height() >= 300 else saved_h))
+            orig_x, orig_y = self.x(), self.y()
+            self.resize(target_w, target_h)
+            screen = QApplication.screenAt(self.pos()) or QApplication.primaryScreen()
+            if screen is not None:
+                s_avail = screen.availableGeometry()
+                cx = max(int(s_avail.left()) + 6, min(orig_x, int(s_avail.right()) - self.width() - 6))
+                cy = max(int(s_avail.top()) + 6, min(orig_y, int(s_avail.bottom()) - self.height() - 6))
+                if cx != self.x() or cy != self.y():
+                    self.move(cx, cy)
             return
 
         is_comfortable = (getattr(self, 'hud_view_mode', 'compact') == 'comfortable')
@@ -5717,16 +6004,91 @@ class FloatingPlayerWindow(QWidget):
         tune_act.triggered.connect(self._on_open_settings)
         menu.exec(self.btn_speed.mapToGlobal(pos))
 
+    def _open_docked_tab(self, tab: str):
+        """Open the unified resizable docked panel on 'transcript' | 'playlist' | 'history'."""
+        tab = (tab or 'transcript').lower()
+        if tab not in ('transcript', 'playlist', 'history'):
+            tab = 'transcript'
+        self._docked_active_tab = tab
+        self._last_active_time = time.time()
+        self.manually_opened = True
+        if getattr(self, '_in_idle_orb', False):
+            self._expand_from_orb()
+
+        if hasattr(self, 'btn_dock_transcript'):
+            self.btn_dock_transcript.setChecked(tab == 'transcript')
+        if hasattr(self, 'btn_dock_playlist'):
+            self.btn_dock_playlist.setChecked(tab == 'playlist')
+        if hasattr(self, 'btn_dock_history'):
+            self.btn_dock_history.setChecked(tab == 'history')
+
+        if tab == 'transcript':
+            self.transcript_window.setVisible(True)
+            self.docked_stack.setCurrentWidget(self.transcript_window)
+            self.transcript_window._sync_transcript(
+                self.controller.session_id,
+                self.controller.chunks_meta,
+                self.controller.active_segment_index,
+            )
+            if hasattr(self, 'btn_transcript'):
+                self.btn_transcript.setChecked(True)
+            if hasattr(self, 'btn_queue'):
+                self.btn_queue.setChecked(False)
+            self._transcript_last_open = True
+            try:
+                TTSSettingsStore(getattr(self, 'config_dir', CONFIG_DIR)).save({'transcript_last_open': 'yes'})
+            except Exception:
+                pass
+        else:
+            self.docked_stack.setCurrentWidget(self.queue_window)
+            self.queue_window.load_from_disk(force=True)
+            self.queue_window.switch_tab('history' if tab == 'history' else 'queue')
+            if hasattr(self, 'btn_queue'):
+                self.btn_queue.setChecked(True)
+            if hasattr(self, 'btn_transcript'):
+                self.btn_transcript.setChecked(False)
+
+        self.docked_panel.setVisible(True)
+        saved_w, saved_h = load_ui_size('floating_player_expanded', 440, 420)
+        self.setMinimumSize(340, 300)
+        self.setMaximumSize(1200, 920)
+        self.resize(max(340, saved_w), max(300, saved_h))
+        self._relayout_window()
+        self.show()
+        self.raise_()
+        self._ensure_stays_on_top(force=True)
+
+    def _close_docked_panel(self):
+        """Collapse the unified docked panel smoothly back to the compact Mini-Player Bar."""
+        if hasattr(self, 'docked_panel') and self.docked_panel.isVisible():
+            if self.width() >= 340 and self.height() >= 300:
+                save_ui_size('floating_player_expanded', self.width(), self.height())
+            self.docked_panel.setVisible(False)
+        if hasattr(self, 'transcript_window'):
+            self.transcript_window.setVisible(False)
+        self._docked_active_tab = ''
+        for b in (
+            getattr(self, 'btn_dock_transcript', None),
+            getattr(self, 'btn_dock_playlist', None),
+            getattr(self, 'btn_dock_history', None),
+            getattr(self, 'btn_transcript', None),
+            getattr(self, 'btn_queue', None),
+        ):
+            if b is not None:
+                b.setChecked(False)
+        self._transcript_last_open = False
+        try:
+            TTSSettingsStore(getattr(self, 'config_dir', CONFIG_DIR)).save({'transcript_last_open': 'no'})
+        except Exception:
+            pass
+        self._relayout_window()
+
     def _toggle_queue_window(self):
         play_haptic_click()
-        if self.queue_window.isVisible():
-            self.queue_window.hide()
-            self.btn_queue.setChecked(False)
+        if hasattr(self, 'docked_panel') and self.docked_panel.isVisible() and self._docked_active_tab in ('playlist', 'history'):
+            self._close_docked_panel()
         else:
-            self.queue_window.load_from_disk(force=True)
-            self.queue_window.show()
-            self.queue_window.raise_()
-            self.btn_queue.setChecked(True)
+            self._open_docked_tab('playlist')
 
     def _play_queue_item(self, index: int):
         self.queue_window.load_from_disk(force=True)
@@ -5902,26 +6264,10 @@ class FloatingPlayerWindow(QWidget):
 
     def _toggle_transcript(self):
         play_haptic_click()
-        vis = not self.transcript_window.isVisible()
-        self.transcript_window.setVisible(vis)
-        self.btn_transcript.setChecked(vis)
-        self._transcript_last_open = vis
-        try:
-            TTSSettingsStore(getattr(self, 'config_dir', CONFIG_DIR)).save({
-                'transcript_last_open': 'yes' if vis else 'no',
-            })
-        except Exception:
-            pass
-        if vis:
-            self.transcript_window._sync_transcript(
-                self.controller.session_id,
-                self.controller.chunks_meta,
-                self.controller.active_segment_index,
-            )
-            self.transcript_window.show()
-            self.transcript_window.raise_()
+        if hasattr(self, 'docked_panel') and self.docked_panel.isVisible() and self._docked_active_tab == 'transcript':
+            self._close_docked_panel()
         else:
-            self.transcript_window.hide()
+            self._open_docked_tab('transcript')
 
     def _toggle_subtitles(self):
         play_haptic_click()
@@ -6010,10 +6356,20 @@ class FloatingPlayerWindow(QWidget):
         act_cc = menu.addAction("💬  Toggle Subtitles / CC Overlay (C)")
         act_cc.triggered.connect(self._toggle_subtitles)
 
-        act_trans = menu.addAction("📜  Toggle Live Transcript Window (T)")
+        sub_edit_lbl = (
+            "🔒  Lock Subtitles (Click-Through)"
+            if getattr(self.subtitles_window, '_edit_mode', False)
+            else "📐  Move / Resize Subtitles (Unlock)"
+        )
+        act_sub_edit = menu.addAction(sub_edit_lbl)
+        act_sub_edit.triggered.connect(
+            lambda: self.subtitles_window.set_edit_mode(not getattr(self.subtitles_window, '_edit_mode', False))
+        )
+
+        act_trans = menu.addAction("📜  Toggle Transcript Panel (T)")
         act_trans.triggered.connect(self._toggle_transcript)
 
-        act_queue = menu.addAction("📋  Toggle Playback Queue Window (Q)")
+        act_queue = menu.addAction("📋  Toggle Playlist & History Panel (Q)")
         act_queue.triggered.connect(self._toggle_queue_window)
 
         cur_vm = getattr(self, 'hud_view_mode', 'compact').lower()
@@ -6272,6 +6628,19 @@ class FloatingPlayerWindow(QWidget):
                 event.accept()
                 return
             self.setFocus(Qt.FocusReason.MouseFocusReason)
+            # 8-edge native frameless resizing when unified docked panel is open
+            if hasattr(self, 'docked_panel') and self.docked_panel.isVisible():
+                edges = detect_resize_edges(self, event.pos(), margin=8)
+                if edges != Qt.Edge(0):
+                    wh = self.windowHandle()
+                    if wh is not None and wh.startSystemResize(edges):
+                        event.accept()
+                        return
+                    self._resizing_edges = edges
+                    self._resize_start_geo = self.geometry()
+                    self._resize_start_global = event.globalPosition().toPoint()
+                    event.accept()
+                    return
             child = self.childAt(event.pos())
             if isinstance(child, (QPushButton, QSlider)):
                 super().mousePressEvent(event)
@@ -6282,11 +6651,44 @@ class FloatingPlayerWindow(QWidget):
             event.accept()
 
     def mouseMoveEvent(self, event):
+        if self._resizing_edges:
+            delta = event.globalPosition().toPoint() - self._resize_start_global
+            geo = QRect(self._resize_start_geo)
+            if self._resizing_edges & Qt.Edge.RightEdge:
+                geo.setWidth(max(340, min(1200, geo.width() + delta.x())))
+            elif self._resizing_edges & Qt.Edge.LeftEdge:
+                new_w = max(340, min(1200, geo.width() - delta.x()))
+                geo.setLeft(geo.right() - new_w)
+            if self._resizing_edges & Qt.Edge.BottomEdge:
+                geo.setHeight(max(300, min(920, geo.height() + delta.y())))
+            elif self._resizing_edges & Qt.Edge.TopEdge:
+                new_h = max(300, min(920, geo.height() - delta.y()))
+                geo.setTop(geo.bottom() - new_h)
+            self.setGeometry(geo)
+            event.accept()
+            return
         if self._dragging:
             self.move(event.globalPosition().toPoint() - self._drag_offset)
             event.accept()
+            return
+        if hasattr(self, 'docked_panel') and self.docked_panel.isVisible():
+            edges = detect_resize_edges(self, event.pos(), margin=8)
+            self.setCursor(QCursor(cursor_for_edges(edges)))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'docked_panel') and self.docked_panel.isVisible():
+            if self.width() >= 340 and self.height() >= 300:
+                save_ui_size('floating_player_expanded', self.width(), self.height())
 
     def mouseReleaseEvent(self, event):
+        if self._resizing_edges:
+            self._resizing_edges = Qt.Edge(0)
+            self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+            if self.width() >= 340 and self.height() >= 300:
+                save_ui_size('floating_player_expanded', self.width(), self.height())
+            event.accept()
+            return
         if self._dragging:
             self._dragging = False
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))

@@ -56,5 +56,10 @@ This document records user preferences for `speak-aloud-linux`.
 
 ---
 
+- **Unified Collapsible Resizable Player + Cinema Subtitle Strip**:
+  - Transcript, Playlist (Queue), and Recent History live inside one unified collapsible tabbed panel attached below the Floating Player bar (`[ Transcript | Playlist | History ]`) instead of separate floating windows, collapsing back to the compact mini-bar when closed.
+  - Expanded player supports full 8-edge native resizing with remembered width & height in `ui_positions.json`.
+  - Movie Subtitles (`CC`) supports an interactive **Move / Resize (Unlock)** mode (drag anywhere to move, drag edges to resize width, scroll for font size, click **Lock** to restore click-through).
+
 ## 8. Maintenance Rule
 Update this document when new voice profiles, UI options, or hotkey preferences are defined.

@@ -2072,12 +2072,12 @@ def test_live_transcript_companion_window(tmp_path, monkeypatch):
     initial_hud_h = player.height()
     assert player.transcript_window.isVisible() is False
 
-    # Press 'T' to open transcript companion window
+    # Press 'T' to open unified docked transcript panel inside the same window
     ev_t = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_T, Qt.KeyboardModifier.NoModifier, 't')
     player.keyPressEvent(ev_t)
     assert player.transcript_window.isVisible() is True
-    # Player HUD height must remain compact!
-    assert abs(player.height() - initial_hud_h) < 15
+    assert player.docked_panel.isVisible() is True
+    assert player.height() >= 300
 
     # Filter rows via search_edit
     chunks = [
@@ -3660,6 +3660,82 @@ def test_deep_audit_fixes_and_top10_upgrades(tmp_path, monkeypatch):
     assert 'seek_to(' not in mpris_src and 'seek_global(' in mpris_src
     pause_src = (root / 'speak-pause.sh').read_text(encoding='utf-8')
     assert 'eof-reached' in pause_src
+
+
+def test_unified_docked_panel_8edge_resize_and_subtitle_edit(tmp_path, monkeypatch):
+    """Option 1 UX upgrade: Unified collapsible tabbed panel [Transcript | Playlist | History],
+    8-edge frameless resize detection + size persistence, and interactive Subtitle Move/Resize mode."""
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+
+    import tts_hud
+    import tts_text_processor
+    from tts_hud import (
+        FloatingPlayerWindow,
+        MPVTimelineController,
+        QueueManagerWindow,
+        cursor_for_edges,
+        detect_resize_edges,
+        load_ui_size,
+        save_ui_size,
+    )
+
+    cfg = str(tmp_path / 'cfg_unified')
+    pos_file = str(tmp_path / 'ui_positions.json')
+    monkeypatch.setattr(tts_text_processor, 'CONFIG_DIR', cfg)
+    monkeypatch.setattr(tts_hud, 'CONFIG_DIR', cfg)
+    monkeypatch.setattr(tts_hud, 'POSITIONS_FILE', pos_file)
+
+    ctrl = MPVTimelineController()
+    qw = QueueManagerWindow()
+    player = FloatingPlayerWindow(ctrl, qw, config_dir=cfg)
+    player.show()
+
+    # 1. Collapsed by default (compact mini-bar)
+    assert player.docked_panel.isVisible() is False
+    assert player.width() == 315
+
+    # 2. Switch across all 3 unified tabs inside the SAME window (no separate floating windows)
+    player._open_docked_tab('transcript')
+    assert player.docked_panel.isVisible() is True
+    assert player.docked_stack.currentWidget() is player.transcript_window
+    assert player.transcript_window.windowFlags() & Qt.WindowType.Window == Qt.WindowType.Widget
+    assert player.minimumWidth() >= 340 and player.maximumWidth() >= 1000
+
+    player._open_docked_tab('playlist')
+    assert player.docked_stack.currentWidget() is player.queue_window
+    assert player.queue_window.active_tab == 'queue'
+
+    player._open_docked_tab('history')
+    assert player.docked_stack.currentWidget() is player.queue_window
+    assert player.queue_window.active_tab == 'history'
+
+    # 3. 8-edge resize detection & cursor mapping + size persistence
+    player.resize(520, 460)
+    save_ui_size('floating_player_expanded', 520, 460)
+    assert load_ui_size('floating_player_expanded', 440, 420) == (520, 460)
+    assert detect_resize_edges(player, QPoint(2, 2)) == (Qt.Edge.LeftEdge | Qt.Edge.TopEdge)
+    assert detect_resize_edges(player, QPoint(518, 458)) == (Qt.Edge.RightEdge | Qt.Edge.BottomEdge)
+    assert cursor_for_edges(Qt.Edge.RightEdge) == Qt.CursorShape.SizeHorCursor
+    assert cursor_for_edges(Qt.Edge.BottomEdge) == Qt.CursorShape.SizeVerCursor
+
+    # 4. Collapsing restores compact mini-bar width (315px)
+    player._close_docked_panel()
+    assert player.docked_panel.isVisible() is False
+    assert player.width() == 315
+
+    # 5. SubtitlesWindow interactive Move/Resize mode toggles click-through & edit bar cleanly
+    sub = player.subtitles_window
+    sub.set_edit_mode(True)
+    assert sub._edit_mode is True
+    assert sub.edit_bar.isVisible() is True
+    assert sub.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents) is False
+    sub.set_edit_mode(False)
+    assert sub._edit_mode is False
+    assert sub.edit_bar.isVisible() is False
+    player.hide()
+
 
 
 
