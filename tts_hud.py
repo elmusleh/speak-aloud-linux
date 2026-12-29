@@ -4956,6 +4956,7 @@ class FloatingPlayerWindow(QWidget):
         self.hud_idle_orb_enabled: bool = False
         self.hud_idle_orb_corner: str = 'bottom_left'
         self._in_idle_orb: bool = False
+        self.subtitles_persistence_mode: str = 'as long as turned on'
 
         # Decoupled independent companion windows (preserves compact HUD height)
         self.transcript_window = LiveTranscriptWindow(self.controller, config_dir=self.config_dir)
@@ -5347,6 +5348,12 @@ class FloatingPlayerWindow(QWidget):
             self._cfg_subtitles_auto_show = (st.get('subtitles_auto_show', 'no') == 'yes')
         elif not hasattr(self, '_cfg_subtitles_auto_show'):
             self._cfg_subtitles_auto_show = read_bool_config('subtitles_auto_show', False)
+
+        # Subtitle persistence mode
+        if 'subtitles_persistence_mode' in st:
+            self.subtitles_persistence_mode = str(st.get('subtitles_persistence_mode', 'as long as turned on'))
+        elif not hasattr(self, 'subtitles_persistence_mode'):
+            self.subtitles_persistence_mode = 'as long as turned on'
 
         # Primary / Essential Row Controls
         if hasattr(self, 'btn_speed'):
@@ -6280,7 +6287,7 @@ class FloatingPlayerWindow(QWidget):
             self._ensure_stays_on_top(force=False)
 
         # Always sync Subtitles Overlay BEFORE early return so captions keep running even when player bar is minimized/hidden!
-        self._sync_subtitles_overlay(daemon_state, data, sid, is_active)
+        self._sync_subtitles_overlay(daemon_state, data, sid, is_active, persistence_mode=self.subtitles_persistence_mode)
 
         if not self.isVisible():
             if orb_mode and not is_active and not getattr(self, '_in_idle_orb', False):
@@ -6459,7 +6466,7 @@ class FloatingPlayerWindow(QWidget):
         if hasattr(self, 'transcript_window') and self.transcript_window.isVisible():
             self.transcript_window._sync_transcript(sid, data.get('chunks_meta', []), data.get('active_segment_index', 0))
 
-    def _sync_subtitles_overlay(self, daemon_state: str, data: Dict[str, Any], sid: str, is_active: bool) -> None:
+    def _sync_subtitles_overlay(self, daemon_state: str, data: Dict[str, Any], sid: str, is_active: bool, persistence_mode: str = 'as long as turned on') -> None:
         """Sync SubtitlesWindow reliably even when the floating player bar is hidden/minimized,
         avoiding 6-7Hz show/hide flicker during GENERATING before chunks_meta arrives."""
         if not hasattr(self, 'subtitles_window'):
@@ -6479,6 +6486,19 @@ class FloatingPlayerWindow(QWidget):
         chunks_meta = data.get('chunks_meta') or []
         has_chunks = bool(chunks_meta)
 
+        # Handle persistence modes
+        if persistence_mode == 'once selected':
+            # Show only if it's the first active session and subtitles are enabled
+            show = is_active and sub_enabled and not self.subtitles_window.isVisible()
+        elif persistence_mode == 'as long as turned on':
+            # Show when active and subtitles are enabled (current behavior)
+            show = is_active and sub_enabled
+        elif persistence_mode == 'only for selected text':
+            # Show only when active, subtitles enabled, and text is selected
+            show = is_active and sub_enabled and has_chunks and not in_edit and not in_preview
+        else:
+            show = is_active and sub_enabled
+
         if not is_active:
             if self.subtitles_window.isVisible() and not in_edit and not in_preview:
                 self.subtitles_window.canvas.clear()
@@ -6486,18 +6506,17 @@ class FloatingPlayerWindow(QWidget):
                 self.subtitles_window.hide()
             return
 
-        if sub_enabled or auto_sub:
-            if has_chunks or in_edit or in_preview:
-                if not self.subtitles_window.isVisible():
-                    self.subtitles_window.load_settings()
-                    if self.isVisible():
-                        self.subtitles_window.reposition(anchor_pos=self.pos())
-                    else:
-                        self.subtitles_window.reposition()
-                    self.subtitles_window.show()
-                    self.subtitles_window._ensure_stays_on_top(force=True)
-                if hasattr(self, 'btn_cc'):
-                    self.btn_cc.setChecked(True)
+        if show:
+            if not self.subtitles_window.isVisible():
+                self.subtitles_window.load_settings()
+                if self.isVisible():
+                    self.subtitles_window.reposition(anchor_pos=self.pos())
+                else:
+                    self.subtitles_window.reposition()
+                self.subtitles_window.show()
+                self.subtitles_window._ensure_stays_on_top(force=True)
+            if hasattr(self, 'btn_cc'):
+                self.btn_cc.setChecked(True)
 
         if self.subtitles_window.isVisible() and has_chunks:
             if self.isVisible():

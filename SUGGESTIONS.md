@@ -475,9 +475,24 @@ This document tracks **only unimplemented / deferred Post-Implementation Suggest
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: `speak-aloud status` provides instant snapshot diagnostics first; live watch mode is a clean CLI enhancement.
 
-74. **Audio Cache Auto-Pruning Cap (`cache_max_mb`) in Settings Studio & Daemon** — Priority 72% (High value) [Best practices]
-    - **What**: Add an automatic LRU cache size cap (e.g. `500 MB` default, configurable in Advanced → System) that prunes the oldest cached audio files once exceeded.
-    - **Why**: `speak-aloud status` currently shows `750 MB (14,750 files)` in `~/.cache/speak-aloud`; an automatic LRU cap keeps disk usage bounded without losing recently replayed clips.
-    - **How**: Run a lightweight background LRU sweep in `tts-daemon.py` once per day (or after synthesis) sorting `~/.cache/speak-aloud/*.mp3` by `atime`/`mtime` when total size exceeds `cache_max_mb`.
-    - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: Manual "Clear Audio Cache" in Settings Studio and `speak-aloud` status visibility landed first; automatic LRU eviction can be added next.
+
+74. **Comprehensive Test Coverage for New Features** — Priority 90% (Critical) [Best practices]
+   - **What**: Add dedicated pytest unit tests for the three new user-requested features: (a) `cache_max_mb` auto-pruning LRU behavior with `st_mtime` sorting, (b) all three subtitle persistence modes ("once selected", "as long as turned on", "only for selected text") in `_sync_subtitles_overlay()`, and (c) floating window `_shrink_to_orb()` / `_expand_from_orb()` idle state transitions.
+   - **Why**: Ensures the 100/100 test suite remains green as UI/CLI config logic evolves; prevents regressions when cache limits or persistence modes are adjusted by power users.
+   - **How**: Expand `tests/test_tts_suite.py` with parameterized tests exercising `prune_audio_cache(max_size_mb=X)` edge cases (empty cache, exactly-at-threshold, well-over threshold), persistence mode branching in subtitle visibility logic, and idle-orb timing verification under mocked daemon states.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Core features shipped first; test scaffolding can be added in the next test-passing cycle.
+
+75. **Visual Guide & Tooltips for Subtitle Persistence Modes in Settings Studio** — Priority 75% (High value) [Professionalism]
+   - **What**: Add inline tooltips and a brief visual legend in the Settings Studio "Subtitles (CC)" page explaining the three persistence modes: "once selected" (⏳ clears on next daemon start), "as long as turned on" (📋 persists across sessions), "only for selected text" (📍 per-selection only). Include a tiny mockup showing each mode's behavior on the live preview canvas.
+   - **Why**: Users often confuse the three modes at a glance; visual clarity reduces support questions and helps users choose the mode matching their workflow.
+   - **How**: Add `QToolTip` on `self.cmb_subtitles_persistence` and render a 3-panel mockup in `SubtitleLivePreview` showing sample text appearing/disappearing under each mode. Connect the preview to the current settings value.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Modes functional via `subtitles_persistence` config key; visual affordances can be added when the Settings Studio revs for the next release.
+
+76. **Daily LRU Cache Sweep Scheduler in `tts-daemon.py`** — Priority 70% (Medium value) [Best practices]
+   - **What**: Add a lightweight daily background thread in `tts-daemon.py` that sweeps `~/.cache/speak-aloud/audio`, computes total size, and removes the oldest `.mp3` files (sorted by `st_mtime`) until total size falls below `cache_max_mb`. Run via `QTimer.singleShot` at midnight or after each synthesis completion.
+   - **Why**: The user-configurable cap is a great start, but an automatic sweep ensures the cap is never silently exceeded if the user never opens Settings Studio to adjust it.
+   - **How**: Add `self._cache_sweep_timer = QTimer()` single-shot to next midnight, connecting to a `_sweep_audio_cache()` method that uses `os.stat()` on cache files, sorts by `st_mtime`, and `os.remove()` oldest until `sum(st_size) < cache_max_mb * 1024 * 1024`. Reset timer daily.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: User-adjustable cap landed first; automatic daily sweep adds robustness for users who never touch the slider.

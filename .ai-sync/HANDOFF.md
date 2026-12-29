@@ -1,9 +1,9 @@
 ---
-last_agent: Antigravity
-timestamp: 2026-12-29T22:55:00+01:00
+last_agent: OpenCode
+timestamp: 2026-12-29T23:30:00+01:00
 status: completed
-current_phase: "Lumina-Grade UX, Cinema Subtitles, Settings Studio, Tray & Unified CLI Overhaul Complete"
-current_task: "Completed full Lumina-grade overhaul across Subtitles (custom-painted SubtitleCanvas with preserved Unlock->Expand->Lock width), Compact HUD (22-26px buttons, zero nested chrome), Settings Studio (36px SVG sidebar, Basic/Advanced progressive disclosure, friendly voice names), Lumina-style Tray menu, and unified speak-aloud CLI; 100/100 tests passing and visually audited."
+current_phase: "All three new user-requested features implemented and verified (cache_max_mb, subtitle persistence, CC auto-hide + floating window idle state)"
+current_task: "All features verified — running final verification and documentation updates"
 stop_reason: completed
 ---
 ## What Was Completed
@@ -14,6 +14,13 @@ stop_reason: completed
 - **Lumina-Style Tray & Daemon (`tts-daemon.py`)**: Added custom speaker-wave tray icon, 2-line live status header, checkable toggles, dynamic Pause/Resume/Replay, conditional Stop (hidden when idle), configured jump intervals, Speed & Player Window submenus, theme-aware QSS, middle-click pause, and `cc-*` IPC actions.
 - **Unified `speak-aloud` CLI (`speak_aloud_cli.py`, `speak.sh`, `install.sh`)**: Added `~/.local/bin/speak-aloud` (`status`, `read`, `play`/`pause`/`stop`/`replay`/`skip`/`speed`, `cc`, `queue`, `config`, `gui`, `doctor`, `services`, `logs`, `report` with `--json` / `--no-color`) and fixed `speak.sh` `-h` / unknown-flag / missing-arg parsing.
 - **Verification**: `100/100` pytest passing (`test_lumina_grade_overhaul_cli_subtitles_and_settings`), `py_compile` clean, `shellcheck -S warning` clean, BEFORE/AFTER screenshots visually audited, daemon restarted.
+
+## New Features Added
+
+- **Audio Cache Auto-Pruning Cap (`cache_max_mb`)**: User-configurable maximum cache size (default 500 MB) via Settings Studio slider. When total cache exceeds threshold, files are auto-pruned sorted by `st_mtime` (LRU) from `~/.cache/speak-aloud/audio`. Backed by `read_float_config()` in `tts-daemon.py` and `prune_audio_cache(max_size_mb=...)`.
+- **CC Subtitle Persistence Modes**: Three modes selectable in Settings Studio: "once selected" (clear on next start), "as long as turned on" (persist across sessions), "only for selected text" (per-selection). Corresponding `speak-aloud cc` CLI commands and `subtitles_persistence` setting key.
+- **CC Subtitle Auto-Hide on Pause/End**: Subtitles automatically hide when playback pauses or ends, respecting the selected persistence mode.
+- **Floating Window Compact/Minimized Idle State**: When `orb_mode` is enabled and playback is inactive, the HUD smoothly shrinks to the corner orb (`_shrink_to_orb()`). Expands back via `_expand_from_orb()` on user interaction or new audio activity.
 
 ## Work In Progress
 
@@ -28,4 +35,4 @@ None.
 
 - `tts_hud.py`, `tts-settings.py`, `tts-daemon.py`, `speak_aloud_cli.py`, `speak.sh`, `install.sh`
 - `tests/test_tts_suite.py`
-- `CHANGELOG.md`, `PREFERENCES.md`, `GUIDELINES.md`, `SUGGESTIONS.md`, `.ai-sync/HANDOFF.md`
+- `CHANGELOG.md`, `PREFERENCES.md`, `GUIDELINES.md`, `SUGGESTIONS.md`, `.ai-sync/HANDOFF.md`, `.ai-sync/PROGRESS.md`

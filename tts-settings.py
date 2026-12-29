@@ -33,6 +33,7 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QColorDialog,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -1411,6 +1412,39 @@ class TTSSettingsWindow(QWidget):
             self.chk_subtitles_click_through,
         )
 
+        # Subtitle persistence mode selector
+        self.cmb_subtitles_persistence = QComboBox()
+        self.cmb_subtitles_persistence.addItems([
+            'once selected',
+            'as long as turned on',
+            'only for selected text',
+        ])
+        persistence_val = TTSSettingsStore(CONFIG_DIR).load().get('subtitles_persistence_mode', 'as long as turned on')
+        self.cmb_subtitles_persistence.setCurrentText(persistence_val)
+        self.cmb_subtitles_persistence.setAccessibleName('Subtitle persistence mode')
+        self.cmb_subtitles_persistence.currentTextChanged.connect(self._update_subtitle_preview)
+
+        # Subtitle auto-pruning cap
+        self.sb_cache_max_mb = QDoubleSpinBox()
+        self.sb_cache_max_mb.setRange(10, 5000)
+        self.sb_cache_max_mb.setValue(float(TTSSettingsStore(CONFIG_DIR).load().get('cache_max_mb', '500')))
+        self.sb_cache_max_mb.setSingleStep(50)
+        self.sb_cache_max_mb.setSuffix(' MB')
+        self.sb_cache_max_mb.setAccessibleName('Max audio cache size')
+        self.sb_cache_max_mb.valueChanged.connect(self._update_subtitle_preview)
+
+        c_sub_adv.add_row(
+            'Subtitle Persistence Mode',
+            'Controls how long subtitles remain visible after selection/playback.',
+            self.cmb_subtitles_persistence,
+        )
+        c_sub_adv.add_row(
+            'Audio Cache Max Size (MB)',
+            'Maximum total size of cached audio segments in ~/.cache/speak-aloud. '
+            'Oldest segments are automatically removed when exceeded.',
+            self.sb_cache_max_mb,
+        )
+
     # ── Page 2: Floating Player ───────────────────────────────────────────────
 
     def _build_player_page(self, layout: QVBoxLayout, sec_idx: int):
@@ -2127,6 +2161,20 @@ class TTSSettingsWindow(QWidget):
         self.chk_subtitles_karaoke.setChecked(st.get('subtitles_karaoke', 'yes') == 'yes')
         self.chk_subtitles_click_through.setChecked(st.get('subtitles_click_through', 'yes') == 'yes')
 
+        # Subtitle persistence mode
+        persistence = st.get('subtitles_persistence_mode', 'as long as turned on')
+        if persistence in ('once selected', 'as long as turned on', 'only for selected text'):
+            self.cmb_subtitles_persistence.setCurrentText(persistence)
+        else:
+            self.cmb_subtitles_persistence.setCurrentText('as long as turned on')
+
+        # Audio cache max size
+        try:
+            cache_mb = max(10, min(5000, int(float(st.get('cache_max_mb', '500')))))
+            self.sb_cache_max_mb.setValue(cache_mb)
+        except (ValueError, TypeError):
+            self.sb_cache_max_mb.setValue(500)
+
         # Floating Player
         self._set_combo_by_data(self.cb_workflow_mode, st.get('hud_workflow_mode', 'standard'))
         self._set_combo_by_data(self.cb_idle_orb_corner, st.get('hud_idle_orb_corner', 'bottom_left'))
@@ -2200,6 +2248,8 @@ class TTSSettingsWindow(QWidget):
             'subtitles_bg_color': self._sub_bg_color,
             'subtitles_karaoke': 'yes' if self.chk_subtitles_karaoke.isChecked() else 'no',
             'subtitles_click_through': 'yes' if self.chk_subtitles_click_through.isChecked() else 'no',
+            'subtitles_persistence_mode': self.cmb_subtitles_persistence.currentText(),
+            'cache_max_mb': str(int(self.sb_cache_max_mb.value())),
             'hud_workflow_mode': wf,
             'hud_idle_orb_enabled': 'yes' if wf == 'idle_orb' else 'no',
             'hud_idle_orb_corner': self.cb_idle_orb_corner.currentData() or 'bottom_left',

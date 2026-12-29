@@ -51,6 +51,7 @@ from tts_text_processor import (
     prune_audio_cache,
     prune_runtime_dir,
     read_bool_config,
+    read_float_config,
     record_playback_activity,
 )
 from tts_synth_worker import start_synth_server_thread
@@ -664,7 +665,8 @@ class QtTTSDaemon:
         # Initial garbage collection of old cache and runtime tmpfs artifacts
         self._last_prune_time = time.time()
         try:
-            prune_audio_cache(max_size_mb=500, max_age_days=14)
+            cache_max_mb = read_float_config('cache_max_mb', 500)
+            prune_audio_cache(max_size_mb=int(cache_max_mb), max_age_days=14)
             prune_runtime_dir(max_age_hours=24)
         except Exception:
             pass
