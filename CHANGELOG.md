@@ -2,6 +2,9 @@
 
 ## 2026-12-29
 
+- **Fix: Settings Button `NameError` in Floating HUD (`tts_hud.py`)**:
+  - Defined `RUNTIME_DIR = get_runtime_dir()` in `tts_hud.py` so `_on_open_settings()` opens Settings Studio cleanly instead of raising `NameError: name 'RUNTIME_DIR' is not defined`.
+
 - **Deep Audit Stabilization (All P0/P1/P2 Fixes) & Top 10 Feature Upgrades (`tts_text_processor.py`, `tts_reader.py`, `tts_synth_worker.py`, `speak.sh`, `speak-pause.sh`, `tts_mpris.py`, `setup-tts-shortcuts.sh`, `tts-shared.json`, `tts_hud.py`, `tts-daemon.py`, `tts-settings.py`, `tests/test_tts_suite.py`)**:
   - **P0 Core Reliability Fixes**:
     - Added `threading.Lock()` + monotonic `request_id` matching in `MPVTimelineController.mpv_command()` so async `mpv` events and background watcher threads never desync IPC replies.

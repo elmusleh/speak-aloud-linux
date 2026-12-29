@@ -84,6 +84,7 @@ from tts_text_processor import (
     get_pid_path,
     get_queue_mode_path,
     get_queue_path,
+    get_runtime_dir,
     get_sanitized_env,
     get_status_path,
     get_work_dir,
@@ -99,6 +100,7 @@ from tts_text_processor import (
 
 ensure_runtime_symlinks()
 TEMP_DIR = os.environ.get('TMPDIR', '/tmp')
+RUNTIME_DIR = get_runtime_dir()
 WORK_DIR = get_work_dir()
 MPV_SOCKET = get_mpv_socket_path()
 MPV_OWNER_FILE = get_mpv_owner_path()
