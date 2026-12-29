@@ -3226,6 +3226,9 @@ class SubtitlesWindow(QWidget):
         self.font_size: int = 16
         self._sentence_groups: List[dict] = []
         self._edit_mode: bool = False
+        self._preview_until: float = 0.0
+        self._last_wmctrl_time: float = 0.0
+        self._anchor_pos: Optional[QPoint] = None
         self._dragging_sub: bool = False
         self._resizing_sub_edges: Qt.Edge = Qt.Edge(0)
         self._drag_sub_offset: QPoint = QPoint(0, 0)
@@ -3414,8 +3417,36 @@ class SubtitlesWindow(QWidget):
                 return
         super().wheelEvent(event)
 
-    def reposition(self):
-        screen = QGuiApplication.primaryScreen()
+    def _ensure_stays_on_top(self, force: bool = False):
+        """Ensure SubtitlesWindow stays strictly above maximized windows on Cinnamon/X11."""
+        self.raise_()
+        if os.environ.get('XDG_SESSION_TYPE', '').lower() == 'wayland' and not os.environ.get('DISPLAY'):
+            return
+        now = time.time()
+        if not force and (now - self._last_wmctrl_time) < 6.0:
+            return
+        self._last_wmctrl_time = now
+        if shutil.which('wmctrl'):
+            try:
+                wid = int(self.winId())
+                if wid:
+                    subprocess.Popen(
+                        ['wmctrl', '-i', '-r', hex(wid), '-b', 'add,above,sticky'],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+            except Exception:
+                pass
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._ensure_stays_on_top(force=True)
+
+    def reposition(self, anchor_pos: Optional[QPoint] = None):
+        if anchor_pos is not None:
+            self._anchor_pos = QPoint(anchor_pos)
+        ref_pos = self._anchor_pos if self._anchor_pos is not None else QCursor.pos()
+        screen = QApplication.screenAt(ref_pos) or QGuiApplication.primaryScreen()
         if not screen:
             return
         geo = screen.availableGeometry()
@@ -3436,8 +3467,11 @@ class SubtitlesWindow(QWidget):
             and isinstance(saved_sub.get('x'), int)
             and isinstance(saved_sub.get('y'), int)
         ):
-            x = max(geo.left() + 8, min(saved_sub['x'], geo.right() - w - 8))
-            y = max(geo.top() + 8, min(saved_sub['y'], geo.bottom() - h - 8))
+            saved_pt = QPoint(saved_sub['x'], saved_sub['y'])
+            saved_scr = QApplication.screenAt(saved_pt) or screen
+            sgeo = saved_scr.availableGeometry()
+            x = max(sgeo.left() + 8, min(saved_sub['x'], sgeo.right() - w - 8))
+            y = max(sgeo.top() + 8, min(saved_sub['y'], sgeo.bottom() - h - 8))
             self.move(x, y)
             return
 
@@ -3481,6 +3515,8 @@ class SubtitlesWindow(QWidget):
             self._last_word_idx = -2
 
         if not chunks_meta or active_idx < 0 or active_idx >= len(chunks_meta):
+            if self._edit_mode or time.time() < self._preview_until:
+                return
             self.lbl_text.setText('')
             self.hide()
             return
@@ -4518,9 +4554,11 @@ class FloatingPlayerWindow(QWidget):
         self.tools_layout.addWidget(self.btn_transcript)
 
         # Toggle Subtitles / Closed Captions (subtitles)
-        self.btn_cc = self._make_util_btn('subtitles', 'Closed Captions / Subtitles Overlay (Hotkey: C)', label_text='Subtitles')
+        self.btn_cc = self._make_util_btn('subtitles', 'Closed Captions / Subtitles Overlay (Click: Toggle · Right-click: Move/Resize · Hotkey: C)', label_text='Subtitles')
         self.btn_cc.setCheckable(True)
         self.btn_cc.clicked.connect(self._toggle_subtitles)
+        self.btn_cc.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.btn_cc.customContextMenuRequested.connect(self._show_cc_menu)
         self.tools_layout.addWidget(self.btn_cc)
 
         # Toggle Queue Window (list-music)
@@ -5804,17 +5842,26 @@ class FloatingPlayerWindow(QWidget):
         if hasattr(self, 'transcript_window') and self.transcript_window.isVisible():
             self.transcript_window._sync_transcript(sid, data.get('chunks_meta', []), data.get('active_segment_index', 0))
 
-        # Sync Subtitles Overlay if enabled/auto-show/visible (Item #15)
+        # Sync Subtitles Overlay reliably across multi-monitor & edit/preview states
         if hasattr(self, 'subtitles_window'):
+            in_edit = getattr(self.subtitles_window, '_edit_mode', False)
+            in_preview = time.time() < getattr(self.subtitles_window, '_preview_until', 0.0)
+            sub_enabled = read_bool_config('subtitles_enabled', False)
             auto_sub = getattr(self.subtitles_window, 'auto_show', False) or read_bool_config('subtitles_auto_show', False)
             if not is_active:
-                if self.subtitles_window.isVisible():
+                if self.subtitles_window.isVisible() and not in_edit and not in_preview:
                     self.subtitles_window.lbl_text.setText('')
                     self.subtitles_window.hide()
-            elif (read_bool_config('subtitles_enabled', False) or auto_sub) and sid != self.user_dismissed_session:
+            elif (sub_enabled or auto_sub) and sid != self.user_dismissed_session:
                 if not self.subtitles_window.isVisible():
+                    self.subtitles_window.load_settings()
+                    self.subtitles_window.reposition(anchor_pos=self.pos())
                     self.subtitles_window.show()
+                    self.subtitles_window._ensure_stays_on_top(force=True)
+                if hasattr(self, 'btn_cc'):
+                    self.btn_cc.setChecked(True)
             if is_active and self.subtitles_window.isVisible():
+                self.subtitles_window._anchor_pos = self.pos()
                 self.subtitles_window.sync_audio(
                     sid,
                     data.get('chunks_meta', []),
@@ -5822,6 +5869,7 @@ class FloatingPlayerWindow(QWidget):
                     self.controller.current_time,
                     self.controller.chunk_durations,
                 )
+                self.subtitles_window._ensure_stays_on_top(force=False)
 
     @property
     def _transcript_rows(self) -> List[QFrame]:
@@ -6269,25 +6317,62 @@ class FloatingPlayerWindow(QWidget):
         else:
             self._open_docked_tab('transcript')
 
+    def _show_cc_menu(self, pos):
+        menu = QMenu(self)
+        act_toggle = menu.addAction('Hide Subtitles' if self.subtitles_window.isVisible() else 'Show Subtitles')
+        act_edit = menu.addAction(
+            '🔒 Lock Subtitles (Click-Through)'
+            if getattr(self.subtitles_window, '_edit_mode', False)
+            else '📐 Move / Resize Subtitles (Unlock)'
+        )
+        act_settings = menu.addAction('⚙️ Subtitle Settings…')
+        chosen = menu.exec(self.btn_cc.mapToGlobal(pos))
+        if chosen == act_toggle:
+            self._toggle_subtitles()
+        elif chosen == act_edit:
+            self.subtitles_window._anchor_pos = self.pos()
+            self.subtitles_window.reposition(anchor_pos=self.pos())
+            self.subtitles_window.set_edit_mode(not getattr(self.subtitles_window, '_edit_mode', False))
+        elif chosen == act_settings:
+            self._on_open_settings()
+
     def _toggle_subtitles(self):
         play_haptic_click()
         vis = not self.subtitles_window.isVisible()
-        self.subtitles_window.setVisible(vis)
+        # Persist preference so CC stays enabled across sessions!
+        try:
+            TTSSettingsStore(getattr(self, 'config_dir', CONFIG_DIR)).save({
+                'subtitles_enabled': 'yes' if vis else 'no',
+            })
+        except Exception:
+            pass
         if hasattr(self, 'btn_cc'):
             self.btn_cc.setChecked(vis)
         if vis:
             self.subtitles_window.load_settings()
-            self.subtitles_window.reposition()
-            self.subtitles_window.sync_audio(
-                self.controller.session_id,
-                self.controller.chunks_meta,
-                self.controller.active_segment_index,
-                self.controller.current_time,
-                self.controller.chunk_durations,
-            )
-            self.subtitles_window.show()
-            self.subtitles_window.raise_()
+            self.subtitles_window.reposition(anchor_pos=self.pos())
+            has_chunks = bool(self.controller.chunks_meta)
+            if has_chunks:
+                self.subtitles_window.show()
+                self.subtitles_window.sync_audio(
+                    self.controller.session_id,
+                    self.controller.chunks_meta,
+                    self.controller.active_segment_index,
+                    self.controller.current_time,
+                    self.controller.chunk_durations,
+                )
+            else:
+                # Show immediate visual confirmation on the active screen when toggled while idle
+                self.subtitles_window._preview_until = time.time() + 3.5
+                self.subtitles_window.lbl_text.setText(
+                    '<span>Subtitles enabled — captions will appear here while speaking</span>'
+                )
+                self.subtitles_window.reposition(anchor_pos=self.pos())
+                self.subtitles_window.show()
+            self.subtitles_window._ensure_stays_on_top(force=True)
         else:
+            self.subtitles_window._edit_mode = False
+            self.subtitles_window._preview_until = 0.0
             self.subtitles_window.hide()
 
     def _toggle_view_mode(self):

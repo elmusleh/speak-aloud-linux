@@ -2,6 +2,17 @@
 
 ## 2026-12-29
 
+- **Fix: Movie Subtitles (CC) Multi-Monitor, Persistence & Always-On-Top + Visual Searchable Settings Studio Refactor (`tts_hud.py`, `tts-daemon.py`, `tts-settings.py`, `tests/test_tts_suite.py`, `SUGGESTIONS.md`)**:
+  - **Fixed All 5 CC / Movie Subtitles Bugs (`tts_hud.py`, `tts-daemon.py`)**:
+    - Fixed multi-monitor placement (`SubtitlesWindow.reposition(anchor_pos=...)` now tracks the monitor where the HUD/cursor actually is instead of hardcoding `primaryScreen()`).
+    - Added X11/Cinnamon `wmctrl -i -r <wid> -b add,above,sticky` on `SubtitlesWindow._ensure_stays_on_top()` so maximized browsers/editors never bury captions.
+    - Persisted `subtitles_enabled` when clicking CC (`btn_cc` / `C`), added an immediate 3.5s confirmation banner when toggled while idle, stopped `sync_state()` from hiding captions during `_edit_mode` / preview, added a right-click menu on `btn_cc`, and wired `edit-subtitles` / `reload-settings` HUD IPC actions.
+  - **Complete Visual Refactor of Settings Studio (`tts-settings.py`)**:
+    - Replaced the sprawling multi-tab legacy dialog with a clean **5-section sidebar studio** (`Voices & Pace`, `Subtitles (CC)`, `Floating Player`, `Reading & Filters`, `Audio & System`) with **instant cross-section search** (`🔍 Search settings…`) and plain-English descriptions.
+    - Added **4 real-time graphical previews**: `CadenceVisualPreview` (live pause rhythm timeline for sentence/question/paragraph breaths), `SubtitleLivePreview` (live desktop caption mockup with font size, width %, colors, opacity & karaoke pill + **"Move & Resize Live on Screen"** button), `HudModeVisualPreview` (live Standard / Ghost / Edge-Peek / Idle Corner Orb mockup), and a **Live Before → After Text Filter Sandbox** (`clean_and_filter_text` updating on every toggle).
+    - Clicking **Save & Apply** immediately pushes `reload-settings` over `$RUNTIME_DIR/hud.sock` to update the live HUD & Subtitles without restarting the daemon.
+  - **Automated Verification**: Added `test_subtitles_reliability_and_visual_settings_studio` (**99/99 tests passing**, `py_compile` clean).
+
 - **Unified Collapsible Resizable Player Window & Interactive Cinema Subtitle Strip (`tts_hud.py`, `tests/test_tts_suite.py`, `PREFERENCES.md`)**:
   - **One Unified Resizable Window**: Embedded **Transcript**, **Playlist (Queue)**, and **Recent History** directly inside a collapsible tabbed panel (`[ Transcript | Playlist | History ]`) attached below the Floating Player bar (`self.docked_panel` + `QStackedWidget`), eliminating confusing separate floating windows while preserving the compact `315px` Mini-Player Bar when collapsed.
   - **True 8-Edge Native Resizing & Size Memory**: Added `detect_resize_edges()`, `cursor_for_edges()`, `save_ui_size()`, and `load_ui_size()` using Qt6's `windowHandle().startSystemResize()` (with software fallback and bottom-right `QSizeGrip`). Unlocked `QueueManagerWindow` from `setFixedWidth(368)` and persisted expanded `(width, height)` automatically in `ui_positions.json`.

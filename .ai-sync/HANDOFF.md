@@ -2,8 +2,8 @@
 last_agent: Antigravity
 timestamp: 2026-12-29T16:00:00+01:00
 status: completed
-current_phase: "Unified Collapsible Resizable Player + Interactive Cinema Subtitles + Full Audit Complete"
-current_task: "Fixed Settings button NameError and unified Transcript, Playlist, and History into one 8-edge resizable collapsible player window + interactive Move/Resize Subtitles mode; 98/98 tests passing."
+current_phase: "Movie Subtitles (CC) Fixed + Visual Searchable Settings Studio Refactor Complete"
+current_task: "Fixed all 5 CC/Subtitles bugs (multi-monitor, wmctrl stays-on-top, persisted toggle, idle preview, edit-mode preservation) and refactored tts-settings.py into a clean 5-section searchable visual studio with 4 live previews; 99/99 tests passing."
 stop_reason: completed
 ---
 ## What Was Completed

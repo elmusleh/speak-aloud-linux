@@ -702,6 +702,23 @@ class QtTTSDaemon:
                     )
                 except OSError:
                     pass
+        elif action in ('edit-subtitles', 'edit_subtitles'):
+            sub = getattr(self.player_window, 'subtitles_window', None)
+            if sub is not None:
+                sub._anchor_pos = self.player_window.pos()
+                sub.load_settings()
+                sub.reposition(anchor_pos=self.player_window.pos())
+                sub.set_edit_mode(True)
+                sub._ensure_stays_on_top(force=True)
+        elif action in ('reload-settings', 'reload_settings'):
+            try:
+                self.player_window.apply_button_settings()
+                if hasattr(self.player_window, 'subtitles_window'):
+                    self.player_window.subtitles_window.load_settings()
+                    self.player_window.subtitles_window.reposition(anchor_pos=self.player_window.pos())
+                self.player_window.apply_theme()
+            except Exception as exc:
+                self.log.warning('Failed to reload settings on HUD: %s', exc)
 
     def _toggle_player(self):
         if self.player_window.isVisible():

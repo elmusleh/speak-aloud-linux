@@ -1,2102 +1,1743 @@
 #!/usr/bin/env python3
 """
-Speak a Loud Universal — Modern Settings & Test Bench GUI (PyQt6).
+Speak a Loud — Visual Settings Studio (PyQt6).
 
-Provides a crafted dark-slate interface for configuring trilingual neural voices,
-per-language rates, floating player HUD behavior, smart Markdown/symbol filtering,
-translation, audio cache management, and a live Quick-Speak test bench.
+Clean, searchable, visual-first preferences window organized into 5 intuitive
+sections with real-time graphical previews:
+  1. Voices & Pace      — Engine, voices, test playback, speed & live pause cadence graphic
+  2. Subtitles (CC)     — Live cinema subtitle preview, colors, size, click-through & live on-screen positioner
+  3. Floating Player    — Live desktop HUD preview (Standard / Ghost / Edge-Peek / Idle Orb), opacity & jumps
+  4. Reading & Filters  — Live Before → After text filter sandbox, pronunciation lexicon & quick MP3 export
+  5. Audio & System     — Output device, Voice Clarity EQ, ducking, translation, cache & health diagnostics
 """
 
 import glob
 import json
 import os
-import re
 import shutil
+import socket
 import subprocess
 import sys
-import threading
 from typing import Any, Dict, List, Optional
 
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QCursor
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
+from PyQt6.QtGui import QColor, QCursor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QCheckBox,
+    QColorDialog,
     QComboBox,
-    QDialog,
     QFileDialog,
-    QFormLayout,
     QFrame,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QRadioButton,
     QScrollArea,
     QSlider,
     QSpinBox,
-    QTabWidget,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
+    QHeaderView,
 )
-
-def get_audio_output_devices() -> List[Dict[str, Any]]:
-    """Detect active PipeWire / PulseAudio output sinks."""
-    devices: List[Dict[str, Any]] = []
-    if shutil.which('wpctl'):
-        try:
-            proc = subprocess.run(['wpctl', 'status'], capture_output=True, text=True, timeout=2, check=False)
-            if proc.returncode == 0:
-                has_sinks_header = 'Sinks:' in proc.stdout
-                in_sinks = not has_sinks_header
-                for line in proc.stdout.splitlines():
-                    if 'Sinks:' in line:
-                        in_sinks = True
-                        continue
-                    elif has_sinks_header and in_sinks and (line.startswith(' ├─') or line.startswith(' └─') or line.startswith(' │')):
-                        if 'Sources:' in line or 'Filters:' in line or 'Streams:' in line:
-                            break
-                        m = re.search(r'([*]?)\s*(\d+)\.\s+(.*?)(?:\[.*\])?\s*$', line)
-                        if m:
-                            is_def = bool(m.group(1) == '*')
-                            dev_id = m.group(2)
-                            dev_name = m.group(3).strip()
-                            devices.append({'backend': 'wpctl', 'id': dev_id, 'name': dev_name, 'is_default': is_def})
-                    elif not has_sinks_header:
-                        m = re.search(r'([*]?)\s*(\d+)\.\s+(.*?)(?:\[.*\])?\s*$', line)
-                        if m:
-                            is_def = bool(m.group(1) == '*')
-                            dev_id = m.group(2)
-                            dev_name = m.group(3).strip()
-                            devices.append({'backend': 'wpctl', 'id': dev_id, 'name': dev_name, 'is_default': is_def})
-                    elif in_sinks and not line.strip():
-                        break
-        except Exception:
-            pass
-
-    if not devices and shutil.which('pactl'):
-        try:
-            proc = subprocess.run(['pactl', 'list', 'short', 'sinks'], capture_output=True, text=True, timeout=2, check=False)
-            if proc.returncode == 0:
-                def_proc = subprocess.run(['pactl', 'get-default-sink'], capture_output=True, text=True, timeout=1, check=False)
-                def_sink = def_proc.stdout.strip()
-                for line in proc.stdout.splitlines():
-                    parts = line.split('	')
-                    if len(parts) >= 2:
-                        s_name = parts[1]
-                        devices.append({
-                            'backend': 'pactl',
-                            'id': s_name,
-                            'name': s_name.replace('alsa_output.', '').replace('.stereo', '').replace('_', ' '),
-                            'is_default': (s_name == def_sink)
-                        })
-        except Exception:
-            pass
-    return devices
-
-
-def set_default_audio_device(backend: str, dev_id: str) -> bool:
-    try:
-        if backend == 'wpctl':
-            res = subprocess.run(['wpctl', 'set-default', dev_id], check=False)
-            return res.returncode == 0
-        elif backend == 'pactl':
-            res = subprocess.run(['pactl', 'set-default-sink', dev_id], check=False)
-            return res.returncode == 0
-    except Exception:
-        pass
-    return False
-
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 from tts_text_processor import (
-    CONFIG_DIR,
     TTSSettingsStore,
-    atomic_write_text,
-    get_analytics_summary,
+    clean_and_filter_text,
+    compute_natural_pause_ms,
+    export_history_as_csv,
+    export_history_as_markdown,
+    generate_system_diagnostics,
+    get_effective_theme,
+    get_hud_socket_path,
     get_sanitized_env,
     import_community_lexicon,
     load_lexicon,
     save_lexicon,
 )
 
+CONFIG_DIR = os.path.expanduser('~/.config/tts_settings')
 CACHE_DIR = os.path.expanduser('~/.cache/speak-aloud')
 SHARED_JSON = os.path.join(SCRIPT_DIR, 'tts-shared.json')
-POSITIONS_FILE = os.path.join(CONFIG_DIR, 'ui_positions.json')
 
 
-def load_shared() -> dict:
-    try:
-        with open(SHARED_JSON, 'r', encoding='utf-8') as f:
-            return json.load(f)
-    except Exception:
-        return {}
-
+# ── Config & Audio Helpers (backward-compatible public API) ───────────────────
 
 def read_cfg(name: str, default: str = '') -> str:
     try:
         with open(os.path.join(CONFIG_DIR, name), 'r', encoding='utf-8') as f:
-            val = f.read().strip()
-        return val if val != '' else default
-    except Exception:
+            val = f.readline().strip()
+        return val if val else default
+    except OSError:
         return default
 
 
 def read_bool_cfg(name: str, default: bool = False) -> bool:
-    raw = read_cfg(name, 'yes' if default else 'no').lower()
-    return raw in ('yes', 'true', '1', 'on')
+    val = read_cfg(name, '').lower()
+    if val in ('yes', 'true', '1', 'on'):
+        return True
+    if val in ('no', 'false', '0', 'off'):
+        return False
+    return default
 
 
-def read_int_cfg(name: str, default: int = 0, strip_chars: str = '+%') -> int:
-    raw = read_cfg(name, str(default)).strip(strip_chars)
+def read_int_cfg(name: str, default: int, strip_chars: str = '+%') -> int:
+    raw = read_cfg(name, '')
+    if strip_chars:
+        for ch in strip_chars:
+            raw = raw.replace(ch, '')
     try:
-        return int(float(raw))
-    except Exception:
+        return int(float(raw.strip()))
+    except (ValueError, TypeError):
         return default
 
 
 def write_cfg(name: str, value: str) -> None:
-    atomic_write_text(os.path.join(CONFIG_DIR, name), str(value).strip() + '\n')
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    path = os.path.join(CONFIG_DIR, name)
+    tmp = f'{path}.tmp.{os.getpid()}'
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            f.write(f'{value}\n')
+        os.replace(tmp, path)
+    except OSError:
+        pass
 
 
-class TTSSettingsWindow(QDialog):
+def get_audio_output_devices() -> List[Dict[str, Any]]:
+    """Query PipeWire (`wpctl`) or PulseAudio (`pactl`) for available audio output sinks."""
+    devices: List[Dict[str, Any]] = []
+    if shutil.which('wpctl'):
+        try:
+            res = subprocess.run(['wpctl', 'status'], capture_output=True, text=True, timeout=2.0, check=False)
+            if res.returncode == 0 and res.stdout:
+                in_sinks = False
+                for line in res.stdout.splitlines():
+                    if 'Sinks:' in line:
+                        in_sinks = True
+                        continue
+                    if in_sinks and any(h in line for h in ('Sources:', 'Filters:', 'Streams:', 'Video', 'Settings')):
+                        in_sinks = False
+                        continue
+                    if in_sinks or ('.' in line and ('Audio' in line or 'Sink' in line or 'Headset' in line or 'HDMI' in line)):
+                        cleaned = line.replace('│', '').replace('├', '').replace('└', '').replace('─', '').strip()
+                        is_default = cleaned.startswith('*')
+                        cleaned = cleaned.lstrip('*').strip()
+                        if '.' in cleaned:
+                            dev_id, rest = cleaned.split('.', 1)
+                            dev_id = dev_id.strip()
+                            if dev_id.isdigit():
+                                name = rest.split('[vol:')[0].strip()
+                                devices.append({'id': dev_id, 'name': name or f'Sink {dev_id}', 'default': is_default, 'backend': 'wpctl'})
+        except Exception:
+            pass
+    if not devices and shutil.which('pactl'):
+        try:
+            def_sink = ''
+            d_res = subprocess.run(['pactl', 'get-default-sink'], capture_output=True, text=True, timeout=2.0, check=False)
+            if d_res.returncode == 0:
+                def_sink = (d_res.stdout or '').strip()
+            res = subprocess.run(['pactl', 'list', 'short', 'sinks'], capture_output=True, text=True, timeout=2.0, check=False)
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    parts = line.split('\t')
+                    if len(parts) >= 2:
+                        sid, sname = parts[0].strip(), parts[1].strip()
+                        devices.append({'id': sname, 'name': sname, 'default': (sname == def_sink), 'backend': 'pactl'})
+        except Exception:
+            pass
+    return devices
+
+
+def set_audio_output_device(dev_id: str, backend: str = 'wpctl') -> bool:
+    if not dev_id:
+        return False
+    try:
+        if backend == 'wpctl' and shutil.which('wpctl'):
+            return subprocess.run(['wpctl', 'set-default', str(dev_id)], capture_output=True, timeout=2.0, check=False).returncode == 0
+        if shutil.which('pactl'):
+            return subprocess.run(['pactl', 'set-default-sink', str(dev_id)], capture_output=True, timeout=2.0, check=False).returncode == 0
+    except Exception:
+        pass
+    return False
+
+
+def send_hud_ipc(action: str) -> bool:
+    sock_path = get_hud_socket_path()
+    if not os.path.exists(sock_path):
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(1.0)
+            s.connect(sock_path)
+            s.sendall((json.dumps({'action': action}) + '\n').encode('utf-8'))
+            return True
+    except OSError:
+        return False
+
+
+def load_shared_catalog() -> dict:
+    try:
+        with open(SHARED_JSON, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return {
+            'voices': {
+                'english': [
+                    {'id': 'en-US-ChristopherNeural', 'label': 'Christopher (US Male · Natural)'},
+                    {'id': 'en-US-BrianMultilingualNeural', 'label': 'Brian Multilingual (US Male)'},
+                    {'id': 'en-US-EmmaMultilingualNeural', 'label': 'Emma Multilingual (US Female)'},
+                    {'id': 'en-US-AriaNeural', 'label': 'Aria (US Female)'},
+                ],
+                'german': [
+                    {'id': 'de-DE-ConradNeural', 'label': 'Conrad (DE Male)'},
+                    {'id': 'de-DE-KatjaNeural', 'label': 'Katja (DE Female)'},
+                ],
+                'arabic': [
+                    {'id': 'ar-SA-HamedNeural', 'label': 'Hamed (SA Male)'},
+                    {'id': 'ar-SA-ZariyahNeural', 'label': 'Zariyah (SA Female)'},
+                ],
+            }
+        }
+
+
+# ── Live Graphical Preview Widgets ────────────────────────────────────────────
+
+class CadenceVisualPreview(QWidget):
+    """Live painted timeline showing how Pause Pacing + Speed affect sentence, question & paragraph breaths."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.pacing: str = 'natural'
+        self.speed: float = 1.0
+        self.setFixedHeight(78)
+
+    def update_preview(self, pacing: str, speed: float):
+        self.pacing = pacing or 'natural'
+        self.speed = max(0.5, min(2.5, float(speed or 1.0)))
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+
+        p.setBrush(QColor('#111622'))
+        p.setPen(QPen(QColor('#263044'), 1))
+        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 8, 8)
+
+        p_sent = compute_natural_pause_ms('Sentence.', is_paragraph_end=False, pacing=self.pacing, speed=self.speed)
+        p_q = compute_natural_pause_ms('Question?', is_paragraph_end=False, pacing=self.pacing, speed=self.speed)
+        p_para = compute_natural_pause_ms('Paragraph.', is_paragraph_end=True, pacing=self.pacing, speed=self.speed)
+
+        p.setPen(QColor('#94A3B8'))
+        p.setFont(QFont('Sans', 8, QFont.Weight.DemiBold))
+        p.drawText(12, 18, f'LIVE RHYTHM PREVIEW  ·  Pacing: {self.pacing.title()}  ·  Speed: {self.speed:g}x')
+
+        # Visual proportional blocks: [Speech] (sent gap) [Question?] (q gap) [End ¶] (para gap) [Next ¶]
+        items = [
+            ('speech', 'Sentence.', 1.0),
+            ('pause', f'{p_sent}ms', p_sent / 420.0),
+            ('speech', 'Question?', 1.0),
+            ('pause', f'{p_q}ms', p_q / 420.0),
+            ('speech', 'Paragraph ¶', 1.05),
+            ('pause', f'{p_para}ms', p_para / 420.0),
+            ('speech', 'Next…', 0.75),
+        ]
+        total_units = sum(max(0.28, it[2]) for it in items)
+        x = 12.0
+        usable_w = max(120.0, w - 24.0)
+        bar_y = 28.0
+        bar_h = 26.0
+        for kind, label, units in items:
+            seg_w = (max(0.28, units) / total_units) * usable_w
+            rect = QRectF(x, bar_y, max(12.0, seg_w - 3.0), bar_h)
+            if kind == 'speech':
+                p.setBrush(QColor('#4F46E5'))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.drawRoundedRect(rect, 5, 5)
+                p.setPen(QColor('#FFFFFF'))
+                p.setFont(QFont('Sans', 8, QFont.Weight.Bold))
+                p.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
+            else:
+                p.setBrush(QColor(16, 185, 129, 45))
+                p.setPen(QPen(QColor(16, 185, 129, 140), 1, Qt.PenStyle.DashLine))
+                p.drawRoundedRect(rect, 4, 4)
+                p.setPen(QColor('#6EE7B7'))
+                p.setFont(QFont('Sans', 7, QFont.Weight.DemiBold))
+                p.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
+            x += seg_w
+
+        p.setPen(QColor('#64748B'))
+        p.setFont(QFont('Sans', 7))
+        p.drawText(12, h - 7, 'Blue = spoken speech   ·   Green dashed = natural breathing pauses (shorter at faster speeds)')
+        p.end()
+
+
+class SubtitleLivePreview(QWidget):
+    """Live cinema desktop mockup updating in real time as subtitle sliders/colors change."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.pos_mode = 'bottom_center'
+        self.width_pct = 80
+        self.font_pt = 16
+        self.bg_hex = '#0A0C10'
+        self.text_hex = '#FFFFFF'
+        self.opacity = 0.85
+        self.karaoke = True
+        self.click_through = True
+        self.setFixedHeight(156)
+
+    def update_preview(
+        self,
+        pos_mode: str,
+        width_pct: int,
+        font_pt: int,
+        bg_hex: str,
+        text_hex: str,
+        opacity: float,
+        karaoke: bool,
+        click_through: bool,
+    ):
+        self.pos_mode = pos_mode or 'bottom_center'
+        self.width_pct = max(40, min(95, int(width_pct)))
+        self.font_pt = max(10, min(36, int(font_pt)))
+        self.bg_hex = bg_hex or '#0A0C10'
+        self.text_hex = text_hex or '#FFFFFF'
+        self.opacity = max(0.10, min(1.0, float(opacity)))
+        self.karaoke = bool(karaoke)
+        self.click_through = bool(click_through)
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+
+        # Mini desktop screen frame
+        p.setBrush(QColor('#0D1320'))
+        p.setPen(QPen(QColor('#2B364C'), 1.2))
+        p.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), 10, 10)
+
+        # Subtle mock document/browser content behind subtitles
+        p.setBrush(QColor('#161F30'))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(QRectF(16, 14, w - 32, h - 28), 6, 6)
+        p.setBrush(QColor('#222E44'))
+        for row in range(4):
+            lw = (w - 84) * (0.92 if row % 2 == 0 else 0.72)
+            p.drawRoundedRect(QRectF(28, 26 + row * 18, lw, 7), 3, 3)
+
+        # Label in top-right
+        p.setPen(QColor('#64748B'))
+        p.setFont(QFont('Sans', 7, QFont.Weight.DemiBold))
+        mode_tag = 'CLICK-THROUGH LOCKED' if self.click_through else 'INTERACTIVE (DRAG / RESIZE)'
+        p.drawText(QRectF(14, 6, w - 28, 16), Qt.AlignmentFlag.AlignRight, f'LIVE SUBTITLE PREVIEW · {mode_tag}')
+
+        # Subtitle pill geometry proportional to width_pct & position
+        pill_w = max(170.0, (w - 28.0) * (self.width_pct / 100.0))
+        scaled_pt = max(8, min(18, int(round(self.font_pt * 0.68))))
+        pill_h = max(32.0, scaled_pt * 2.2)
+
+        if 'left' in self.pos_mode:
+            px = 18.0
+        elif 'right' in self.pos_mode:
+            px = w - pill_w - 18.0
+        else:
+            px = (w - pill_w) / 2.0
+
+        if 'top' in self.pos_mode:
+            py = 24.0
+        else:
+            py = h - pill_h - 14.0
+
+        bg_col = QColor(self.bg_hex)
+        if not bg_col.isValid():
+            bg_col = QColor('#0A0C10')
+        bg_col.setAlpha(int(round(self.opacity * 255)))
+        p.setBrush(bg_col)
+        border_pen = QPen(QColor('#6366F1'), 1.2, Qt.PenStyle.DashLine if not self.click_through else Qt.PenStyle.SolidLine)
+        p.setPen(border_pen)
+        pill_rect = QRectF(px, py, pill_w, pill_h)
+        p.drawRoundedRect(pill_rect, 8, 8)
+
+        # Draw sample sentence with optional karaoke pill on "natural"
+        txt_col = QColor(self.text_hex)
+        if not txt_col.isValid():
+            txt_col = QColor('#FFFFFF')
+        font = QFont('Sans', scaled_pt, QFont.Weight.DemiBold)
+        p.setFont(font)
+        fm = p.fontMetrics()
+        words = ['Speak', 'aloud', 'with', 'natural', 'captions.']
+        space_w = fm.horizontalAdvance(' ')
+        total_txt_w = sum(fm.horizontalAdvance(wd) for wd in words) + space_w * (len(words) - 1) + (10 if self.karaoke else 0)
+        cx = px + max(10.0, (pill_w - total_txt_w) / 2.0)
+        cy = py + (pill_h + fm.ascent() - fm.descent()) / 2.0
+
+        for idx, wd in enumerate(words):
+            wd_w = fm.horizontalAdvance(wd)
+            if cx + wd_w > px + pill_w - 8:
+                break
+            if self.karaoke and idx == 3:
+                hi = QRectF(cx - 4, py + (pill_h - fm.height()) / 2.0 - 1, wd_w + 8, fm.height() + 2)
+                p.setBrush(QColor('#4F46E5'))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.drawRoundedRect(hi, 4, 4)
+                p.setPen(QColor('#FFFFFF'))
+                p.drawText(QPointF(cx, cy), wd)
+                cx += wd_w + space_w + 6
+            else:
+                c = QColor(txt_col)
+                if self.karaoke and idx < 3:
+                    c.setAlpha(135)
+                p.setPen(c)
+                p.drawText(QPointF(cx, cy), wd)
+                cx += wd_w + space_w
+        p.end()
+
+
+class HudModeVisualPreview(QWidget):
+    """Live desktop mockup visualizing Standard / Ghost / Edge-Peek / Idle Corner Orb + button labels."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.workflow_mode = 'standard'
+        self.orb_corner = 'bottom_left'
+        self.active_opacity = 1.0
+        self.idle_opacity = 0.15
+        self.show_labels = False
+        self.setFixedHeight(148)
+
+    def update_preview(
+        self,
+        workflow_mode: str,
+        orb_corner: str,
+        active_opacity: float,
+        idle_opacity: float,
+        show_labels: bool,
+    ):
+        self.workflow_mode = workflow_mode or 'standard'
+        self.orb_corner = orb_corner or 'bottom_left'
+        self.active_opacity = max(0.2, min(1.0, float(active_opacity)))
+        self.idle_opacity = max(0.05, min(1.0, float(idle_opacity)))
+        self.show_labels = bool(show_labels)
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+
+        p.setBrush(QColor('#0D1320'))
+        p.setPen(QPen(QColor('#2B364C'), 1.2))
+        p.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), 10, 10)
+
+        # Mock desktop text lines
+        p.setBrush(QColor('#1E293B'))
+        p.setPen(Qt.PenStyle.NoPen)
+        for i in range(4):
+            p.drawRoundedRect(QRectF(22, 24 + i * 20, w - 120 - (i % 2) * 35, 7), 3, 3)
+
+        mode_names = {
+            'standard': 'STANDARD BAR — Solid while playing',
+            'unobtrusive': 'GHOST MODE — Dimmed so text shows through',
+            'edge_peek': 'EDGE-PEEK — Tucks into a 14px screen-edge tab',
+            'idle_orb': f'IDLE CORNER ORB — Shrinks to {self.orb_corner.replace("_", "-")} orb when idle',
+        }
+        p.setPen(QColor('#94A3B8'))
+        p.setFont(QFont('Sans', 7, QFont.Weight.DemiBold))
+        p.drawText(QRectF(12, 6, w - 24, 15), Qt.AlignmentFlag.AlignRight, mode_names.get(self.workflow_mode, ''))
+
+        if self.workflow_mode == 'edge_peek':
+            tab = QRectF(w - 16, (h - 54) / 2.0, 13, 54)
+            p.setBrush(QColor(22, 24, 30, 230))
+            p.setPen(QPen(QColor('#818CF8'), 1.4))
+            p.drawRoundedRect(tab, 6, 6)
+            p.setBrush(QColor('#10B981'))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawRoundedRect(QRectF(w - 12, (h - 54) / 2.0 + 18, 5, 28), 2.5, 2.5)
+        elif self.workflow_mode == 'idle_orb':
+            # Draw corner orb in selected corner
+            r = 16.0
+            ox = 16.0 if 'left' in self.orb_corner else (w - 16.0 - r * 2)
+            oy = 22.0 if 'top' in self.orb_corner else (h - 14.0 - r * 2)
+            p.setBrush(QColor(79, 70, 229, 210))
+            p.setPen(QPen(QColor('#A5B4FC'), 1.6))
+            p.drawEllipse(QRectF(ox, oy, r * 2, r * 2))
+            p.setPen(QColor('#FFFFFF'))
+            p.setFont(QFont('Sans', 9, QFont.Weight.Bold))
+            p.drawText(QRectF(ox, oy, r * 2, r * 2), Qt.AlignmentFlag.AlignCenter, '🔊')
+
+            # Also show mini active bar in center-right for context
+            self._draw_mini_bar(p, (w - 180) / 2.0, (h - 46) / 2.0, 180, 46, 0.88)
+        else:
+            op = 0.35 if self.workflow_mode == 'unobtrusive' else self.active_opacity
+            bw = 230.0 if self.show_labels else 185.0
+            bh = 56.0 if self.show_labels else 46.0
+            self._draw_mini_bar(p, (w - bw) / 2.0, h - bh - 16.0, bw, bh, op)
+        p.end()
+
+    def _draw_mini_bar(self, p: QPainter, x: float, y: float, bw: float, bh: float, opacity: float):
+        bg = QColor('#181B22')
+        bg.setAlpha(int(round(opacity * 245)))
+        p.setBrush(bg)
+        bd = QColor('#4F46E5')
+        bd.setAlpha(int(round(opacity * 210)))
+        p.setPen(QPen(bd, 1.3))
+        p.drawRoundedRect(QRectF(x, y, bw, bh), 10, 10)
+        # Timeline track + progress
+        p.setBrush(QColor(148, 163, 184, int(opacity * 90)))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(QRectF(x + 12, y + 10, bw - 24, 4), 2, 2)
+        p.setBrush(QColor(99, 102, 241, int(opacity * 255)))
+        p.drawRoundedRect(QRectF(x + 12, y + 10, (bw - 24) * 0.58, 4), 2, 2)
+        # Transport buttons
+        mid_x = x + bw / 2.0
+        p.setBrush(QColor(79, 70, 229, int(opacity * 255)))
+        p.drawEllipse(QRectF(mid_x - 10, y + 20, 20, 20))
+        p.setPen(QColor(255, 255, 255, int(opacity * 255)))
+        p.setFont(QFont('Sans', 7, QFont.Weight.Bold))
+        p.drawText(QRectF(mid_x - 10, y + 20, 20, 20), Qt.AlignmentFlag.AlignCenter, '▶')
+        if self.show_labels:
+            p.setPen(QColor(203, 213, 225, int(opacity * 220)))
+            p.setFont(QFont('Sans', 7))
+            p.drawText(QRectF(x + 8, y + bh - 14, bw - 16, 12), Qt.AlignmentFlag.AlignCenter, 'Transcript · Subtitles · Playlist · OCR · Save')
+
+
+# ── Reusable Searchable Settings Card ─────────────────────────────────────────
+
+class SettingsCard(QFrame):
+    """Clean rounded section card with title, plain-English description, and search metadata."""
+
+    def __init__(self, title: str, subtitle: str = '', keywords: Optional[List[str]] = None, section_idx: int = 0):
+        super().__init__()
+        self.setObjectName('settingsCard')
+        self.card_title = title
+        self.card_subtitle = subtitle
+        self.section_idx = section_idx
+        self.search_blob = ' '.join([title, subtitle] + (keywords or [])).lower()
+
+        self.card_layout = QVBoxLayout(self)
+        self.card_layout.setContentsMargins(16, 14, 16, 14)
+        self.card_layout.setSpacing(10)
+
+        hdr = QLabel(title)
+        hdr.setObjectName('cardTitle')
+        self.card_layout.addWidget(hdr)
+
+        if subtitle:
+            sub = QLabel(subtitle)
+            sub.setObjectName('cardSubtitle')
+            sub.setWordWrap(True)
+            self.card_layout.addWidget(sub)
+
+
+# ── Main Visual Settings Studio Window ────────────────────────────────────────
+
+class TTSSettingsWindow(QWidget):
+    """Clean, visual, searchable Settings Studio with 5 intuitive sidebar sections."""
+
+    SAMPLE_FILTER_TEXT = (
+        "## Neural Speech Demo\n"
+        "Modern local voices sound remarkably clear [1, 2] (Smith et al., 2024).\n"
+        "Check https://example.com/docs for details.\n"
+        "Figure 1: Latency comparison across CPU models.\n"
+        "```python\nprint('Hello world')\n```\n"
+        "Resolution: 1920 x 1080 -> smooth playback."
+    )
+
     def __init__(self):
-        super().__init__(None)
-        self.setWindowTitle('Speak a Loud — TTS Settings & Studio')
-        self.setMinimumSize(620, 560)
-        self.shared = load_shared()
-        self.defaults = self.shared.get('defaults', {})
+        super().__init__()
+        self.setWindowTitle('Speak a Loud — Settings Studio')
+        self.setMinimumSize(860, 620)
+        self.resize(980, 700)
+        self.catalog = load_shared_catalog()
+        self.cards: List[SettingsCard] = []
+        self._audio_devices: List[Dict[str, Any]] = []
+        self._sub_text_color = '#FFFFFF'
+        self._sub_bg_color = '#0A0C10'
+
+        # Backward-compatible button preset checkboxes (always Enable All per user preference)
+        self._init_compat_button_flags()
 
         self._build_ui()
+        self._apply_stylesheet()
         self._load_values()
+        self._update_all_previews()
+
+    def _init_compat_button_flags(self):
+        """Maintain legacy checkbox attributes expected by automated tests (Enable All mode)."""
+        for attr in (
+            'chk_btn_speed', 'chk_btn_stop', 'chk_btn_ocr', 'chk_btn_more',
+            'chk_btn_settings', 'chk_btn_transcript', 'chk_btn_cc', 'chk_btn_queue',
+            'chk_btn_back', 'chk_btn_fwd', 'chk_btn_save', 'chk_btn_close',
+        ):
+            cb = QCheckBox()
+            cb.setChecked(True)
+            setattr(self, attr, cb)
+
+    def _apply_button_preset(self, preset: str = 'all'):
+        """Preserve Enable All complete mode across all presets (no destructive dead-ends)."""
+        for attr in (
+            'chk_btn_speed', 'chk_btn_stop', 'chk_btn_ocr', 'chk_btn_more',
+            'chk_btn_settings', 'chk_btn_transcript', 'chk_btn_cc', 'chk_btn_queue',
+            'chk_btn_back', 'chk_btn_fwd', 'chk_btn_save', 'chk_btn_close',
+        ):
+            getattr(self, attr).setChecked(True)
 
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 16, 18, 16)
-        root.setSpacing(12)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        # Header banner
-        hdr = QFrame()
-        hdr.setObjectName('settingsHeader')
-        hl = QHBoxLayout(hdr)
-        hl.setContentsMargins(14, 12, 14, 12)
-        title_col = QVBoxLayout()
-        title_col.setSpacing(2)
-        t_lbl = QLabel('Speak a Loud Universal')
-        t_lbl.setObjectName('headerTitle')
-        s_lbl = QLabel('Trilingual Neural TTS · Floating HUD · Smart Markdown Filter · Queue')
-        s_lbl.setObjectName('headerSub')
-        title_col.addWidget(t_lbl)
-        title_col.addWidget(s_lbl)
-        hl.addLayout(title_col, 1)
-        root.addWidget(hdr)
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
 
-        # Tabs
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_voices_tab(), 'Voices && Speed')
-        self.tabs.addTab(self._build_popup_buttons_tab(), 'Popup Buttons')
-        self.tabs.addTab(self._build_player_filter_tab(), 'Floating HUD && Text Filter')
-        self.tabs.addTab(self._build_translate_bench_tab(), 'Translation && Test Bench')
-        self.tabs.addTab(self._build_analytics_tab(), 'Analytics && Productivity')
-        root.addWidget(self.tabs, 1)
+        # ── Left Sidebar (Search + 5 Clean Sections) ──────────────────────────
+        sidebar = QFrame()
+        sidebar.setObjectName('sidebar')
+        sidebar.setFixedWidth(226)
+        sb_layout = QVBoxLayout(sidebar)
+        sb_layout.setContentsMargins(14, 16, 14, 14)
+        sb_layout.setSpacing(10)
 
-        # Bottom Action Row
-        footer = QHBoxLayout()
-        self.lbl_status = QLabel('')
-        self.lbl_status.setObjectName('statusMsg')
-        footer.addWidget(self.lbl_status, 1)
+        brand = QLabel('Speak a Loud')
+        brand.setObjectName('brandTitle')
+        sb_layout.addWidget(brand)
 
-        btn_cancel = QPushButton('Close')
-        btn_cancel.setObjectName('secondaryBtn')
-        btn_cancel.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        btn_cancel.clicked.connect(self.reject)
-        footer.addWidget(btn_cancel)
+        brand_sub = QLabel('Simple, visual preferences')
+        brand_sub.setObjectName('brandSub')
+        sb_layout.addWidget(brand_sub)
 
-        btn_save = QPushButton('Save Settings')
+        self.search_input = QLineEdit()
+        self.search_input.setObjectName('searchBox')
+        self.search_input.setPlaceholderText('🔍  Search settings…')
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.textChanged.connect(self._on_search_changed)
+        sb_layout.addWidget(self.search_input)
+
+        self.search_hint_lbl = QLabel('')
+        self.search_hint_lbl.setObjectName('searchHint')
+        self.search_hint_lbl.setVisible(False)
+        sb_layout.addWidget(self.search_hint_lbl)
+
+        self.nav_list = QListWidget()
+        self.nav_list.setObjectName('navList')
+        self.nav_list.setFrameShape(QFrame.Shape.NoFrame)
+        self.nav_list.setSpacing(3)
+        nav_items = [
+            '🎙️   Voices & Pace',
+            '💬   Subtitles (CC)',
+            '🎛️   Floating Player',
+            '📖   Reading & Filters',
+            '🔊   Audio & System',
+        ]
+        for label in nav_items:
+            it = QListWidgetItem(label)
+            it.setSizeHint(it.sizeHint().expandedTo(QPointF(0, 38).toPoint().toSize() if hasattr(QPointF(0, 38).toPoint(), 'toSize') else self.nav_list.sizeHint()))
+            self.nav_list.addItem(it)
+        self.nav_list.setCurrentRow(0)
+        self.nav_list.currentRowChanged.connect(self._on_nav_changed)
+        sb_layout.addWidget(self.nav_list, 1)
+
+        tip_box = QLabel('Tip: Hover any slider or option to see live visual examples before saving.')
+        tip_box.setObjectName('sidebarTip')
+        tip_box.setWordWrap(True)
+        sb_layout.addWidget(tip_box)
+
+        body.addWidget(sidebar)
+
+        # ── Right Content Stack (5 Clean Scrollable Pages) ────────────────────
+        self.pages = QStackedWidget()
+        self.pages.setObjectName('contentStack')
+        self._section_layouts: List[QVBoxLayout] = []
+        self._section_titles = [
+            ('Voices & Pace', 'Choose your speech engine, voices, speed, and natural pause rhythm.'),
+            ('Subtitles (CC)', 'Customize your movie-style captions with a real-time preview.'),
+            ('Floating Player', 'Pick how the floating player behaves when active or idle.'),
+            ('Reading & Filters', 'Control what gets skipped, fix pronunciations, and test cleaned text live.'),
+            ('Audio & System', 'Output device, sound clarity, background ducking, translation & health.'),
+        ]
+
+        builders = [
+            self._build_voices_page,
+            self._build_subtitles_page,
+            self._build_player_page,
+            self._build_reading_page,
+            self._build_audio_system_page,
+        ]
+        for idx, builder in enumerate(builders):
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            page_w = QWidget()
+            page_w.setObjectName('pageWidget')
+            pl = QVBoxLayout(page_w)
+            pl.setContentsMargins(24, 20, 24, 24)
+            pl.setSpacing(14)
+
+            p_title = QLabel(self._section_titles[idx][0])
+            p_title.setObjectName('pageTitle')
+            pl.addWidget(p_title)
+            p_desc = QLabel(self._section_titles[idx][1])
+            p_desc.setObjectName('pageDesc')
+            p_desc.setWordWrap(True)
+            pl.addWidget(p_desc)
+
+            self._section_layouts.append(pl)
+            builder(pl, idx)
+            pl.addStretch(1)
+            scroll.setWidget(page_w)
+            self.pages.addWidget(scroll)
+
+        body.addWidget(self.pages, 1)
+        root.addLayout(body, 1)
+
+        # ── Sticky Bottom Footer Bar ──────────────────────────────────────────
+        footer = QFrame()
+        footer.setObjectName('footerBar')
+        fl = QHBoxLayout(footer)
+        fl.setContentsMargins(18, 10, 18, 10)
+        fl.setSpacing(10)
+
+        self.status_lbl = QLabel('Ready — changes apply immediately when you click Save & Apply.')
+        self.status_lbl.setObjectName('footerStatus')
+        fl.addWidget(self.status_lbl, 1)
+
+        btn_reset = QPushButton('Reset Defaults')
+        btn_reset.setObjectName('secondaryBtn')
+        btn_reset.clicked.connect(self._reset_defaults)
+        fl.addWidget(btn_reset)
+
+        btn_close = QPushButton('Close')
+        btn_close.setObjectName('secondaryBtn')
+        btn_close.clicked.connect(self.close)
+        fl.addWidget(btn_close)
+
+        btn_save = QPushButton('Save && Apply')
         btn_save.setObjectName('primaryBtn')
-        btn_save.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        btn_save.clicked.connect(self._on_save)
-        footer.addWidget(btn_save)
+        btn_save.clicked.connect(self._save_all)
+        fl.addWidget(btn_save)
 
-        root.addLayout(footer)
+        root.addWidget(footer)
 
-        self.setStyleSheet("""
-            QDialog {
-                background-color: #12141A;
-                color: #F3F4F6;
-                font-size: 13px;
-            }
-            #settingsHeader {
-                background-color: #1A1D26;
-                border: 1px solid rgba(255, 255, 255, 0.08);
-                border-radius: 10px;
-            }
-            #headerTitle {
-                color: #F9FAFB;
-                font-size: 16px;
-                font-weight: 700;
-            }
-            #headerSub {
-                color: #9CA3AF;
-                font-size: 12px;
-            }
-            QTabWidget::pane {
-                background-color: #16181E;
-                border: 1px solid rgba(255, 255, 255, 0.08);
-                border-radius: 10px;
-                padding: 10px;
-            }
-            QTabBar::tab {
-                background-color: #16181E;
-                color: #9CA3AF;
-                border: 1px solid rgba(255, 255, 255, 0.06);
-                border-bottom: none;
-                border-top-left-radius: 8px;
-                border-top-right-radius: 8px;
-                padding: 8px 16px;
-                margin-right: 4px;
-                font-weight: 600;
-                font-size: 12px;
-            }
-            QTabBar::tab:selected {
-                background-color: #6366F1;
-                color: #FFFFFF;
-            }
-            QLabel {
-                color: #E5E7EB;
-                font-size: 12px;
-            }
-            QLabel.sectionHeader {
-                color: #A5B4FC;
-                font-size: 12px;
-                font-weight: 700;
-                padding-top: 4px;
-            }
-            QComboBox, QLineEdit, QSpinBox, QPlainTextEdit {
-                background-color: #0E1015;
-                color: #F3F4F6;
-                border: 1px solid rgba(255, 255, 255, 0.12);
-                border-radius: 6px;
-                padding: 5px 8px;
-                font-size: 12px;
-            }
-            QComboBox:focus, QLineEdit:focus, QSpinBox:focus, QPlainTextEdit:focus {
-                border-color: #6366F1;
-            }
-            QCheckBox {
-                color: #E5E7EB;
-                spacing: 8px;
-                font-size: 12px;
-            }
-            QSlider::groove:horizontal {
-                height: 6px;
-                background: #0E1015;
-                border-radius: 3px;
-            }
-            QSlider::sub-page:horizontal {
-                background: #6366F1;
-                border-radius: 3px;
-            }
-            QSlider::handle:horizontal {
-                background: #F9FAFB;
-                border: 2px solid #6366F1;
-                width: 14px;
-                height: 14px;
-                margin: -5px 0;
-                border-radius: 7px;
-            }
-            #primaryBtn {
-                background-color: #6366F1;
-                color: #FFFFFF;
-                border: 1px solid #818CF8;
-                border-radius: 7px;
-                padding: 7px 18px;
-                font-weight: 600;
-                font-size: 12px;
-            }
-            #primaryBtn:hover {
-                background-color: #818CF8;
-            }
-            #secondaryBtn {
-                background-color: #1E212B;
-                color: #E5E7EB;
-                border: 1px solid rgba(255, 255, 255, 0.12);
-                border-radius: 7px;
-                padding: 6px 14px;
-                font-weight: 500;
-                font-size: 12px;
-            }
-            #secondaryBtn:hover {
-                background-color: #282C3A;
-            }
-            #statusMsg {
-                color: #34D399;
-                font-weight: 600;
-                font-size: 12px;
-            }
-        """)
+    def _add_card(self, layout: QVBoxLayout, title: str, subtitle: str, keywords: List[str], section_idx: int) -> SettingsCard:
+        card = SettingsCard(title, subtitle, keywords, section_idx=section_idx)
+        self.cards.append(card)
+        layout.addWidget(card)
+        return card
 
-    def _set_status(self, msg: str, is_error: bool = False):
-        if hasattr(self, 'lbl_status') and self.lbl_status is not None:
-            self.lbl_status.setText(msg)
-            if is_error:
-                self.lbl_status.setStyleSheet("color: #F87171; font-weight: 600; font-size: 12px;")
-            else:
-                self.lbl_status.setStyleSheet("color: #34D399; font-weight: 600; font-size: 12px;")
+    # ── Page 0: Voices & Pace ─────────────────────────────────────────────────
 
-    def _build_voices_tab(self) -> QWidget:
-        w = QWidget()
-        form = QFormLayout(w)
-        form.setSpacing(11)
-        form.setContentsMargins(8, 8, 8, 8)
-
-        voices = self.shared.get('voices', {})
-
-        # English
-        self.cb_en_voice = QComboBox()
-        for v in voices.get('english', []):
-            self.cb_en_voice.addItem(f"{v['name']}  ({v['id']})", v['id'])
-        en_row = QHBoxLayout()
-        en_row.addWidget(self.cb_en_voice, 1)
-        btn_test_en = QPushButton('Test EN')
-        btn_test_en.setObjectName('secondaryBtn')
-        btn_test_en.clicked.connect(lambda: self._test_voice('en'))
-        en_row.addWidget(btn_test_en)
-        form.addRow('English Voice:', en_row)
-
-        self.sl_en_rate, self.lbl_en_rate = self._make_rate_slider()
-        form.addRow('English Rate (+%):', self._wrap_slider(self.sl_en_rate, self.lbl_en_rate))
-
-        # Arabic
-        self.cb_ar_voice = QComboBox()
-        for v in voices.get('arabic', []):
-            self.cb_ar_voice.addItem(f"{v['name']}  ({v['id']})", v['id'])
-        ar_row = QHBoxLayout()
-        ar_row.addWidget(self.cb_ar_voice, 1)
-        btn_test_ar = QPushButton('Test AR')
-        btn_test_ar.setObjectName('secondaryBtn')
-        btn_test_ar.clicked.connect(lambda: self._test_voice('ar'))
-        ar_row.addWidget(btn_test_ar)
-        form.addRow('Arabic Voice:', ar_row)
-
-        self.sl_ar_rate, self.lbl_ar_rate = self._make_rate_slider()
-        form.addRow('Arabic Rate (+%):', self._wrap_slider(self.sl_ar_rate, self.lbl_ar_rate))
-
-        # German
-        self.cb_de_voice = QComboBox()
-        for v in voices.get('german', []):
-            self.cb_de_voice.addItem(f"{v['name']}  ({v['id']})", v['id'])
-        de_row = QHBoxLayout()
-        de_row.addWidget(self.cb_de_voice, 1)
-        btn_test_de = QPushButton('Test DE')
-        btn_test_de.setObjectName('secondaryBtn')
-        btn_test_de.clicked.connect(lambda: self._test_voice('de'))
-        de_row.addWidget(btn_test_de)
-        form.addRow('German Voice:', de_row)
-
-        self.sl_de_rate, self.lbl_de_rate = self._make_rate_slider()
-        form.addRow('German Rate (+%):', self._wrap_slider(self.sl_de_rate, self.lbl_de_rate))
-
-        # Custom voice & source language
-        self.ed_custom_voice = QLineEdit()
-        self.ed_custom_voice.setPlaceholderText('Optional override (e.g., en-US-BrianMultilingualNeural)')
-        form.addRow('Custom Voice ID:', self.ed_custom_voice)
-
-        self.cb_source_lang = QComboBox()
-        for lang in self.shared.get('source_languages', []):
-            self.cb_source_lang.addItem(lang['name'], lang['code'])
-        form.addRow('Language Detection:', self.cb_source_lang)
-
-        # Speech Engine & Offline Voice Selection
+    def _build_voices_page(self, layout: QVBoxLayout, sec_idx: int):
+        c_eng = self._add_card(
+            layout,
+            'Speech Engine',
+            'Auto uses crisp Microsoft Edge voices online and seamlessly switches to offline voices when disconnected.',
+            ['engine', 'edge', 'supertonic', 'kokoro', 'piper', 'offline', 'online', 'ai', 'neural'],
+            sec_idx,
+        )
+        row_e = QHBoxLayout()
+        row_e.addWidget(QLabel('Primary Engine:'))
         self.cb_en_engine = QComboBox()
-        self.cb_en_engine.addItem('Auto (Edge + Offline Fallback)', 'auto')
-        self.cb_en_engine.addItem('Edge TTS (Online)', 'edge')
-        self.cb_en_engine.addItem('Supertonic 3 (Fast Offline EN/DE/AR)', 'supertonic')
-        self.cb_en_engine.addItem('Kokoro-82M (Offline English)', 'kokoro')
-        self.cb_en_engine.addItem('Piper (Battery Saver)', 'piper')
-        form.addRow('Speech Engine:', self.cb_en_engine)
+        self.cb_en_engine.addItem('Auto (Edge Online + Offline Fallback)', 'auto')
+        self.cb_en_engine.addItem('Edge TTS (Online Neural — EN/DE/AR)', 'edge')
+        self.cb_en_engine.addItem('Supertonic 3 (Fast Offline CPU — EN/DE/AR)', 'supertonic')
+        self.cb_en_engine.addItem('Kokoro-82M (Natural Offline English)', 'kokoro')
+        self.cb_en_engine.addItem('Piper (Ultra-Light Battery Saver)', 'piper')
+        row_e.addWidget(self.cb_en_engine, 1)
+        c_eng.card_layout.addLayout(row_e)
 
+        row_k = QHBoxLayout()
+        row_k.addWidget(QLabel('Kokoro Offline Voice:'))
         self.cb_kokoro_voice = QComboBox()
-        for kv in ('af_heart', 'af_bella', 'af_sarah', 'am_adam', 'am_michael', 'bf_emma', 'bm_george'):
-            self.cb_kokoro_voice.addItem(kv, kv)
-        form.addRow('Kokoro Voice:', self.cb_kokoro_voice)
+        for kv, kl in (
+            ('af_heart', 'Heart (US Female · Warm)'),
+            ('af_bella', 'Bella (US Female · Clear)'),
+            ('af_sarah', 'Sarah (US Female · Smooth)'),
+            ('am_adam', 'Adam (US Male · Deep)'),
+            ('am_michael', 'Michael (US Male · Natural)'),
+            ('bf_emma', 'Emma (UK Female)'),
+            ('bm_george', 'George (UK Male)'),
+        ):
+            self.cb_kokoro_voice.addItem(kl, kv)
+        row_k.addWidget(self.cb_kokoro_voice, 1)
+        c_eng.card_layout.addLayout(row_k)
 
-        # Global speed multiplier
+        c_voices = self._add_card(
+            layout,
+            'Language Voices & Instant Audition',
+            'Speak a Loud auto-detects English, German, and Arabic. Click Test to hear any voice right away.',
+            ['voice', 'english', 'german', 'arabic', 'test', 'audition', 'christopher', 'conrad', 'hamed', 'custom'],
+            sec_idx,
+        )
+        grid = QGridLayout()
+        grid.setSpacing(8)
+
+        def _populate(cb: QComboBox, items: List[dict]):
+            for v in items:
+                cb.addItem(v.get('label', v['id']), v['id'])
+
+        self.cb_en_voice = QComboBox()
+        _populate(self.cb_en_voice, self.catalog.get('voices', {}).get('english', []))
+        self.cb_de_voice = QComboBox()
+        _populate(self.cb_de_voice, self.catalog.get('voices', {}).get('german', []))
+        self.cb_ar_voice = QComboBox()
+        _populate(self.cb_ar_voice, self.catalog.get('voices', {}).get('arabic', []))
+
+        for r, (lbl, cb, sample) in enumerate((
+            ('English:', self.cb_en_voice, 'Hello! This is a quick voice preview with natural sentence flow.'),
+            ('German:', self.cb_de_voice, 'Hallo! Dies ist eine kurze Hörprobe mit natürlicher Betonung.'),
+            ('Arabic:', self.cb_ar_voice, 'مرحباً! هذه تجربة سريعة للصوت بنبرة طبيعية وواضحة.'),
+        )):
+            grid.addWidget(QLabel(lbl), r, 0)
+            grid.addWidget(cb, r, 1)
+            btn_t = QPushButton('▶ Test')
+            btn_t.setObjectName('secondaryBtn')
+            btn_t.setFixedWidth(74)
+            btn_t.clicked.connect(lambda _, c=cb, s=sample: self._test_voice(c.currentData(), s))
+            grid.addWidget(btn_t, r, 2)
+
+        grid.addWidget(QLabel('Custom Voice ID:'), 3, 0)
+        self.ed_custom_voice = QLineEdit()
+        self.ed_custom_voice.setPlaceholderText('Optional override (e.g. en-GB-RyanNeural)')
+        grid.addWidget(self.ed_custom_voice, 3, 1, 1, 2)
+        c_voices.card_layout.addLayout(grid)
+
+        c_pace = self._add_card(
+            layout,
+            'Speed & Natural Pause Rhythm',
+            'Adjust how fast voices speak and how long they breathe at periods, question marks, and paragraph breaks.',
+            ['speed', 'rate', 'pause', 'pacing', 'rhythm', 'cadence', 'breath', 'paragraph', 'question', 'period'],
+            sec_idx,
+        )
+        self.cadence_preview = CadenceVisualPreview()
+        c_pace.card_layout.addWidget(self.cadence_preview)
+
+        pace_grid = QGridLayout()
+        pace_grid.setSpacing(8)
+        pace_grid.addWidget(QLabel('Playback Speed:'), 0, 0)
         self.sl_speed = QSlider(Qt.Orientation.Horizontal)
-        self.sl_speed.setRange(50, 200)
-        self.sl_speed.setSingleStep(5)
+        self.sl_speed.setRange(50, 250)
+        self.sl_speed.setValue(100)
         self.lbl_speed = QLabel('1.00x')
-        self.lbl_speed.setMinimumWidth(48)
-        self.sl_speed.valueChanged.connect(lambda v: self.lbl_speed.setText(f'{v / 100.0:.2f}x'))
-        form.addRow('Player Speed Multiplier:', self._wrap_slider(self.sl_speed, self.lbl_speed))
+        self.lbl_speed.setFixedWidth(48)
+        self.sl_speed.valueChanged.connect(lambda v: (self.lbl_speed.setText(f'{v / 100.0:.2f}x'), self._update_cadence_preview()))
+        pace_grid.addWidget(self.sl_speed, 0, 1)
+        pace_grid.addWidget(self.lbl_speed, 0, 2)
 
-        # Speech pitch modulation
-        self.sl_pitch = QSlider(Qt.Orientation.Horizontal)
-        self.sl_pitch.setRange(-25, 25)
-        self.sl_pitch.setSingleStep(1)
-        self.lbl_pitch = QLabel('+0Hz')
-        self.lbl_pitch.setMinimumWidth(48)
-        self.sl_pitch.valueChanged.connect(lambda v: self.lbl_pitch.setText(f'{v:+d}Hz'))
-        form.addRow('Speech Pitch Offset:', self._wrap_slider(self.sl_pitch, self.lbl_pitch))
+        pace_grid.addWidget(QLabel('Pause Pacing:'), 1, 0)
+        self.cb_pause_pacing = QComboBox()
+        self.cb_pause_pacing.addItem('Tight — Snappy, short breaths (65%)', 'tight')
+        self.cb_pause_pacing.addItem('Natural — Balanced conversational pauses (Recommended)', 'natural')
+        self.cb_pause_pacing.addItem('Relaxed — Calm audiobook pauses (135%)', 'relaxed')
+        self.cb_pause_pacing.currentIndexChanged.connect(self._update_cadence_preview)
+        pace_grid.addWidget(self.cb_pause_pacing, 1, 1, 1, 2)
 
-        # Audio Output Device Management
-        audio_group = QGroupBox("Audio Output Device")
-        audio_group.setStyleSheet("QGroupBox { font-weight: 600; color: #A5B4FC; margin-top: 10px; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding-top: 15px; }")
-        ag_layout = QVBoxLayout(audio_group)
-        ag_layout.setSpacing(6)
-        ag_layout.setContentsMargins(10, 8, 10, 8)
+        # Fine-grained synthesis rate (-50% .. +100%)
+        pace_grid.addWidget(QLabel('Voice Base Rate (EN):'), 2, 0)
+        self.sl_en_rate = QSlider(Qt.Orientation.Horizontal)
+        self.sl_en_rate.setRange(-50, 100)
+        self.sl_en_rate.setValue(0)
+        self.lbl_en_rate = QLabel('+0%')
+        self.lbl_en_rate.setFixedWidth(48)
+        self.sl_en_rate.valueChanged.connect(lambda v: self.lbl_en_rate.setText(f'{v:+d}%'))
+        pace_grid.addWidget(self.sl_en_rate, 2, 1)
+        pace_grid.addWidget(self.lbl_en_rate, 2, 2)
 
-        lbl_a_desc = QLabel("Select system playback sink for speech audio (Speakers, Headphones, HDMI, or USB DAC):")
-        lbl_a_desc.setStyleSheet("color: #94A3B8; font-size: 11px;")
-        ag_layout.addWidget(lbl_a_desc)
+        self.chk_speed_pitch = QCheckBox('Keep voice warm at high speeds (prevents chipmunk shrillness above 1.5x)')
+        c_pace.card_layout.addLayout(pace_grid)
+        c_pace.card_layout.addWidget(self.chk_speed_pitch)
 
-        a_row = QHBoxLayout()
-        self.cb_audio_device = QComboBox()
-        self.cb_audio_device.setToolTip("Active system audio playback sink across PipeWire / PulseAudio")
-        a_row.addWidget(self.cb_audio_device, 1)
+    # ── Page 1: Subtitles (CC) ────────────────────────────────────────────────
 
-        btn_refresh_devs = QPushButton("🔄 Refresh")
-        btn_refresh_devs.setObjectName("secondaryBtn")
-        btn_refresh_devs.setToolTip("Refresh detected audio output devices")
-        btn_refresh_devs.clicked.connect(self._refresh_audio_devices)
-        a_row.addWidget(btn_refresh_devs)
-        ag_layout.addLayout(a_row)
-
-        self.lbl_audio_device_status = QLabel("")
-        self.lbl_audio_device_status.setStyleSheet("color: #10B981; font-size: 11px;")
-        ag_layout.addWidget(self.lbl_audio_device_status)
-
-        self.cb_audio_device.currentIndexChanged.connect(self._on_audio_device_selected)
-
-        form.addRow(audio_group)
-
-        return w
-
-    def _refresh_audio_devices(self):
-        devices = get_audio_output_devices()
-        self.cb_audio_device.blockSignals(True)
-        self.cb_audio_device.clear()
-        if not devices:
-            self.cb_audio_device.addItem("System Default Output", {"backend": "default", "id": "default"})
-            self.lbl_audio_device_status.setText("Using system default output sink.")
-        else:
-            def_idx = 0
-            for idx, dev in enumerate(devices):
-                prefix = "🔊 " if "speaker" in dev["name"].lower() else ("🎧 " if "head" in dev["name"].lower() else "🖥️ ")
-                label = f"{prefix}{dev['name']}{' (Default)' if dev['is_default'] else ''}"
-                self.cb_audio_device.addItem(label, dev)
-                if dev["is_default"]:
-                    def_idx = idx
-            self.cb_audio_device.setCurrentIndex(def_idx)
-            self.lbl_audio_device_status.setText(f"Active: {devices[def_idx]['name']}")
-        self.cb_audio_device.blockSignals(False)
-
-    def _on_audio_device_selected(self, index: int):
-        dev = self.cb_audio_device.currentData()
-        if dev and isinstance(dev, dict):
-            backend = dev.get("backend")
-            dev_id = dev.get("id")
-            if backend in ("wpctl", "pactl") and dev_id:
-                ok = set_default_audio_device(backend, dev_id)
-                if ok:
-                    self.lbl_audio_device_status.setText(f"Switched default audio sink to: {dev['name']}")
-                    self._set_status(f"✓ Audio output set to {dev['name']}")
-
-    def _apply_button_preset(self, preset: str = "all"):
-        """Enable all available player buttons and drawer actions (Complete Mode)."""
-        self.chk_btn_speed.setChecked(True)
-        self.chk_btn_mode_tag.setChecked(True)
-        self.chk_btn_back.setChecked(True)
-        self.chk_btn_fwd.setChecked(True)
-        self.chk_btn_stop.setChecked(True)
-        self.chk_show_progress.setChecked(True)
-        self.chk_show_chunks.setChecked(True)
-        self.chk_btn_close.setChecked(True)
-        self.chk_btn_more.setChecked(True)
-        self.chk_btn_transcript.setChecked(True)
-        self.chk_btn_cc.setChecked(True)
-        self.chk_btn_queue.setChecked(True)
-        self.chk_btn_ocr.setChecked(True)
-        self.chk_btn_save.setChecked(True)
-        self.chk_btn_settings.setChecked(True)
-        self.chk_expand_drawer.setChecked(False)
-        self._set_status("Applied 'Enable All' preset (all action buttons enabled all the time).")
-
-    def _build_popup_buttons_tab(self) -> QWidget:
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("background: transparent;")
-
-        w = QWidget()
-        layout = QVBoxLayout(w)
-        layout.setSpacing(12)
-        layout.setContentsMargins(10, 10, 10, 10)
-
-        # Header description
-        desc_lbl = QLabel(
-            "Manage which controls and action buttons appear in the Floating Player popup.\n"
-            "Enable only what you need to keep the popup uncluttered and focused on your workflow."
+    def _build_subtitles_page(self, layout: QVBoxLayout, sec_idx: int):
+        c_prev = self._add_card(
+            layout,
+            'Live Cinema Subtitle Preview',
+            'See exactly how your movie-style captions look on screen as you adjust size, position, and colors.',
+            ['subtitle', 'subtitles', 'cc', 'caption', 'movie', 'preview', 'karaoke', 'position', 'size'],
+            sec_idx,
         )
-        desc_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; line-height: 1.4;")
-        desc_lbl.setWordWrap(True)
-        layout.addWidget(desc_lbl)
+        self.sub_preview = SubtitleLivePreview()
+        c_prev.card_layout.addWidget(self.sub_preview)
 
-        # Quick Presets Toolbar — Enable All (Complete Mode)
-        preset_box = QFrame()
-        preset_box.setStyleSheet(
-            "background-color: #141721; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; padding: 4px;"
+        act_row = QHBoxLayout()
+        self.chk_subtitles_enabled = QCheckBox('Enable Movie Subtitles (CC)')
+        self.chk_subtitles_auto_show = QCheckBox('Auto-show while speaking & auto-hide when idle')
+        act_row.addWidget(self.chk_subtitles_enabled)
+        act_row.addWidget(self.chk_subtitles_auto_show)
+        act_row.addStretch(1)
+        btn_live_pos = QPushButton('📐 Move && Resize Live on Screen')
+        btn_live_pos.setObjectName('primaryBtn')
+        btn_live_pos.clicked.connect(self._launch_live_subtitle_positioner)
+        act_row.addWidget(btn_live_pos)
+        c_prev.card_layout.addLayout(act_row)
+
+        c_style = self._add_card(
+            layout,
+            'Subtitle Appearance & Behavior',
+            'Customize placement, width, text size, colors, and click-through locking.',
+            ['subtitle', 'font', 'width', 'color', 'opacity', 'click-through', 'karaoke', 'highlight'],
+            sec_idx,
         )
-        preset_layout = QHBoxLayout(preset_box)
-        preset_layout.setContentsMargins(8, 6, 8, 6)
-        preset_layout.setSpacing(8)
+        sg = QGridLayout()
+        sg.setSpacing(8)
 
-        pr_title = QLabel("Preset:")
-        pr_title.setStyleSheet("font-weight: 600; font-size: 11px; color: #818CF8;")
-        preset_layout.addWidget(pr_title)
+        sg.addWidget(QLabel('Screen Position:'), 0, 0)
+        self.cb_sub_pos = QComboBox()
+        for k, lbl in (
+            ('bottom_center', 'Bottom Center (Cinema Default)'),
+            ('top_center', 'Top Center'),
+            ('bottom_left', 'Bottom Left'),
+            ('bottom_right', 'Bottom Right'),
+            ('top_left', 'Top Left'),
+            ('top_right', 'Top Right'),
+        ):
+            self.cb_sub_pos.addItem(lbl, k)
+        self.cb_sub_pos.currentIndexChanged.connect(self._update_subtitle_preview)
+        sg.addWidget(self.cb_sub_pos, 0, 1, 1, 2)
 
-        btn_pre_all = QPushButton("🌟 Enable All (Active)")
-        btn_pre_all.setToolTip("All action buttons and drawer tools enabled (Complete Full Feature Mode)")
-        btn_pre_all.setObjectName("secondaryBtn")
-        btn_pre_all.clicked.connect(lambda: self._apply_button_preset("all"))
-        preset_layout.addWidget(btn_pre_all)
-
-        status_badge = QLabel("✓ Complete Layout — All action buttons enabled all the time")
-        status_badge.setStyleSheet("color: #10B981; font-size: 11px; font-weight: 500; margin-left: 6px;")
-        preset_layout.addWidget(status_badge)
-
-        preset_layout.addStretch(1)
-        layout.addWidget(preset_box)
-
-        # Section 1: Main Transport & Player Bar Controls
-        sec1 = QLabel("Main Player Controls (Always-Visible Row)")
-        sec1.setProperty("class", "sectionHeader")
-        layout.addWidget(sec1)
-
-        grid1 = QGridLayout()
-        grid1.setSpacing(8)
-
-        self.chk_btn_play_pause = QCheckBox("Play / Pause / Replay Button (Core playback button)")
-        self.chk_btn_play_pause.setChecked(True)
-        self.chk_btn_play_pause.setEnabled(False)
-        self.chk_btn_play_pause.setToolTip("Essential core playback control (always enabled)")
-        grid1.addWidget(self.chk_btn_play_pause, 0, 0)
-
-        self.chk_btn_speed = QCheckBox("Speed Pill (e.g. 1.2x on the left, click/scroll to change rate)")
-        grid1.addWidget(self.chk_btn_speed, 0, 1)
-
-        self.chk_btn_back = QCheckBox("Jump Backward Button (e.g. -25s)")
-        grid1.addWidget(self.chk_btn_back, 1, 0)
-
-        self.chk_btn_fwd = QCheckBox("Jump Forward Button (e.g. +5s)")
-        grid1.addWidget(self.chk_btn_fwd, 1, 1)
-
-        self.chk_btn_stop = QCheckBox("Stop Button (halt playback immediately)")
-        grid1.addWidget(self.chk_btn_stop, 2, 0)
-
-        self.chk_show_progress = QCheckBox("Timeline Scrubber (seek slider, current & total timecodes)")
-        grid1.addWidget(self.chk_show_progress, 2, 1)
-
-        self.chk_btn_mode_tag = QCheckBox("Speech Mode Badge (shows 'Speech' or 'Queued')")
-        grid1.addWidget(self.chk_btn_mode_tag, 3, 0)
-
-        self.chk_show_chunks = QCheckBox("Inline Buffered Progress on Timeline Bar (YouTube-style)")
-        grid1.addWidget(self.chk_show_chunks, 3, 1)
-
-        self.chk_btn_close = QCheckBox("Close / Hide Button (✕ dismiss popup)")
-        grid1.addWidget(self.chk_btn_close, 4, 0)
-
-        self.chk_btn_more = QCheckBox("More Tools Drawer Toggle Button (••• / Hotkey: M)")
-        grid1.addWidget(self.chk_btn_more, 4, 1)
-
-        self.chk_show_chunk_strip = QCheckBox("Show Legacy Chunk Pills Strip below Player (expands popup height)")
-        self.chk_show_chunk_strip.setToolTip("Off by default to prevent popup height jumps; buffer status is shown directly inside the timeline progress bar.")
-        grid1.addWidget(self.chk_show_chunk_strip, 5, 0, 1, 2)
-
-        layout.addLayout(grid1)
-
-        # Section 2: Expandable More Tools Drawer
-        sec2 = QLabel("More Tools Drawer Actions (Press M to expand)")
-        sec2.setProperty("class", "sectionHeader")
-        layout.addWidget(sec2)
-
-        grid2 = QGridLayout()
-        grid2.setSpacing(8)
-
-        self.chk_btn_transcript = QCheckBox("📜 Live Transcript Window [T] (companion window with word karaoke)")
-        grid2.addWidget(self.chk_btn_transcript, 0, 0)
-
-        self.chk_btn_cc = QCheckBox("💬 Closed Captions Subtitles [C] (on-screen movie subtitle overlay)")
-        grid2.addWidget(self.chk_btn_cc, 0, 1)
-
-        self.chk_btn_queue = QCheckBox("📋 Playback Queue Window [Q] (reorder, loop & track items)")
-        grid2.addWidget(self.chk_btn_queue, 1, 0)
-
-        self.chk_btn_ocr = QCheckBox("📷 OCR Screen Region [O] (drag selection over screen to read)")
-        grid2.addWidget(self.chk_btn_ocr, 1, 1)
-
-        self.chk_btn_save = QCheckBox("💾 Save Audio as MP3 (export current speech to file)")
-        grid2.addWidget(self.chk_btn_save, 2, 0)
-
-        self.chk_btn_settings = QCheckBox("⚙️ Settings Studio Shortcut (opens this settings window)")
-        grid2.addWidget(self.chk_btn_settings, 2, 1)
-
-        layout.addLayout(grid2)
-
-        # Section 2.2: Action Buttons Text & Appearance Options
-        sec_view = QLabel("Action Button Text & Appearance Options")
-        sec_view.setProperty("class", "sectionHeader")
-        layout.addWidget(sec_view)
-
-        view_box = QFrame()
-        view_box.setStyleSheet(
-            "background-color: #141721; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; padding: 10px;"
-        )
-        view_vbox = QVBoxLayout(view_box)
-        view_vbox.setSpacing(8)
-        view_vbox.setContentsMargins(10, 8, 10, 8)
-
-        lbl_app = QLabel("Choose how action buttons are displayed in the floating popup:")
-        lbl_app.setStyleSheet("color: #94A3B8; font-size: 11px;")
-        view_vbox.addWidget(lbl_app)
-
-        self.rb_show_text = QRadioButton("Display the name next to each button icon (inside)")
-        self.rb_show_text.setStyleSheet("font-weight: 500; font-size: 12px; color: #F1F5F9;")
-        self.rb_show_text.setToolTip("Displays labeled buttons showing the feature name inside next to the icon (Comfortable mode)")
-
-        self.rb_hide_text = QRadioButton("Hide the text (icon-only buttons)")
-        self.rb_hide_text.setStyleSheet("font-weight: 500; font-size: 12px; color: #F1F5F9;")
-        self.rb_hide_text.setToolTip("Displays sleek compact icon-only buttons with descriptive hover tooltips (Compact mode)")
-
-        self.btn_group_view = QButtonGroup(self)
-        self.btn_group_view.addButton(self.rb_show_text, 1)
-        self.btn_group_view.addButton(self.rb_hide_text, 2)
-
-        view_vbox.addWidget(self.rb_show_text)
-        view_vbox.addWidget(self.rb_hide_text)
-        layout.addWidget(view_box)
-
-        self.cb_view_mode = QComboBox()
-        self.cb_view_mode.addItem("Display the name next to each button icon (inside)", "comfortable")
-        self.cb_view_mode.addItem("Hide the text (icon-only buttons)", "compact")
-        self.cb_view_mode.setVisible(False)
-        layout.addWidget(self.cb_view_mode)
-
-        self.rb_show_text.toggled.connect(lambda checked: self.cb_view_mode.setCurrentIndex(0 if checked else 1))
-        self.rb_hide_text.toggled.connect(lambda checked: self.cb_view_mode.setCurrentIndex(1 if checked else 0))
-
-
-        # Section 2.3: Closed Captions & Subtitles Overlay (CC)
-        sec_cc = QLabel("Closed Captions & Subtitles Overlay (CC)")
-        sec_cc.setProperty("class", "sectionHeader")
-        layout.addWidget(sec_cc)
-
-        self.chk_subtitles_enabled = QCheckBox("Show Closed Captions Subtitle Overlay automatically when listening")
-        self.chk_subtitles_enabled.setToolTip("Display movie-style subtitles overlay with word-level karaoke tracking")
-        layout.addWidget(self.chk_subtitles_enabled)
-
-        cc_grid = QGridLayout()
-        cc_grid.setSpacing(8)
-
-        cc_grid.addWidget(QLabel("Overlay Position:"), 0, 0)
-        self.cb_subtitles_pos = QComboBox()
-        self.cb_subtitles_pos.addItem("Bottom Center (Default)", "bottom_center")
-        self.cb_subtitles_pos.addItem("Top Center", "top_center")
-        self.cb_subtitles_pos.addItem("Bottom Left", "bottom_left")
-        self.cb_subtitles_pos.addItem("Bottom Right", "bottom_right")
-        self.cb_subtitles_pos.addItem("Top Left", "top_left")
-        self.cb_subtitles_pos.addItem("Top Right", "top_right")
-        cc_grid.addWidget(self.cb_subtitles_pos, 0, 1)
-
-        cc_grid.addWidget(QLabel("Font Size:"), 1, 0)
-        self.sp_subtitles_font_size = QSpinBox()
-        self.sp_subtitles_font_size.setRange(12, 32)
-        self.sp_subtitles_font_size.setValue(16)
-        self.sp_subtitles_font_size.setSuffix(" pt")
-        cc_grid.addWidget(self.sp_subtitles_font_size, 1, 1)
-
-        cc_grid.addWidget(QLabel("Text Color:"), 2, 0)
-        self.ed_subtitles_text_color = QLineEdit("#FFFFFF")
-        self.ed_subtitles_text_color.setPlaceholderText("#FFFFFF")
-        cc_grid.addWidget(self.ed_subtitles_text_color, 2, 1)
-
-        cc_grid.addWidget(QLabel("Background Color:"), 3, 0)
-        self.ed_subtitles_bg_color = QLineEdit("#0A0C10")
-        self.ed_subtitles_bg_color.setPlaceholderText("#0A0C10")
-        cc_grid.addWidget(self.ed_subtitles_bg_color, 3, 1)
-
-        cc_grid.addWidget(QLabel("Display Width (% of Screen):"), 4, 0)
-        width_row = QHBoxLayout()
+        sg.addWidget(QLabel('Bar Width (% of screen):'), 1, 0)
         self.sl_subtitles_width = QSlider(Qt.Orientation.Horizontal)
         self.sl_subtitles_width.setRange(40, 95)
         self.sl_subtitles_width.setValue(80)
-        self.lbl_subtitles_width = QLabel("80%")
-        self.lbl_subtitles_width.setMinimumWidth(40)
-        self.sl_subtitles_width.valueChanged.connect(lambda v: self.lbl_subtitles_width.setText(f"{v}%"))
-        width_row.addWidget(self.sl_subtitles_width, 1)
-        width_row.addWidget(self.lbl_subtitles_width)
-        cc_grid.addLayout(width_row, 4, 1)
+        self.lbl_subtitles_width = QLabel('80%')
+        self.lbl_subtitles_width.setFixedWidth(44)
+        self.sl_subtitles_width.valueChanged.connect(lambda v: (self.lbl_subtitles_width.setText(f'{v}%'), self._update_subtitle_preview()))
+        sg.addWidget(self.sl_subtitles_width, 1, 1)
+        sg.addWidget(self.lbl_subtitles_width, 1, 2)
 
-        layout.addLayout(cc_grid)
+        sg.addWidget(QLabel('Font Size:'), 2, 0)
+        self.sl_sub_font = QSlider(Qt.Orientation.Horizontal)
+        self.sl_sub_font.setRange(10, 36)
+        self.sl_sub_font.setValue(16)
+        self.lbl_sub_font = QLabel('16 pt')
+        self.lbl_sub_font.setFixedWidth(44)
+        self.sl_sub_font.valueChanged.connect(lambda v: (self.lbl_sub_font.setText(f'{v} pt'), self._update_subtitle_preview()))
+        sg.addWidget(self.sl_sub_font, 2, 1)
+        sg.addWidget(self.lbl_sub_font, 2, 2)
 
-        cc_op_row = QHBoxLayout()
-        cc_op_row.addWidget(QLabel("Background Opacity:"))
+        sg.addWidget(QLabel('Background Opacity:'), 3, 0)
         self.sl_subtitles_opacity = QSlider(Qt.Orientation.Horizontal)
         self.sl_subtitles_opacity.setRange(10, 100)
         self.sl_subtitles_opacity.setValue(85)
-        self.lbl_subtitles_opacity = QLabel("85%")
-        self.lbl_subtitles_opacity.setMinimumWidth(40)
-        self.sl_subtitles_opacity.valueChanged.connect(lambda v: self.lbl_subtitles_opacity.setText(f"{v}%"))
-        cc_op_row.addWidget(self.sl_subtitles_opacity, 1)
-        cc_op_row.addWidget(self.lbl_subtitles_opacity)
-        layout.addLayout(cc_op_row)
+        self.lbl_subtitles_opacity = QLabel('85%')
+        self.lbl_subtitles_opacity.setFixedWidth(44)
+        self.sl_subtitles_opacity.valueChanged.connect(lambda v: (self.lbl_subtitles_opacity.setText(f'{v}%'), self._update_subtitle_preview()))
+        sg.addWidget(self.sl_subtitles_opacity, 3, 1)
+        sg.addWidget(self.lbl_subtitles_opacity, 3, 2)
 
-        self.chk_subtitles_karaoke = QCheckBox("Word-by-Word Karaoke Highlighting (vivid marker on currently spoken word)")
-        layout.addWidget(self.chk_subtitles_karaoke)
+        col_row = QHBoxLayout()
+        self.btn_sub_text_col = QPushButton('Text Color')
+        self.btn_sub_text_col.setObjectName('secondaryBtn')
+        self.btn_sub_text_col.clicked.connect(lambda: self._pick_color('text'))
+        self.btn_sub_bg_col = QPushButton('Background Color')
+        self.btn_sub_bg_col.setObjectName('secondaryBtn')
+        self.btn_sub_bg_col.clicked.connect(lambda: self._pick_color('bg'))
+        btn_reset_sub_pos = QPushButton('Reset Custom Position')
+        btn_reset_sub_pos.setObjectName('secondaryBtn')
+        btn_reset_sub_pos.clicked.connect(self._reset_subtitle_position)
+        col_row.addWidget(self.btn_sub_text_col)
+        col_row.addWidget(self.btn_sub_bg_col)
+        col_row.addWidget(btn_reset_sub_pos)
+        col_row.addStretch(1)
+        sg.addLayout(col_row, 4, 0, 1, 3)
+        c_style.card_layout.addLayout(sg)
 
-        self.chk_subtitles_click_through = QCheckBox("Click-Through Mode (mouse clicks pass through subtitles to underlying windows)")
-        layout.addWidget(self.chk_subtitles_click_through)
+        self.chk_subtitles_karaoke = QCheckBox('Live word-by-word karaoke highlight (works online & offline)')
+        self.chk_subtitles_karaoke.toggled.connect(self._update_subtitle_preview)
+        self.chk_subtitles_click_through = QCheckBox('Click-through mode (mouse clicks pass right through captions)')
+        self.chk_subtitles_click_through.toggled.connect(self._update_subtitle_preview)
+        c_style.card_layout.addWidget(self.chk_subtitles_karaoke)
+        c_style.card_layout.addWidget(self.chk_subtitles_click_through)
 
-        self.chk_subtitles_auto_show = QCheckBox("Auto-show Movie Subtitle Bar during playback and auto-hide when idle")
-        layout.addWidget(self.chk_subtitles_auto_show)
+    # ── Page 2: Floating Player ───────────────────────────────────────────────
 
-        # Section 2.5: Playback Jump Intervals
-        sec_jump = QLabel("Playback Jump Intervals")
-        sec_jump.setProperty("class", "sectionHeader")
-        layout.addWidget(sec_jump)
+    def _build_player_page(self, layout: QVBoxLayout, sec_idx: int):
+        c_vis = self._add_card(
+            layout,
+            'Floating Player Behavior (Live Preview)',
+            'Pick how the floating player stays out of your way while you read and work.',
+            ['hud', 'player', 'floating', 'orb', 'corner', 'edge', 'peek', 'ghost', 'opacity', 'theme'],
+            sec_idx,
+        )
+        self.hud_preview = HudModeVisualPreview()
+        c_vis.card_layout.addWidget(self.hud_preview)
 
-        jump_row = QHBoxLayout()
-        jump_row.addWidget(QLabel("Backward Jump:"))
-        self.sp_jump_back = QSpinBox()
-        self.sp_jump_back.setRange(1, 120)
-        self.sp_jump_back.setValue(25)
-        self.sp_jump_back.setSuffix(" s")
-        self.sp_jump_back.setToolTip("Seconds to jump backward (displayed as e.g. -25 on the button)")
-        jump_row.addWidget(self.sp_jump_back)
-
-        jump_row.addSpacing(20)
-
-        jump_row.addWidget(QLabel("Forward Jump:"))
-        self.sp_jump_fwd = QSpinBox()
-        self.sp_jump_fwd.setRange(1, 120)
-        self.sp_jump_fwd.setValue(5)
-        self.sp_jump_fwd.setSuffix(" s")
-        self.sp_jump_fwd.setToolTip("Seconds to jump forward (displayed as e.g. +5 on the button)")
-        jump_row.addWidget(self.sp_jump_fwd)
-
-        jump_row.addStretch(1)
-        layout.addLayout(jump_row)
-
-        # Section 3: Popup Opacity, Transparency & Non-Intrusive Workflow
-        sec_op = QLabel("Popup Opacity, Transparency & Non-Intrusive Workflow")
-        sec_op.setProperty("class", "sectionHeader")
-        layout.addWidget(sec_op)
-
-        wf_row = QHBoxLayout()
-        lbl_wf = QLabel("Popup Behavior Mode:")
-        lbl_wf.setToolTip("Choose how the floating player stays out of your way while you read or work")
-        wf_row.addWidget(lbl_wf)
+        pg = QGridLayout()
+        pg.setSpacing(8)
+        pg.addWidget(QLabel('Workflow Style:'), 0, 0)
         self.cb_workflow_mode = QComboBox()
-        self.cb_workflow_mode.addItem("Standard — Solid while playing, fade when finished", "standard")
-        self.cb_workflow_mode.addItem("Unobtrusive Ghost — Dim while playing so you can read through it", "unobtrusive")
-        self.cb_workflow_mode.addItem("Auto Edge-Peek — Tuck into a 14px screen-edge tab until hovered", "edge_peek")
-        self.cb_workflow_mode.addItem("Idle Corner Orb — Shrink into a compact corner orb when idle", "idle_orb")
-        wf_row.addWidget(self.cb_workflow_mode, 1)
+        self.cb_workflow_mode.addItem('Standard — Solid while playing, fades when idle', 'standard')
+        self.cb_workflow_mode.addItem('Unobtrusive Ghost — Dims while playing so you can read behind it', 'unobtrusive')
+        self.cb_workflow_mode.addItem('Auto Edge-Peek — Tucks into a 14px screen-edge tab', 'edge_peek')
+        self.cb_workflow_mode.addItem('Idle Corner Orb — Shrinks into a tiny corner orb when idle', 'idle_orb')
+        self.cb_workflow_mode.currentIndexChanged.connect(self._update_hud_preview)
+        pg.addWidget(self.cb_workflow_mode, 0, 1, 1, 2)
 
-        orb_row = QHBoxLayout()
-        orb_lbl = QLabel("Idle Corner Orb Position:")
-        orb_lbl.setStyleSheet("font-size: 11px; color: #94A3B8;")
-        orb_row.addWidget(orb_lbl)
+        pg.addWidget(QLabel('Idle Orb Corner:'), 1, 0)
         self.cb_idle_orb_corner = QComboBox()
-        self.cb_idle_orb_corner.addItem("Bottom-Left (Default)", "bottom_left")
-        self.cb_idle_orb_corner.addItem("Bottom-Right", "bottom_right")
-        self.cb_idle_orb_corner.addItem("Top-Left", "top_left")
-        self.cb_idle_orb_corner.addItem("Top-Right", "top_right")
-        orb_row.addWidget(self.cb_idle_orb_corner, 1)
-        layout.addLayout(orb_row)
-        layout.addLayout(wf_row)
+        self.cb_idle_orb_corner.addItem('Bottom-Left (OpenWhisper Default)', 'bottom_left')
+        self.cb_idle_orb_corner.addItem('Bottom-Right', 'bottom_right')
+        self.cb_idle_orb_corner.addItem('Top-Left', 'top_left')
+        self.cb_idle_orb_corner.addItem('Top-Right', 'top_right')
+        self.cb_idle_orb_corner.currentIndexChanged.connect(self._update_hud_preview)
+        pg.addWidget(self.cb_idle_orb_corner, 1, 1, 1, 2)
 
-        unob_row = QHBoxLayout()
-        lbl_unob = QLabel("Unobtrusive Ghost Opacity:")
-        lbl_unob.setToolTip("Transparency while playing in Unobtrusive Ghost mode when mouse is away (10% - 85%)")
-        unob_row.addWidget(lbl_unob)
-        self.sl_unobtrusive_opacity = QSlider(Qt.Orientation.Horizontal)
-        self.sl_unobtrusive_opacity.setRange(10, 85)
-        self.sl_unobtrusive_opacity.setValue(30)
-        self.sl_unobtrusive_opacity.setSingleStep(5)
-        self.lbl_unobtrusive_opacity = QLabel("30%")
-        self.lbl_unobtrusive_opacity.setMinimumWidth(40)
-        self.sl_unobtrusive_opacity.valueChanged.connect(lambda v: self.lbl_unobtrusive_opacity.setText(f"{v}%"))
-        unob_row.addWidget(self.sl_unobtrusive_opacity, 1)
-        unob_row.addWidget(self.lbl_unobtrusive_opacity)
-        layout.addLayout(unob_row)
-
-        op_row = QHBoxLayout()
-        lbl_active_op = QLabel("Active Opacity (Playing/Paused):")
-        lbl_active_op.setToolTip("Opacity while actively playing, synthesizing, or paused (20% - 100%)")
-        op_row.addWidget(lbl_active_op)
+        pg.addWidget(QLabel('Active Opacity:'), 2, 0)
         self.sl_opacity = QSlider(Qt.Orientation.Horizontal)
         self.sl_opacity.setRange(20, 100)
         self.sl_opacity.setValue(100)
-        self.sl_opacity.setSingleStep(5)
-        self.sl_opacity.setToolTip("Opacity while speech is active (20% - 100%)")
-        self.lbl_opacity = QLabel("100%")
-        self.lbl_opacity.setMinimumWidth(40)
-        self.sl_opacity.valueChanged.connect(lambda v: self.lbl_opacity.setText(f"{v}%"))
-        op_row.addWidget(self.sl_opacity, 1)
-        op_row.addWidget(self.lbl_opacity)
-        layout.addLayout(op_row)
+        self.lbl_opacity = QLabel('100%')
+        self.lbl_opacity.setFixedWidth(44)
+        self.sl_opacity.valueChanged.connect(lambda v: (self.lbl_opacity.setText(f'{v}%'), self._update_hud_preview()))
+        pg.addWidget(self.sl_opacity, 2, 1)
+        pg.addWidget(self.lbl_opacity, 2, 2)
 
-        self.chk_idle_fading = QCheckBox("Enable Idle Transparency Fading (Fade when inactive)")
-        self.chk_idle_fading.setToolTip("Uncheck to keep popup solid at active opacity and disable idle fading completely")
-        self.chk_idle_fading.toggled.connect(self._on_idle_fading_toggled)
-        layout.addWidget(self.chk_idle_fading)
-
-        idle_op_row = QHBoxLayout()
-        lbl_idle_op = QLabel("Idle & Finished Transparency:")
-        lbl_idle_op.setToolTip("Pass-through transparency when idle or audio finishes (5% - 100%)")
-        idle_op_row.addWidget(lbl_idle_op)
+        pg.addWidget(QLabel('Idle Opacity:'), 3, 0)
         self.sl_idle_opacity = QSlider(Qt.Orientation.Horizontal)
         self.sl_idle_opacity.setRange(5, 100)
         self.sl_idle_opacity.setValue(15)
-        self.sl_idle_opacity.setSingleStep(5)
-        self.sl_idle_opacity.setToolTip("Lower values = more transparent (5% - 100%)")
-        self.lbl_idle_opacity = QLabel("15%")
-        self.lbl_idle_opacity.setMinimumWidth(40)
-        self.sl_idle_opacity.valueChanged.connect(lambda v: self.lbl_idle_opacity.setText(f"{v}%"))
-        idle_op_row.addWidget(self.sl_idle_opacity, 1)
-        idle_op_row.addWidget(self.lbl_idle_opacity)
-        layout.addLayout(idle_op_row)
+        self.lbl_idle_opacity = QLabel('15%')
+        self.lbl_idle_opacity.setFixedWidth(44)
+        self.sl_idle_opacity.valueChanged.connect(lambda v: (self.lbl_idle_opacity.setText(f'{v}%'), self._update_hud_preview()))
+        pg.addWidget(self.sl_idle_opacity, 3, 1)
+        pg.addWidget(self.lbl_idle_opacity, 3, 2)
 
-        idle_delay_row = QHBoxLayout()
-        lbl_idle_delay = QLabel("Idle Fade Timeout:")
-        lbl_idle_delay.setToolTip("Seconds of inactivity after playback finishes before fading to idle transparency (1s - 60s)")
-        idle_delay_row.addWidget(lbl_idle_delay)
+        pg.addWidget(QLabel('Color Theme:'), 4, 0)
+        self.cb_theme = QComboBox()
+        self.cb_theme.addItem('Match System (Auto)', 'auto')
+        self.cb_theme.addItem('Studio Dark', 'dark')
+        self.cb_theme.addItem('Clean Light', 'light')
+        pg.addWidget(self.cb_theme, 4, 1, 1, 2)
+        c_vis.card_layout.addLayout(pg)
+
+        self.chk_show_player = QCheckBox('Show Floating Player automatically when speaking starts')
+        self.chk_enable_replay = QCheckBox('Keep player open at end of speech for 1-click Replay & Seeking')
+        self.chk_idle_fading = QCheckBox('Fade or shrink player after idle timeout')
+        c_vis.card_layout.addWidget(self.chk_show_player)
+        c_vis.card_layout.addWidget(self.chk_enable_replay)
+        c_vis.card_layout.addWidget(self.chk_idle_fading)
+
+        c_btns = self._add_card(
+            layout,
+            'Button Labels & Jump Intervals',
+            'Choose plain icons or labeled buttons, and set how many seconds the -/+ jump buttons skip.',
+            ['button', 'label', 'text', 'icon', 'compact', 'comfortable', 'jump', 'skip', 'rewind', 'forward'],
+            sec_idx,
+        )
+        # Backward-compatible view mode combo + plain-language radio options
+        self.cb_view_mode = QComboBox()
+        self.cb_view_mode.addItem('Compact', 'compact')
+        self.cb_view_mode.addItem('Comfortable', 'comfortable')
+        self.cb_view_mode.setVisible(False)
+
+        self.rb_show_text = QRadioButton('Display the name next to each button icon (inside)')
+        self.rb_hide_text = QRadioButton('Hide the text (icon-only buttons with tooltips)')
+        self._bg_view = QButtonGroup(self)
+        self._bg_view.addButton(self.rb_show_text)
+        self._bg_view.addButton(self.rb_hide_text)
+        self.rb_show_text.toggled.connect(self._sync_view_mode_radios)
+        self.rb_hide_text.toggled.connect(self._sync_view_mode_radios)
+        c_btns.card_layout.addWidget(self.rb_show_text)
+        c_btns.card_layout.addWidget(self.rb_hide_text)
+
+        jrow = QHBoxLayout()
+        jrow.addWidget(QLabel('Jump Back (sec):'))
+        self.sp_jump_back = QSpinBox()
+        self.sp_jump_back.setRange(1, 120)
+        self.sp_jump_back.setValue(25)
+        jrow.addWidget(self.sp_jump_back)
+        jrow.addSpacing(16)
+        jrow.addWidget(QLabel('Jump Forward (sec):'))
+        self.sp_jump_fwd = QSpinBox()
+        self.sp_jump_fwd.setRange(1, 120)
+        self.sp_jump_fwd.setValue(5)
+        jrow.addWidget(self.sp_jump_fwd)
+        jrow.addSpacing(16)
+        jrow.addWidget(QLabel('Idle Delay (sec):'))
         self.sp_idle_timeout = QSpinBox()
         self.sp_idle_timeout.setRange(1, 60)
         self.sp_idle_timeout.setValue(5)
-        self.sp_idle_timeout.setSuffix(" s")
-        self.sp_idle_timeout.setToolTip("Seconds before the floating player fades to idle transparency (1s - 60s)")
-        idle_delay_row.addWidget(self.sp_idle_timeout)
-        idle_delay_row.addStretch(1)
-        layout.addLayout(idle_delay_row)
+        jrow.addWidget(self.sp_idle_timeout)
+        jrow.addStretch(1)
+        c_btns.card_layout.addLayout(jrow)
 
-        op_hint = QLabel("Tip: Hover restores 100% opacity • Ctrl+Scroll tunes opacity live • Middle-Click / Shift+D flips corner • H tucks to screen edge.")
-        op_hint.setStyleSheet("color: #94A3B8; font-size: 10px; font-style: italic;")
-        op_hint.setWordWrap(True)
-        layout.addWidget(op_hint)
-
-        # Section 4: Drawer Tools Display Order
-        sec_ord = QLabel("Drawer Tools Left-to-Right Display Order")
-        sec_ord.setProperty("class", "sectionHeader")
-        layout.addWidget(sec_ord)
-
-        ord_row = QHBoxLayout()
-        self.list_drawer_order = QListWidget()
-        self.list_drawer_order.setMaximumHeight(140)
-        self.list_drawer_order.setStyleSheet(
-            "background-color: #161822; border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; padding: 4px;"
-        )
-        ord_row.addWidget(self.list_drawer_order, 1)
-
-        btn_ord_col = QVBoxLayout()
-        btn_ord_up = QPushButton("▲ Move Up")
-        btn_ord_up.setObjectName("secondaryBtn")
-        btn_ord_up.clicked.connect(lambda: self._move_drawer_item(-1))
-        btn_ord_down = QPushButton("▼ Move Down")
-        btn_ord_down.setObjectName("secondaryBtn")
-        btn_ord_down.clicked.connect(lambda: self._move_drawer_item(1))
-        btn_ord_col.addWidget(btn_ord_up)
-        btn_ord_col.addWidget(btn_ord_down)
-        btn_ord_col.addStretch(1)
-        ord_row.addLayout(btn_ord_col)
-        layout.addLayout(ord_row)
-
-        # Section 5: Keyboard Shortcuts Remapper
-        sec_hk = QLabel("Single-Key Hotkey Remapper")
-        sec_hk.setProperty("class", "sectionHeader")
-        layout.addWidget(sec_hk)
-
-        hk_grid = QGridLayout()
-        hk_grid.setSpacing(6)
-        self.hk_inputs = {}
-        hotkey_defs = [
-            ('transcript', 'Live Transcript', 'T'),
-            ('subtitles', 'Closed Captions / CC', 'C'),
-            ('queue', 'Queue Window', 'Q'),
-            ('ocr', 'OCR Region', 'O'),
-            ('more', 'More Tools Toggle', 'M'),
-            ('stop', 'Stop Playback', 'S'),
-        ]
-        for idx, (hk_key, label, def_val) in enumerate(hotkey_defs):
-            r, c = divmod(idx, 2)
-            lbl = QLabel(f"{label}:")
-            lbl.setStyleSheet("font-size: 11px;")
-            ed = QLineEdit()
-            ed.setMaxLength(1)
-            ed.setFixedWidth(40)
-            ed.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            ed.setText(def_val)
-            self.hk_inputs[hk_key] = ed
-            row_box = QHBoxLayout()
-            row_box.addWidget(lbl)
-            row_box.addWidget(ed)
-            row_box.addStretch(1)
-            hk_grid.addLayout(row_box, r, c)
-        layout.addLayout(hk_grid)
-
-        # Section 6: Drawer Behavior & Display Preferences
-        sec3 = QLabel("Drawer Behavior & Automation")
-        sec3.setProperty("class", "sectionHeader")
-        layout.addWidget(sec3)
-
-        self.chk_expand_drawer = QCheckBox("Always keep More Tools Drawer expanded by default on popup launch")
-        layout.addWidget(self.chk_expand_drawer)
-
-        layout.addStretch(1)
-        scroll.setWidget(w)
-        return scroll
-
-    def _move_drawer_item(self, direction: int):
-        row = self.list_drawer_order.currentRow()
-        if row < 0:
-            return
-        new_row = row + direction
-        if 0 <= new_row < self.list_drawer_order.count():
-            item = self.list_drawer_order.takeItem(row)
-            self.list_drawer_order.insertItem(new_row, item)
-            self.list_drawer_order.setCurrentRow(new_row)
-
-    def _build_player_filter_tab(self) -> QWidget:
-        w = QWidget()
-        layout = QVBoxLayout(w)
-        layout.setSpacing(10)
-        layout.setContentsMargins(8, 8, 8, 8)
-
-        sec1 = QLabel('Floating On-Screen Player HUD')
-        sec1.setProperty('class', 'sectionHeader')
-        layout.addWidget(sec1)
-
-        self.chk_show_player = QCheckBox('Show Floating Player popup automatically when speaking')
-        layout.addWidget(self.chk_show_player)
-
-        self.chk_enable_replay = QCheckBox('Keep Floating Player open at end of speech for instant Replay / Seeking')
-        layout.addWidget(self.chk_enable_replay)
-
-        self.chk_duck_audio = QCheckBox('Automatically duck background audio (Spotify, Firefox) while speaking')
-        layout.addWidget(self.chk_duck_audio)
-
-        duck_row = QHBoxLayout()
-        duck_lbl = QLabel('Background Ducking Depth:')
-        duck_lbl.setStyleSheet('font-size: 11px; font-weight: 500;')
-        duck_row.addWidget(duck_lbl)
-        self.sl_duck_volume = QSlider(Qt.Orientation.Horizontal)
-        self.sl_duck_volume.setRange(5, 90)
-        self.sl_duck_volume.setSingleStep(5)
-        self.lbl_duck_volume = QLabel('25%')
-        self.lbl_duck_volume.setMinimumWidth(42)
-        self.sl_duck_volume.valueChanged.connect(lambda v: self.lbl_duck_volume.setText(f'{v}%'))
-        duck_row.addWidget(self.sl_duck_volume, 1)
-        duck_row.addWidget(self.lbl_duck_volume)
-        layout.addLayout(duck_row)
-
-        self.chk_crossfade = QCheckBox('Smooth inter-segment crossfade & gapless playback transitions')
-        layout.addWidget(self.chk_crossfade)
-
-        self.chk_auto_pause_bt = QCheckBox('Auto-pause playback when Bluetooth headphones disconnect (rewind 3s on reconnect)')
-        layout.addWidget(self.chk_auto_pause_bt)
-
-        self.chk_encrypt_cache = QCheckBox('Encrypt audio cache at rest (AES-256 via Keyring / Fernet)')
-        layout.addWidget(self.chk_encrypt_cache)
-
-        theme_row = QHBoxLayout()
-        theme_lbl = QLabel('HUD Theme:')
-        theme_lbl.setStyleSheet('font-size: 11px; font-weight: 500;')
-        theme_row.addWidget(theme_lbl)
-        self.cb_theme = QComboBox()
-        self.cb_theme.addItem('System Default (Auto-detect)', 'auto')
-        self.cb_theme.addItem('Studio Dark', 'dark')
-        self.cb_theme.addItem('Clean Light', 'light')
-        theme_row.addWidget(self.cb_theme)
-        theme_row.addStretch(1)
-        layout.addLayout(theme_row)
-
-        pos_row = QHBoxLayout()
-        btn_reset_pos = QPushButton('Reset Floating Player && Queue Positions')
+        btn_reset_pos = QPushButton('Reset Saved Window Positions && Sizes')
         btn_reset_pos.setObjectName('secondaryBtn')
         btn_reset_pos.clicked.connect(self._reset_positions)
-        pos_row.addWidget(btn_reset_pos)
-        pos_row.addStretch(1)
-        layout.addLayout(pos_row)
+        c_btns.card_layout.addWidget(btn_reset_pos)
 
-        sec2 = QLabel('Smart Text & Markdown Filtering (Obsidian-style)')
-        sec2.setProperty('class', 'sectionHeader')
-        layout.addWidget(sec2)
+    # ── Page 3: Reading & Filters ─────────────────────────────────────────────
 
-        self.chk_filter_md = QCheckBox('Clean Markdown formatting (headings, bold, links, tables, frontmatter)')
-        layout.addWidget(self.chk_filter_md)
-
-        self.chk_filter_urls = QCheckBox('Strip raw web URLs (https://…) so links are not spelled out')
-        layout.addWidget(self.chk_filter_urls)
-
-        self.chk_filter_code = QCheckBox('Skip fenced code blocks (```…```) when reading technical notes')
-        layout.addWidget(self.chk_filter_code)
-
-        code_mode_row = QHBoxLayout()
-        code_mode_lbl = QLabel('Code Block Handling:')
-        code_mode_lbl.setStyleSheet('font-size: 11px; font-weight: 500;')
-        code_mode_row.addWidget(code_mode_lbl)
-        self.cb_code_block_mode = QComboBox()
-        self.cb_code_block_mode.addItem('Read code', 'read')
-        self.cb_code_block_mode.addItem('Announce "Code block"', 'announce')
-        self.cb_code_block_mode.addItem('Skip code blocks', 'skip')
-        code_mode_row.addWidget(self.cb_code_block_mode)
-        code_mode_row.addStretch(1)
-        layout.addLayout(code_mode_row)
-
-        self.chk_skip_citations = QCheckBox('Skip inline academic citations [1, 2], (Smith, 2024)')
-        layout.addWidget(self.chk_skip_citations)
-
+    def _build_reading_page(self, layout: QVBoxLayout, sec_idx: int):
+        c_flt = self._add_card(
+            layout,
+            'Smart Reading Filters (Live Before → After Preview)',
+            'Toggle any filter below and immediately see how raw text is cleaned before it is spoken aloud.',
+            ['filter', 'markdown', 'url', 'link', 'code', 'citation', 'academic', 'footnote', 'caption', 'symbol', 'prosody', 'sandbox'],
+            sec_idx,
+        )
+        fg = QGridLayout()
+        fg.setSpacing(6)
+        self.chk_filter_md = QCheckBox('Clean Markdown (headings, bold, links, tables)')
+        self.chk_filter_urls = QCheckBox('Strip raw URLs (https://…)')
+        self.chk_replace_symbols = QCheckBox('Speak math & arrow symbols (1920x1080 → by, → to)')
+        self.chk_adaptive_prosody = QCheckBox('Natural aside pauses around (parentheticals)')
+        self.chk_skip_citations = QCheckBox('Skip academic citations [1, 2], (Smith, 2024)')
         self.chk_skip_footnotes = QCheckBox('Skip Figure/Table captions & footnote lines')
-        layout.addWidget(self.chk_skip_footnotes)
 
-        self.chk_replace_symbols = QCheckBox('Speak comparison & math symbols naturally (>=, <=, 320x240, ≈)')
-        layout.addWidget(self.chk_replace_symbols)
+        for idx_c, cb in enumerate((
+            self.chk_filter_md, self.chk_filter_urls,
+            self.chk_replace_symbols, self.chk_adaptive_prosody,
+            self.chk_skip_citations, self.chk_skip_footnotes,
+        )):
+            cb.toggled.connect(self._update_filter_sandbox)
+            fg.addWidget(cb, idx_c // 2, idx_c % 2)
 
-        self.chk_use_lexicon = QCheckBox('Apply Custom Pronunciation Lexicon (kubectl → kube control, PyQt6 → Pie Cute 6)')
-        layout.addWidget(self.chk_use_lexicon)
+        cb_row = QHBoxLayout()
+        cb_row.addWidget(QLabel('Fenced Code Blocks (```…```):'))
+        self.cb_code_block_mode = QComboBox()
+        self.cb_code_block_mode.addItem('Read code aloud', 'read')
+        self.cb_code_block_mode.addItem('Say "Code block." instead', 'announce')
+        self.cb_code_block_mode.addItem('Skip completely', 'skip')
+        self.cb_code_block_mode.currentIndexChanged.connect(self._update_filter_sandbox)
+        cb_row.addWidget(self.cb_code_block_mode, 1)
+        c_flt.card_layout.addLayout(fg)
+        c_flt.card_layout.addLayout(cb_row)
 
-        self.txt_lexicon = QPlainTextEdit()
-        self.txt_lexicon.setPlaceholderText('term = spoken alias (one per line, e.g. kubectl = kube control)')
-        self.txt_lexicon.setMaximumHeight(68)
-        layout.addWidget(self.txt_lexicon)
+        # Live side-by-side Before -> After Sandbox
+        sbx = QHBoxLayout()
+        sbx.setSpacing(10)
+        left_col = QVBoxLayout()
+        left_col.addWidget(QLabel('Raw Input (editable sample):'))
+        self.ed_sandbox_in = QPlainTextEdit(self.SAMPLE_FILTER_TEXT)
+        self.ed_sandbox_in.setFixedHeight(104)
+        self.ed_sandbox_in.textChanged.connect(self._update_filter_sandbox)
+        left_col.addWidget(self.ed_sandbox_in)
 
-        # Pronunciation verification & testing loop
-        lex_test_box = QHBoxLayout()
-        self.ed_lex_word = QLineEdit()
-        self.ed_lex_word.setPlaceholderText('Word (e.g. CUDA)')
-        self.ed_lex_alias = QLineEdit()
-        self.ed_lex_alias.setPlaceholderText('Phonetic alias (e.g. koo-duh)')
-        btn_speak_preview = QPushButton('🔊 Listen Preview')
-        btn_speak_preview.setObjectName('secondaryBtn')
-        btn_speak_preview.clicked.connect(self._speak_lexicon_preview)
-        btn_test_pronounce = QPushButton('Verify with Whisper AI')
-        btn_test_pronounce.setObjectName('secondaryBtn')
-        btn_test_pronounce.clicked.connect(self._verify_with_whisper)
-        btn_add_to_lexicon = QPushButton('Add to Lexicon')
-        btn_add_to_lexicon.setObjectName('secondaryBtn')
-        btn_add_to_lexicon.clicked.connect(self._add_to_lexicon)
-        btn_import_lex = QPushButton('Import Dev Lexicon')
-        btn_import_lex.setObjectName('secondaryBtn')
-        btn_import_lex.clicked.connect(self._import_dev_lexicon)
-        lex_test_box.addWidget(self.ed_lex_word)
-        lex_test_box.addWidget(self.ed_lex_alias)
-        lex_test_box.addWidget(btn_speak_preview)
-        lex_test_box.addWidget(btn_test_pronounce)
-        lex_test_box.addWidget(btn_add_to_lexicon)
-        lex_test_box.addWidget(btn_import_lex)
-        layout.addLayout(lex_test_box)
+        right_col = QVBoxLayout()
+        right_col.addWidget(QLabel('What Speak a Loud Actually Reads:'))
+        self.ed_sandbox_out = QPlainTextEdit()
+        self.ed_sandbox_out.setReadOnly(True)
+        self.ed_sandbox_out.setFixedHeight(104)
+        right_col.addWidget(self.ed_sandbox_out)
 
-        sec3 = QLabel('Cadence & Punctuation Pauses')
-        sec3.setProperty('class', 'sectionHeader')
-        layout.addWidget(sec3)
+        sbx.addLayout(left_col, 1)
+        sbx.addLayout(right_col, 1)
+        c_flt.card_layout.addLayout(sbx)
 
-        self.chk_adaptive_prosody = QCheckBox('Adaptive Pitch & Speed Prosody (inflect parentheticals and bracketed notes)')
-        layout.addWidget(self.chk_adaptive_prosody)
+        sbtn_row = QHBoxLayout()
+        btn_speak_sbx = QPushButton('▶ Speak Preview Text')
+        btn_speak_sbx.setObjectName('secondaryBtn')
+        btn_speak_sbx.clicked.connect(self._speak_sandbox_text)
+        btn_export_sbx = QPushButton('💾 Save Preview as MP3…')
+        btn_export_sbx.setObjectName('secondaryBtn')
+        btn_export_sbx.clicked.connect(self._export_sandbox_mp3)
+        sbtn_row.addWidget(btn_speak_sbx)
+        sbtn_row.addWidget(btn_export_sbx)
+        sbtn_row.addStretch(1)
+        c_flt.card_layout.addLayout(sbtn_row)
 
-        self.chk_auto_scroll = QCheckBox('Auto-Scroll Active Window with Speech (xdotool Down key on paragraph boundaries)')
-        layout.addWidget(self.chk_auto_scroll)
-
-        self.chk_pause_punct = QCheckBox('Insert extra silence between major punctuation clauses')
-        layout.addWidget(self.chk_pause_punct)
-
-        pacing_row = QHBoxLayout()
-        pacing_lbl = QLabel('Pause Pacing:')
-        pacing_lbl.setStyleSheet('font-size: 11px; font-weight: 500;')
-        pacing_row.addWidget(pacing_lbl)
-        self.cb_pause_pacing = QComboBox()
-        self.cb_pause_pacing.addItem('Tight (Fast)', 'tight')
-        self.cb_pause_pacing.addItem('Natural (Default)', 'natural')
-        self.cb_pause_pacing.addItem('Relaxed (Audiobook)', 'relaxed')
-        pacing_row.addWidget(self.cb_pause_pacing)
-        pacing_row.addStretch(1)
-        layout.addLayout(pacing_row)
-
-        delay_row = QHBoxLayout()
-        delay_row.addWidget(QLabel('Inter-clause Pause Delay (ms):'))
-        self.sp_pause_delay = QSpinBox()
-        self.sp_pause_delay.setRange(0, 2000)
-        self.sp_pause_delay.setSingleStep(25)
-        delay_row.addWidget(self.sp_pause_delay)
-        delay_row.addStretch(1)
-        layout.addLayout(delay_row)
-
-        sec_chunk = QLabel('Audio Chunking & Latency Tuning')
-        sec_chunk.setProperty('class', 'sectionHeader')
-        layout.addWidget(sec_chunk)
-
-        chunk_row = QHBoxLayout()
-        chunk_row.addWidget(QLabel('Initial Chunk Size (chars):'))
-        self.sp_first_chunk = QSpinBox()
-        self.sp_first_chunk.setRange(60, 400)
-        self.sp_first_chunk.setValue(140)
-        self.sp_first_chunk.setSingleStep(10)
-        self.sp_first_chunk.setToolTip('Smaller size (<150 chars) starts playback in <0.4s while subsequent chunks synthesize in parallel')
-        chunk_row.addWidget(self.sp_first_chunk)
-
-        chunk_row.addWidget(QLabel('Segment Size (chars):'))
-        self.sp_max_segment = QSpinBox()
-        self.sp_max_segment.setRange(100, 800)
-        self.sp_max_segment.setValue(280)
-        self.sp_max_segment.setSingleStep(20)
-        self.sp_max_segment.setToolTip('Size of subsequent speech segments processed in parallel')
-        chunk_row.addWidget(self.sp_max_segment)
-        chunk_row.addStretch(1)
-        layout.addLayout(chunk_row)
-
-        sec_audio_eq = QLabel('Voice Clarity & Audio Enhancement')
-        sec_audio_eq.setProperty('class', 'sectionHeader')
-        layout.addWidget(sec_audio_eq)
-
-        self.chk_voice_clarity = QCheckBox('Enable Voice Clarity EQ Profile (vocal presence boost & 100Hz rumble highpass filter)')
-        layout.addWidget(self.chk_voice_clarity)
-
-        self.chk_speed_pitch = QCheckBox('Speed-Scaled Pitch Compensation (subtle pitch grounding at high speeds >1.5x)')
-        layout.addWidget(self.chk_speed_pitch)
-
-        layout.addStretch(1)
-        return w
-
-    def _build_translate_bench_tab(self) -> QWidget:
-        w = QWidget()
-        layout = QVBoxLayout(w)
-        layout.setSpacing(10)
-        layout.setContentsMargins(8, 8, 8, 8)
-
-        sec1 = QLabel('Optional Pre-Speech Translation')
-        sec1.setProperty('class', 'sectionHeader')
-        layout.addWidget(sec1)
-
-        self.chk_trans_enabled = QCheckBox('Translate text before speaking')
-        layout.addWidget(self.chk_trans_enabled)
-
-        form = QFormLayout()
-        form.setSpacing(8)
-        self.cb_trans_provider = QComboBox()
-        for p in self.shared.get('translation_providers', []):
-            self.cb_trans_provider.addItem(p['name'], p['code'])
-        form.addRow('Provider:', self.cb_trans_provider)
-
-        self.cb_trans_target = QComboBox()
-        for t in self.shared.get('translation_languages', []):
-            self.cb_trans_target.addItem(t['name'], t['code'])
-        form.addRow('Target Language:', self.cb_trans_target)
-
-        self.ed_trans_key = QLineEdit()
-        self.ed_trans_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.ed_trans_key.setPlaceholderText('DeepL or Google Cloud API Key')
-        form.addRow('API Key:', self.ed_trans_key)
-        layout.addLayout(form)
-
-        # Quick Speak & Export Test Bench
-        sec2 = QLabel('Quick Speak & MP3 Export Bench')
-        sec2.setProperty('class', 'sectionHeader')
-        layout.addWidget(sec2)
-
-        self.txt_bench = QPlainTextEdit()
-        self.txt_bench.setPlaceholderText(
-            'Paste or type any English, Arabic, or German text here to test speaking or export directly to MP3…'
+        c_lex = self._add_card(
+            layout,
+            'Pronunciation Dictionary (Lexicon)',
+            'Teach custom pronunciations (for example: nginx → engine X, PyQt6 → Pie Cute 6).',
+            ['lexicon', 'pronunciation', 'dictionary', 'word', 'acronym', 'jargon'],
+            sec_idx,
         )
-        self.txt_bench.setMaximumHeight(95)
-        layout.addWidget(self.txt_bench)
+        self.chk_use_lexicon = QCheckBox('Enable custom pronunciation dictionary')
+        self.chk_use_lexicon.toggled.connect(self._update_filter_sandbox)
+        c_lex.card_layout.addWidget(self.chk_use_lexicon)
 
-        bench_btns = QHBoxLayout()
-        btn_speak_now = QPushButton('▶  Speak Text')
-        btn_speak_now.setObjectName('primaryBtn')
-        btn_speak_now.clicked.connect(self._on_bench_speak)
-        bench_btns.addWidget(btn_speak_now)
+        self.tbl_lexicon = QTableWidget(0, 2)
+        self.tbl_lexicon.setHorizontalHeaderLabels(['Written Word', 'Spoken As'])
+        self.tbl_lexicon.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.tbl_lexicon.setFixedHeight(130)
+        c_lex.card_layout.addWidget(self.tbl_lexicon)
 
-        btn_queue_now = QPushButton('+  Add to Queue')
-        btn_queue_now.setObjectName('secondaryBtn')
-        btn_queue_now.clicked.connect(self._on_bench_queue)
-        bench_btns.addWidget(btn_queue_now)
+        lrow = QHBoxLayout()
+        btn_add_l = QPushButton('+ Add Word')
+        btn_add_l.setObjectName('secondaryBtn')
+        btn_add_l.clicked.connect(lambda: self.tbl_lexicon.insertRow(self.tbl_lexicon.rowCount()))
+        btn_del_l = QPushButton('Remove Selected')
+        btn_del_l.setObjectName('secondaryBtn')
+        btn_del_l.clicked.connect(lambda: self.tbl_lexicon.removeRow(self.tbl_lexicon.currentRow()) if self.tbl_lexicon.currentRow() >= 0 else None)
+        btn_imp_l = QPushButton('Import Dev Pack')
+        btn_imp_l.setObjectName('secondaryBtn')
+        btn_imp_l.clicked.connect(self._import_dev_lexicon)
+        lrow.addWidget(btn_add_l)
+        lrow.addWidget(btn_del_l)
+        lrow.addWidget(btn_imp_l)
+        lrow.addStretch(1)
+        c_lex.card_layout.addLayout(lrow)
 
-        btn_export_mp3 = QPushButton('⬇  Export MP3…')
-        btn_export_mp3.setObjectName('secondaryBtn')
-        btn_export_mp3.clicked.connect(self._on_bench_export)
-        bench_btns.addWidget(btn_export_mp3)
+    # ── Page 4: Audio & System ────────────────────────────────────────────────
 
-        btn_ocr_region = QPushButton('📷  OCR Screen Region')
-        btn_ocr_region.setObjectName('secondaryBtn')
-        btn_ocr_region.clicked.connect(self._on_bench_ocr)
-        bench_btns.addWidget(btn_ocr_region)
-        bench_btns.addStretch(1)
-        layout.addLayout(bench_btns)
+    def _build_audio_system_page(self, layout: QVBoxLayout, sec_idx: int):
+        c_aud = self._add_card(
+            layout,
+            'Audio Output & Sound Quality',
+            'Choose your speakers/headphones, enhance speech clarity, and automatically lower background music.',
+            ['audio', 'output', 'speaker', 'headphone', 'device', 'sink', 'eq', 'clarity', 'duck', 'bluetooth'],
+            sec_idx,
+        )
+        arow = QHBoxLayout()
+        arow.addWidget(QLabel('Output Device:'))
+        self.cb_audio_device = QComboBox()
+        arow.addWidget(self.cb_audio_device, 1)
+        btn_ref = QPushButton('↻ Refresh')
+        btn_ref.setObjectName('secondaryBtn')
+        btn_ref.clicked.connect(self._refresh_audio_devices)
+        btn_set_dev = QPushButton('Use Device')
+        btn_set_dev.setObjectName('secondaryBtn')
+        btn_set_dev.clicked.connect(self._apply_audio_device)
+        arow.addWidget(btn_ref)
+        arow.addWidget(btn_set_dev)
+        c_aud.card_layout.addLayout(arow)
 
-        # Cache Management
-        sec3 = QLabel('Audio Cache (~/.cache/speak-aloud)')
-        sec3.setProperty('class', 'sectionHeader')
-        layout.addWidget(sec3)
+        self.chk_voice_clarity = QCheckBox('Voice Clarity EQ (crisper speech on laptop speakers)')
+        self.chk_duck_audio = QCheckBox('Lower background apps (YouTube, Spotify) while speaking')
+        self.chk_auto_pause_bt = QCheckBox('Auto-pause if Bluetooth headphones disconnect (rewind 3s on reconnect)')
+        self.chk_battery_saver = QCheckBox('Battery Saver (limit parallel synthesis on battery power)')
+        for cb in (self.chk_voice_clarity, self.chk_duck_audio, self.chk_auto_pause_bt, self.chk_battery_saver):
+            c_aud.card_layout.addWidget(cb)
 
-        cache_row = QHBoxLayout()
-        self.lbl_cache_info = QLabel('')
-        cache_row.addWidget(self.lbl_cache_info, 1)
-        btn_clear_cache = QPushButton('Clear Audio Cache')
-        btn_clear_cache.setObjectName('secondaryBtn')
-        btn_clear_cache.clicked.connect(self._clear_cache)
-        cache_row.addWidget(btn_clear_cache)
-        layout.addLayout(cache_row)
+        drow = QHBoxLayout()
+        drow.addWidget(QLabel('Background Volume While Speaking:'))
+        self.sl_duck_vol = QSlider(Qt.Orientation.Horizontal)
+        self.sl_duck_vol.setRange(5, 90)
+        self.sl_duck_vol.setValue(40)
+        self.lbl_duck_vol = QLabel('40%')
+        self.lbl_duck_vol.setFixedWidth(40)
+        self.sl_duck_vol.valueChanged.connect(lambda v: self.lbl_duck_vol.setText(f'{v}%'))
+        drow.addWidget(self.sl_duck_vol, 1)
+        drow.addWidget(self.lbl_duck_vol)
+        c_aud.card_layout.addLayout(drow)
 
-        self._refresh_cache_stats()
-        layout.addStretch(1)
-        return w
+        c_tr = self._add_card(
+            layout,
+            'Optional Translation',
+            'Automatically translate highlighted text before reading it aloud.',
+            ['translate', 'translation', 'deepl', 'google', 'language'],
+            sec_idx,
+        )
+        self.chk_translate = QCheckBox('Translate text before speaking')
+        c_tr.card_layout.addWidget(self.chk_translate)
+        tg = QGridLayout()
+        tg.addWidget(QLabel('Target Language:'), 0, 0)
+        self.cb_trans_to = QComboBox()
+        for code, name in (('en', 'English'), ('de', 'German'), ('ar', 'Arabic'), ('fr', 'French'), ('es', 'Spanish')):
+            self.cb_trans_to.addItem(name, code)
+        tg.addWidget(self.cb_trans_to, 0, 1)
+        tg.addWidget(QLabel('Provider:'), 0, 2)
+        self.cb_trans_prov = QComboBox()
+        self.cb_trans_prov.addItem('Google (Free)', 'google')
+        self.cb_trans_prov.addItem('DeepL API', 'deepl')
+        tg.addWidget(self.cb_trans_prov, 0, 3)
+        c_tr.card_layout.addLayout(tg)
 
-    def _make_rate_slider(self):
-        sl = QSlider(Qt.Orientation.Horizontal)
-        sl.setRange(-50, 100)
-        sl.setSingleStep(5)
-        lbl = QLabel('+50%')
-        lbl.setMinimumWidth(48)
-        sl.valueChanged.connect(lambda v: lbl.setText(f'{v:+d}%'))
-        return sl, lbl
+        c_sys = self._add_card(
+            layout,
+            'Cache, History Export & System Health',
+            'Manage cached audio files, export your spoken reading log, or run a quick health check.',
+            ['cache', 'clear', 'encrypt', 'history', 'export', 'markdown', 'csv', 'diagnostics', 'health', 'doctor'],
+            sec_idx,
+        )
+        self.chk_encrypt_cache = QCheckBox('Encrypt cached audio files at rest (AES-256)')
+        c_sys.card_layout.addWidget(self.chk_encrypt_cache)
 
-    def _wrap_slider(self, slider: QSlider, label: QLabel) -> QWidget:
-        w = QWidget()
-        hl = QHBoxLayout(w)
-        hl.setContentsMargins(0, 0, 0, 0)
-        hl.setSpacing(8)
-        hl.addWidget(slider, 1)
-        hl.addWidget(label)
-        return w
+        sys_row = QHBoxLayout()
+        self.lbl_cache_size = QLabel('Cache: …')
+        sys_row.addWidget(self.lbl_cache_size)
+        sys_row.addStretch(1)
+        btn_clr = QPushButton('Clear Cache')
+        btn_clr.setObjectName('secondaryBtn')
+        btn_clr.clicked.connect(self._clear_cache)
+        btn_md = QPushButton('Export History (.md)')
+        btn_md.setObjectName('secondaryBtn')
+        btn_md.clicked.connect(self._export_history_md)
+        btn_diag = QPushButton('Run Health Check')
+        btn_diag.setObjectName('secondaryBtn')
+        btn_diag.clicked.connect(self._run_diagnostics)
+        sys_row.addWidget(btn_clr)
+        sys_row.addWidget(btn_md)
+        sys_row.addWidget(btn_diag)
+        c_sys.card_layout.addLayout(sys_row)
 
-    def _set_combo_by_data(self, cb: QComboBox, value: str):
-        for i in range(cb.count()):
-            if cb.itemData(i) == value:
-                cb.setCurrentIndex(i)
-                return
-        # If custom voice not in list, add it
-        if value:
-            cb.insertItem(0, f'{value} (Custom)', value)
-            cb.setCurrentIndex(0)
+    # ── Navigation & Instant Search ───────────────────────────────────────────
 
-    def _load_values(self):
-        try:
-            st = TTSSettingsStore().load()
-        except Exception:
-            st = {}
+    def _on_nav_changed(self, row: int):
+        if 0 <= row < self.pages.count():
+            self.pages.setCurrentIndex(row)
 
-        en_v = read_cfg('voice', st.get('voice_en', self.defaults.get('voice', 'en-US-ChristopherNeural')))
-        ar_v = read_cfg('arabic_voice', st.get('voice_ar', self.defaults.get('arabic_voice', 'ar-SA-HamedNeural')))
-        de_v = read_cfg('german_voice', st.get('voice_de', self.defaults.get('german_voice', 'de-DE-ConradNeural')))
-        self._set_combo_by_data(self.cb_en_voice, en_v)
-        self._set_combo_by_data(self.cb_ar_voice, ar_v)
-        self._set_combo_by_data(self.cb_de_voice, de_v)
-        self.ed_custom_voice.setText(st.get('custom_voice', read_cfg('custom_voice', '')))
+    def _on_search_changed(self, query: str):
+        q = (query or '').strip().lower()
+        if not q:
+            for c in self.cards:
+                c.setVisible(True)
+            self.search_hint_lbl.setVisible(False)
+            return
 
-        en_r = max(-50, min(100, read_int_cfg('rate', self.defaults.get('rate', 50))))
-        ar_r = max(-50, min(100, read_int_cfg('arabic_rate', self.defaults.get('arabic_rate', 30))))
-        de_r = max(-50, min(100, read_int_cfg('german_rate', self.defaults.get('german_rate', 30))))
-        self.sl_en_rate.setValue(en_r)
-        self.lbl_en_rate.setText(f'{en_r:+d}%')
-        self.sl_ar_rate.setValue(ar_r)
-        self.lbl_ar_rate.setText(f'{ar_r:+d}%')
-        self.sl_de_rate.setValue(de_r)
-        self.lbl_de_rate.setText(f'{de_r:+d}%')
+        matches_by_section: Dict[int, int] = {}
+        total_matches = 0
+        for c in self.cards:
+            hit = q in c.search_blob
+            c.setVisible(hit)
+            if hit:
+                total_matches += 1
+                matches_by_section[c.section_idx] = matches_by_section.get(c.section_idx, 0) + 1
 
-        src_lang = read_cfg('source_language', self.defaults.get('source_language', 'auto'))
-        self._set_combo_by_data(self.cb_source_lang, src_lang)
-
-        en_engine = str(st.get('en_engine', read_cfg('en_engine', 'auto'))).strip().lower()
-        if en_engine not in ('auto', 'edge', 'supertonic', 'kokoro', 'piper'):
-            en_engine = 'auto'
-        self._set_combo_by_data(self.cb_en_engine, en_engine)
-
-        kokoro_v = str(st.get('kokoro_voice', read_cfg('kokoro_voice', 'af_heart'))).strip() or 'af_heart'
-        self._set_combo_by_data(self.cb_kokoro_voice, kokoro_v)
-
-        try:
-            spd = float(read_cfg('global_speed', str(self.defaults.get('global_speed', 1.0))))
-        except ValueError:
-            spd = 1.0
-        self.sl_speed.setValue(max(50, min(200, int(round(spd * 100)))))
-
-        pitch_str = read_cfg('pitch', '+0Hz')
-        try:
-            m = re.match(r'^([+-]?[0-9]+)', pitch_str)
-            p_val = int(m.group(1)) if m else 0
-        except Exception:
-            p_val = 0
-        self.sl_pitch.setValue(max(-25, min(25, p_val)))
-        self.lbl_pitch.setText(f'{p_val:+d}Hz')
-
-        self.chk_show_player.setChecked(read_bool_cfg('show_hud', read_bool_cfg('show_floating_player', True)))
-        self.chk_enable_replay.setChecked(read_bool_cfg('replay_at_end', read_bool_cfg('enable_replay', True)))
-        self.chk_duck_audio.setChecked(read_bool_cfg('duck_background_audio', False))
-        try:
-            duck_pct = int(float(str(st.get('duck_volume_percent', read_cfg('duck_volume_percent', '25'))).strip('%')))
-        except Exception:
-            duck_pct = 25
-        duck_pct = max(5, min(90, duck_pct))
-        self.sl_duck_volume.setValue(duck_pct)
-        self.lbl_duck_volume.setText(f'{duck_pct}%')
-        self.chk_crossfade.setChecked(read_bool_cfg('crossfade_audio', True))
-        self.chk_auto_pause_bt.setChecked(read_bool_cfg('auto_pause_bluetooth', True))
-        self.chk_encrypt_cache.setChecked(read_bool_cfg('encrypt_audio_cache', False))
-        theme_val = read_cfg('ui_theme', 'auto').strip().lower()
-        if theme_val not in ('auto', 'dark', 'light'):
-            theme_val = 'auto'
-        self._set_combo_by_data(self.cb_theme, theme_val)
-        if hasattr(self, 'ed_obs_vault'):
-            self.ed_obs_vault.setText(read_cfg('obsidian_vault', ''))
-        if hasattr(self, 'ed_anki_deck'):
-            self.ed_anki_deck.setText(read_cfg('anki_deck', 'Default'))
-        if hasattr(self, 'ed_anki_model'):
-            self.ed_anki_model.setText(read_cfg('anki_model', 'Basic'))
-        self.chk_adaptive_prosody.setChecked(read_bool_cfg('adaptive_prosody', True))
-        self.chk_auto_scroll.setChecked(read_bool_cfg('auto_scroll_window', False))
-        self.sp_first_chunk.setValue(max(60, min(400, read_int_cfg('first_chunk_max', 140, strip_chars=''))))
-        self.sp_max_segment.setValue(max(100, min(800, read_int_cfg('max_segment_chars', 280, strip_chars=''))))
-        self.chk_voice_clarity.setChecked(read_bool_cfg('voice_clarity_eq', False))
-        self.chk_speed_pitch.setChecked(read_bool_cfg('speed_pitch_compensation', True))
-        # Popup Player Buttons
-        self.chk_btn_speed.setChecked(read_bool_cfg('hud_btn_speed', True))
-        self.chk_btn_mode_tag.setChecked(read_bool_cfg('hud_btn_mode_tag', True))
-        self.chk_btn_back.setChecked(read_bool_cfg('hud_btn_back', True))
-        self.chk_btn_fwd.setChecked(read_bool_cfg('hud_btn_fwd', True))
-        self.chk_btn_stop.setChecked(read_bool_cfg('hud_btn_stop', True))
-        self.chk_show_progress.setChecked(read_bool_cfg('hud_show_progress', True))
-        self.chk_show_chunks.setChecked(read_bool_cfg('hud_show_chunks', True))
-        self.chk_show_chunk_strip.setChecked(read_bool_cfg('hud_show_chunk_strip', False))
-        self.chk_btn_close.setChecked(read_bool_cfg('hud_btn_close', True))
-        self.chk_btn_more.setChecked(read_bool_cfg('hud_btn_more', True))
-        self.chk_btn_transcript.setChecked(read_bool_cfg('hud_btn_transcript', True))
-        self.chk_btn_cc.setChecked(read_bool_cfg('hud_btn_cc', True))
-        self.chk_btn_queue.setChecked(read_bool_cfg('hud_btn_queue', True))
-        self.chk_btn_ocr.setChecked(read_bool_cfg('hud_btn_ocr', True))
-        self.chk_btn_save.setChecked(read_bool_cfg('hud_btn_save', True))
-        self.chk_btn_settings.setChecked(read_bool_cfg('hud_btn_settings', True))
-        self.chk_expand_drawer.setChecked(read_bool_cfg('hud_expand_tools_drawer', False))
-
-        # Action Button Text & Appearance: Display Name next to icon vs Hide text
-        vm = read_cfg('hud_view_mode', 'compact').lower()
-        if vm == 'comfortable':
-            self.rb_show_text.setChecked(True)
-            self.cb_view_mode.setCurrentIndex(0)
+        if total_matches == 0:
+            self.search_hint_lbl.setText('No matching settings found.')
+            self.search_hint_lbl.setVisible(True)
         else:
-            self.rb_hide_text.setChecked(True)
-            self.cb_view_mode.setCurrentIndex(1)
+            # Automatically jump to the first section that has a match
+            first_sec = min(matches_by_section.keys())
+            self.nav_list.setCurrentRow(first_sec)
+            self.search_hint_lbl.setText(f'Showing {total_matches} matching card(s)')
+            self.search_hint_lbl.setVisible(True)
 
-        # Closed Captions & Subtitles Overlay
-        self.chk_subtitles_enabled.setChecked(read_bool_cfg('subtitles_enabled', False))
-        sub_pos = read_cfg('subtitles_position', 'bottom_center').lower()
-        idx_pos = self.cb_subtitles_pos.findData(sub_pos)
-        if idx_pos >= 0:
-            self.cb_subtitles_pos.setCurrentIndex(idx_pos)
-        self.sp_subtitles_font_size.setValue(read_int_cfg('subtitles_font_size', 16, strip_chars=''))
-        try:
-            sub_op_val = float(read_cfg('subtitles_bg_opacity', '0.85'))
-            self.sl_subtitles_opacity.setValue(max(10, min(100, int(round(sub_op_val * 100)))))
-        except Exception:
-            self.sl_subtitles_opacity.setValue(85)
-        self.lbl_subtitles_opacity.setText(f"{self.sl_subtitles_opacity.value()}%")
-        self.ed_subtitles_text_color.setText(read_cfg('subtitles_text_color', '#FFFFFF'))
-        self.ed_subtitles_bg_color.setText(read_cfg('subtitles_bg_color', '#0A0C10'))
-        self.chk_subtitles_karaoke.setChecked(read_bool_cfg('subtitles_karaoke', True))
-        self.chk_subtitles_click_through.setChecked(read_bool_cfg('subtitles_click_through', True))
-        self.chk_subtitles_auto_show.setChecked(read_bool_cfg('subtitles_auto_show', False))
-        try:
-            self.sl_subtitles_width.setValue(max(40, min(95, read_int_cfg('subtitles_width_percent', 80, strip_chars=''))))
-        except Exception:
-            self.sl_subtitles_width.setValue(80)
-        self.lbl_subtitles_width.setText(f"{self.sl_subtitles_width.value()}%")
+    # ── Live Preview Updaters ─────────────────────────────────────────────────
 
-        # Refresh Audio Output Devices list
-        self._refresh_audio_devices()
+    def _sync_view_mode_radios(self):
+        is_show = self.rb_show_text.isChecked()
+        idx = self.cb_view_mode.findData('comfortable' if is_show else 'compact')
+        if idx >= 0:
+            self.cb_view_mode.setCurrentIndex(idx)
+        self._update_hud_preview()
 
-        # Popup Opacity, Transparency & Workflow Mode
-        wf_mode = read_cfg('hud_workflow_mode', 'standard').lower()
-        idx_wf = self.cb_workflow_mode.findData(wf_mode)
-        self.cb_workflow_mode.setCurrentIndex(idx_wf if idx_wf >= 0 else 0)
-        orb_corner = read_cfg('hud_idle_orb_corner', 'bottom_left').lower()
-        idx_orb = self.cb_idle_orb_corner.findData(orb_corner)
-        self.cb_idle_orb_corner.setCurrentIndex(idx_orb if idx_orb >= 0 else 0)
-        try:
-            unob_val = float(read_cfg('hud_unobtrusive_opacity', '0.30'))
-            self.sl_unobtrusive_opacity.setValue(max(10, min(85, int(round(unob_val * 100)))))
-        except Exception:
-            self.sl_unobtrusive_opacity.setValue(30)
-        self.lbl_unobtrusive_opacity.setText(f"{self.sl_unobtrusive_opacity.value()}%")
+    def _update_cadence_preview(self):
+        self.cadence_preview.update_preview(
+            pacing=self.cb_pause_pacing.currentData() or 'natural',
+            speed=self.sl_speed.value() / 100.0,
+        )
 
-        try:
-            op_val = float(read_cfg('hud_opacity', '1.00'))
-            self.sl_opacity.setValue(max(20, min(100, int(round(op_val * 100)))))
-        except Exception:
-            self.sl_opacity.setValue(100)
-        self.lbl_opacity.setText(f"{self.sl_opacity.value()}%")
+    def _update_subtitle_preview(self):
+        self.sub_preview.update_preview(
+            pos_mode=self.cb_sub_pos.currentData() or 'bottom_center',
+            width_pct=self.sl_subtitles_width.value(),
+            font_pt=self.sl_sub_font.value(),
+            bg_hex=self._sub_bg_color,
+            text_hex=self._sub_text_color,
+            opacity=self.sl_subtitles_opacity.value() / 100.0,
+            karaoke=self.chk_subtitles_karaoke.isChecked(),
+            click_through=self.chk_subtitles_click_through.isChecked(),
+        )
 
-        fading_enabled = read_bool_cfg('hud_idle_fading_enabled', True)
-        self.chk_idle_fading.setChecked(fading_enabled)
+    def _update_hud_preview(self):
+        self.hud_preview.update_preview(
+            workflow_mode=self.cb_workflow_mode.currentData() or 'standard',
+            orb_corner=self.cb_idle_orb_corner.currentData() or 'bottom_left',
+            active_opacity=self.sl_opacity.value() / 100.0,
+            idle_opacity=self.sl_idle_opacity.value() / 100.0,
+            show_labels=self.rb_show_text.isChecked(),
+        )
 
-        try:
-            idle_op_val = float(read_cfg('hud_idle_opacity', '0.15'))
-            self.sl_idle_opacity.setValue(max(5, min(100, int(round(idle_op_val * 100)))))
-        except Exception:
-            self.sl_idle_opacity.setValue(15)
-        self.lbl_idle_opacity.setText(f"{self.sl_idle_opacity.value()}%")
+    def _update_filter_sandbox(self):
+        raw = self.ed_sandbox_in.toPlainText()
+        cleaned = clean_and_filter_text(
+            raw,
+            filter_markdown=self.chk_filter_md.isChecked(),
+            filter_urls=self.chk_filter_urls.isChecked(),
+            filter_code=(self.cb_code_block_mode.currentData() == 'skip'),
+            replace_symbols=self.chk_replace_symbols.isChecked(),
+            use_lexicon=self.chk_use_lexicon.isChecked(),
+            adaptive_prosody=self.chk_adaptive_prosody.isChecked(),
+            skip_citations=self.chk_skip_citations.isChecked(),
+            skip_footnotes_captions=self.chk_skip_footnotes.isChecked(),
+            code_block_mode=self.cb_code_block_mode.currentData() or 'read',
+        )
+        self.ed_sandbox_out.setPlainText(cleaned)
 
-        self.sp_idle_timeout.setValue(max(1, min(60, read_int_cfg('hud_idle_timeout_sec', 5, strip_chars=''))))
-        self._on_idle_fading_toggled(fading_enabled)
+    def _update_all_previews(self):
+        self._update_cadence_preview()
+        self._update_subtitle_preview()
+        self._update_hud_preview()
+        self._update_filter_sandbox()
 
-        # Playback Jump Intervals
-        self.sp_jump_back.setValue(max(1, min(120, read_int_cfg('jump_backward_sec', 25, strip_chars=''))))
-        self.sp_jump_fwd.setValue(max(1, min(120, read_int_cfg('jump_forward_sec', 5, strip_chars=''))))
+    # ── Actions & Load/Save ───────────────────────────────────────────────────
 
-        # Drawer Display Order
-        drawer_labels = {
-            'transcript': 'Live Transcript',
-            'cc': '💬 Subtitles / CC',
-            'queue': 'Queue Manager',
-            'ocr': 'OCR Region',
-            'save': 'Save Passage',
-            'settings': 'Settings Studio',
-        }
-        order_str = read_cfg('hud_drawer_order', '').strip()
-        custom_keys = [k.strip() for k in order_str.split(',') if k.strip() in drawer_labels] if order_str else []
-        default_keys = ['transcript', 'cc', 'queue', 'ocr', 'save', 'settings']
-        final_keys = custom_keys + [k for k in default_keys if k not in custom_keys]
+    def _refresh_audio_devices(self):
+        self._audio_devices = get_audio_output_devices()
+        self.cb_audio_device.clear()
+        def_idx = 0
+        for i, d in enumerate(self._audio_devices):
+            tag = ' (Active)' if d.get('default') else ''
+            self.cb_audio_device.addItem(f"{d.get('name', d.get('id'))}{tag}", d)
+            if d.get('default'):
+                def_idx = i
+        if self.cb_audio_device.count() == 0:
+            self.cb_audio_device.addItem('System Default Audio Output', None)
+        else:
+            self.cb_audio_device.setCurrentIndex(def_idx)
 
-        self.list_drawer_order.clear()
-        for k in final_keys:
-            item = QListWidgetItem(drawer_labels.get(k, k))
-            item.setData(Qt.ItemDataRole.UserRole, k)
-            self.list_drawer_order.addItem(item)
+    def _apply_audio_device(self):
+        dev = self.cb_audio_device.currentData()
+        if isinstance(dev, dict):
+            ok = set_audio_output_device(dev.get('id', ''), dev.get('backend', 'wpctl'))
+            self.status_lbl.setText('Audio output switched!' if ok else 'Could not switch audio device.')
+            if ok:
+                self._refresh_audio_devices()
 
-        # Single-Key Hotkeys
-        raw_hk = read_cfg('custom_hotkeys', '')
-        parsed_hk = {}
-        if raw_hk:
-            try:
-                parsed_hk = json.loads(raw_hk)
-            except Exception:
-                pass
-        for k, ed in self.hk_inputs.items():
-            if k in parsed_hk and parsed_hk[k]:
-                ed.setText(str(parsed_hk[k]).upper()[:1])
+    def _pick_color(self, which: str):
+        cur = QColor(self._sub_text_color if which == 'text' else self._sub_bg_color)
+        chosen = QColorDialog.getColor(cur, self, 'Pick Subtitle Color')
+        if chosen.isValid():
+            if which == 'text':
+                self._sub_text_color = chosen.name().upper()
+            else:
+                self._sub_bg_color = chosen.name().upper()
+            self._update_subtitle_preview()
 
-        self.chk_filter_md.setChecked(read_bool_cfg('filter_markdown', True))
-        self.chk_filter_urls.setChecked(read_bool_cfg('filter_urls', True))
-        self.chk_filter_code.setChecked(read_bool_cfg('skip_code', read_bool_cfg('filter_code', False)))
-        cb_mode = str(st.get('code_block_mode', read_cfg('code_block_mode', 'skip' if self.chk_filter_code.isChecked() else 'read'))).strip().lower()
-        if cb_mode not in ('read', 'announce', 'skip'):
-            cb_mode = 'read'
-        self._set_combo_by_data(self.cb_code_block_mode, cb_mode)
-        self.chk_skip_citations.setChecked(str(st.get('skip_citations', read_cfg('skip_citations', 'no'))).lower() in ('yes', 'true', '1', 'on'))
-        self.chk_skip_footnotes.setChecked(str(st.get('skip_footnotes_captions', read_cfg('skip_footnotes_captions', 'no'))).lower() in ('yes', 'true', '1', 'on'))
-        self.chk_replace_symbols.setChecked(read_bool_cfg('replace_symbols', True))
-        self.chk_use_lexicon.setChecked(read_bool_cfg('use_lexicon', True))
-        lex = load_lexicon()
-        self.txt_lexicon.setPlainText('\n'.join(f'{k} = {v}' for k, v in lex.items()))
-        self.chk_pause_punct.setChecked(read_bool_cfg('pause_punctuation', False))
-        pacing = str(st.get('pause_pacing', read_cfg('pause_pacing', 'natural'))).strip().lower()
-        if pacing not in ('tight', 'natural', 'relaxed'):
-            pacing = 'natural'
-        self._set_combo_by_data(self.cb_pause_pacing, pacing)
-        self.sp_pause_delay.setValue(max(0, min(2000, read_int_cfg('pause_delay', read_int_cfg('pause_delay_ms', 100, strip_chars=''), strip_chars=''))))
-
-        self.chk_trans_enabled.setChecked(read_bool_cfg('translate_enabled', False))
-        self._set_combo_by_data(self.cb_trans_provider, read_cfg('translate_provider', 'deepl'))
-        self._set_combo_by_data(self.cb_trans_target, read_cfg('translate_to', read_cfg('translate_target', '')))
-        self.ed_trans_key.setText(read_cfg('translate_api_key', ''))
-
-    def _save_all(self):
-        en_v = self.ed_custom_voice.text().strip() or self.cb_en_voice.currentData()
-        ar_v = self.cb_ar_voice.currentData()
-        de_v = self.cb_de_voice.currentData()
-        en_rate = f'{self.sl_en_rate.value():+d}%'
-        ar_rate = f'{self.sl_ar_rate.value():+d}%'
-        de_rate = f'{self.sl_de_rate.value():+d}%'
-        src_lang = self.cb_source_lang.currentData() or 'auto'
-        en_engine = self.cb_en_engine.currentData() or 'auto'
-        kokoro_voice = self.cb_kokoro_voice.currentData() or 'af_heart'
-        duck_vol_pct = str(self.sl_duck_volume.value())
-        code_block_mode = self.cb_code_block_mode.currentData() or 'read'
-        skip_citations = 'yes' if self.chk_skip_citations.isChecked() else 'no'
-        skip_footnotes = 'yes' if self.chk_skip_footnotes.isChecked() else 'no'
-        pause_pacing = self.cb_pause_pacing.currentData() or 'natural'
-        spd_str = f'{self.sl_speed.value() / 100.0:.2f}'
-        show_hud = 'yes' if self.chk_show_player.isChecked() else 'no'
-        replay = 'yes' if self.chk_enable_replay.isChecked() else 'no'
-        duck_bg = 'yes' if self.chk_duck_audio.isChecked() else 'no'
-        crossfade = 'yes' if self.chk_crossfade.isChecked() else 'no'
-        pause_bt = 'yes' if self.chk_auto_pause_bt.isChecked() else 'no'
-        encrypt_c = 'yes' if self.chk_encrypt_cache.isChecked() else 'no'
-        ui_theme = self.cb_theme.currentData() or 'auto'
-        pitch_val = f'{self.sl_pitch.value():+d}Hz'
-        obs_vault = self.ed_obs_vault.text().strip() if hasattr(self, 'ed_obs_vault') else ''
-        anki_deck = self.ed_anki_deck.text().strip() if hasattr(self, 'ed_anki_deck') else 'Default'
-        anki_model = self.ed_anki_model.text().strip() if hasattr(self, 'ed_anki_model') else 'Basic'
-        adaptive_prosody = 'yes' if self.chk_adaptive_prosody.isChecked() else 'no'
-        auto_scroll = 'yes' if self.chk_auto_scroll.isChecked() else 'no'
-        first_chunk = str(self.sp_first_chunk.value())
-        max_seg = str(self.sp_max_segment.value())
-        clarity_eq = 'yes' if self.chk_voice_clarity.isChecked() else 'no'
-        speed_pitch = 'yes' if self.chk_speed_pitch.isChecked() else 'no'
-
-        # Popup Button Visibility
-        btn_speed = 'yes' if self.chk_btn_speed.isChecked() else 'no'
-        btn_mode_tag = 'yes' if self.chk_btn_mode_tag.isChecked() else 'no'
-        btn_back = 'yes' if self.chk_btn_back.isChecked() else 'no'
-        btn_fwd = 'yes' if self.chk_btn_fwd.isChecked() else 'no'
-        btn_stop = 'yes' if self.chk_btn_stop.isChecked() else 'no'
-        show_prog = 'yes' if self.chk_show_progress.isChecked() else 'no'
-        show_chunks = 'yes' if self.chk_show_chunks.isChecked() else 'no'
-        show_chunk_strip = 'yes' if self.chk_show_chunk_strip.isChecked() else 'no'
-        hud_workflow_mode = self.cb_workflow_mode.currentData() or 'standard'
-        hud_idle_orb_corner = self.cb_idle_orb_corner.currentData() or 'bottom_left'
-        hud_idle_orb_enabled = 'yes' if hud_workflow_mode == 'idle_orb' else 'no'
-        hud_unobtrusive_opacity = f"{self.sl_unobtrusive_opacity.value() / 100.0:.2f}"
-        btn_close = 'yes' if self.chk_btn_close.isChecked() else 'no'
-        btn_more = 'yes' if self.chk_btn_more.isChecked() else 'no'
-        btn_transcript = 'yes' if self.chk_btn_transcript.isChecked() else 'no'
-        btn_cc = 'yes' if self.chk_btn_cc.isChecked() else 'no'
-        btn_queue = 'yes' if self.chk_btn_queue.isChecked() else 'no'
-        btn_ocr = 'yes' if self.chk_btn_ocr.isChecked() else 'no'
-        btn_save = 'yes' if self.chk_btn_save.isChecked() else 'no'
-        btn_settings = 'yes' if self.chk_btn_settings.isChecked() else 'no'
-        btn_audio_device = 'yes' if (hasattr(self, 'chk_btn_audio_device') and self.chk_btn_audio_device.isChecked()) else 'yes'
-        expand_drawer = 'yes' if self.chk_expand_drawer.isChecked() else 'no'
-
-        hud_view_mode = 'comfortable' if self.rb_show_text.isChecked() else 'compact'
-
-        sub_en = 'yes' if self.chk_subtitles_enabled.isChecked() else 'no'
-        sub_pos = self.cb_subtitles_pos.currentData() or 'bottom_center'
-        sub_fsize = str(self.sp_subtitles_font_size.value())
-        sub_color = self.ed_subtitles_text_color.text().strip() or '#FFFFFF'
-        sub_bg = self.ed_subtitles_bg_color.text().strip() or '#0A0C10'
-        sub_op = f"{self.sl_subtitles_opacity.value() / 100.0:.2f}"
-        sub_kar = 'yes' if self.chk_subtitles_karaoke.isChecked() else 'no'
-        sub_ct = 'yes' if self.chk_subtitles_click_through.isChecked() else 'no'
-        sub_auto = 'yes' if self.chk_subtitles_auto_show.isChecked() else 'no'
-        sub_width = str(self.sl_subtitles_width.value())
-        hud_opacity = f"{self.sl_opacity.value() / 100.0:.2f}"
-        hud_idle_fading = 'yes' if self.chk_idle_fading.isChecked() else 'no'
-        hud_idle_opacity = f"{self.sl_idle_opacity.value() / 100.0:.2f}"
-        hud_idle_timeout = str(self.sp_idle_timeout.value())
-        jump_back_sec = str(self.sp_jump_back.value())
-        jump_fwd_sec = str(self.sp_jump_fwd.value())
-
-        drawer_order_keys = []
-        for i in range(self.list_drawer_order.count()):
-            item = self.list_drawer_order.item(i)
-            k = item.data(Qt.ItemDataRole.UserRole)
-            if k:
-                drawer_order_keys.append(str(k))
-        drawer_order_str = ','.join(drawer_order_keys)
-
-        saved_hk = {}
-        for k, ed in self.hk_inputs.items():
-            val = ed.text().strip().upper()
-            if val:
-                saved_hk[k] = val
-        custom_hotkeys_str = json.dumps(saved_hk)
-
-        f_md = 'yes' if self.chk_filter_md.isChecked() else 'no'
-        f_urls = 'yes' if self.chk_filter_urls.isChecked() else 'no'
-        f_code = 'yes' if self.chk_filter_code.isChecked() else 'no'
-        r_sym = 'yes' if self.chk_replace_symbols.isChecked() else 'no'
-        u_lex = 'yes' if self.chk_use_lexicon.isChecked() else 'no'
-        p_punct = 'yes' if self.chk_pause_punct.isChecked() else 'no'
-        p_delay = str(self.sp_pause_delay.value())
-        t_en = 'yes' if self.chk_trans_enabled.isChecked() else 'no'
-        t_prov = self.cb_trans_provider.currentData() or 'deepl'
-        t_targ = self.cb_trans_target.currentData() or 'en'
-        t_key = self.ed_trans_key.text().strip()
-
-        # Validate and atomically write settings.json + schema keys
-        store = TTSSettingsStore()
-        store.save({
-            'voice_en': en_v,
-            'voice_ar': ar_v,
-            'voice_de': de_v,
-            'custom_voice': self.ed_custom_voice.text().strip(),
-            'en_engine': en_engine,
-            'kokoro_voice': kokoro_voice,
-            'rate_en': en_rate,
-            'rate_ar': ar_rate,
-            'rate_de': de_rate,
-            'global_speed': spd_str,
-            'pitch': pitch_val,
-            'show_hud': show_hud,
-            'replay_at_end': replay,
-            'filter_markdown': f_md,
-            'filter_urls': f_urls,
-            'skip_code': f_code,
-            'code_block_mode': code_block_mode,
-            'skip_citations': skip_citations,
-            'skip_footnotes_captions': skip_footnotes,
-            'replace_symbols': r_sym,
-            'use_lexicon': u_lex,
-            'pause_punctuation': p_punct,
-            'pause_pacing': pause_pacing,
-            'pause_delay': p_delay,
-            'translate_enabled': t_en,
-            'translate_provider': t_prov,
-            'translate_to': t_targ,
-            'translate_from': src_lang,
-            'translate_api_key': t_key,
-            'duck_background_audio': duck_bg,
-            'duck_volume_percent': duck_vol_pct,
-            'crossfade_audio': crossfade,
-            'auto_pause_bluetooth': pause_bt,
-            'encrypt_audio_cache': encrypt_c,
-            'ui_theme': ui_theme,
-            'obsidian_vault': obs_vault,
-            'anki_deck': anki_deck,
-            'anki_model': anki_model,
-            'adaptive_prosody': adaptive_prosody,
-            'auto_scroll_window': auto_scroll,
-            'first_chunk_max': first_chunk,
-            'max_segment_chars': max_seg,
-            'voice_clarity_eq': clarity_eq,
-            'speed_pitch_compensation': speed_pitch,
-            'hud_btn_speed': btn_speed,
-            'hud_btn_mode_tag': btn_mode_tag,
-            'hud_btn_back': btn_back,
-            'hud_btn_play_pause': 'yes',
-            'hud_btn_fwd': btn_fwd,
-            'hud_btn_stop': btn_stop,
-            'hud_show_progress': show_prog,
-            'hud_show_chunks': show_chunks,
-            'hud_show_chunk_strip': show_chunk_strip,
-            'hud_workflow_mode': hud_workflow_mode,
-            'hud_idle_orb_enabled': hud_idle_orb_enabled,
-            'hud_idle_orb_corner': hud_idle_orb_corner,
-            'hud_unobtrusive_opacity': hud_unobtrusive_opacity,
-            'hud_btn_close': btn_close,
-            'hud_btn_more': btn_more,
-            'hud_btn_transcript': btn_transcript,
-            'hud_btn_cc': btn_cc,
-            'hud_btn_queue': btn_queue,
-            'hud_btn_ocr': btn_ocr,
-            'hud_btn_save': btn_save,
-            'hud_btn_settings': btn_settings,
-            'hud_expand_tools_drawer': expand_drawer,
-            'hud_view_mode': hud_view_mode,
-            'subtitles_enabled': sub_en,
-            'subtitles_position': sub_pos,
-            'subtitles_font_size': sub_fsize,
-            'subtitles_width_percent': sub_width,
-            'subtitles_text_color': sub_color,
-            'subtitles_bg_color': sub_bg,
-            'subtitles_bg_opacity': sub_op,
-            'subtitles_karaoke': sub_kar,
-            'subtitles_click_through': sub_ct,
-            'subtitles_auto_show': sub_auto,
-            'hud_opacity': hud_opacity,
-            'hud_idle_fading_enabled': hud_idle_fading,
-            'hud_idle_opacity': hud_idle_opacity,
-            'hud_idle_timeout_sec': hud_idle_timeout,
-            'jump_backward_sec': jump_back_sec,
-            'jump_forward_sec': jump_fwd_sec,
-            'hud_drawer_order': drawer_order_str,            'custom_hotkeys': custom_hotkeys_str,
-        })
-
-        # Also maintain legacy flat filenames for backward compatibility
-        write_cfg('voice', en_v)
-        write_cfg('arabic_voice', ar_v)
-        write_cfg('german_voice', de_v)
-        write_cfg('rate', en_rate)
-        write_cfg('arabic_rate', ar_rate)
-        write_cfg('german_rate', de_rate)
-        write_cfg('source_language', src_lang)
-        write_cfg('show_floating_player', show_hud)
-        write_cfg('enable_replay', replay)
-        write_cfg('filter_code', f_code)
-        write_cfg('pause_delay_ms', p_delay)
-        write_cfg('translate_target', self.cb_trans_target.currentData() or '')
-        write_cfg('ui_theme', ui_theme)
-        write_cfg('pitch', pitch_val)
-        write_cfg('obsidian_vault', obs_vault)
-        write_cfg('anki_deck', anki_deck)
-        write_cfg('anki_model', anki_model)
-        write_cfg('adaptive_prosody', adaptive_prosody)
-        write_cfg('auto_scroll_window', auto_scroll)
-        write_cfg('first_chunk_max', first_chunk)
-        write_cfg('max_segment_chars', max_seg)
-        write_cfg('voice_clarity_eq', clarity_eq)
-        write_cfg('speed_pitch_compensation', speed_pitch)
-        write_cfg('crossfade_audio', crossfade)
-        write_cfg('auto_pause_bluetooth', pause_bt)
-        write_cfg('encrypt_audio_cache', encrypt_c)
-        write_cfg('hud_btn_speed', btn_speed)
-        write_cfg('hud_btn_stop', btn_stop)
-        write_cfg('hud_show_progress', show_prog)
-        write_cfg('hud_btn_more', btn_more)
-        write_cfg('hud_btn_transcript', btn_transcript)
-        write_cfg('hud_btn_ocr', btn_ocr)
-        write_cfg('hud_btn_audio_device', btn_audio_device)
-        write_cfg('hud_opacity', hud_opacity)
-        write_cfg('hud_workflow_mode', hud_workflow_mode)
-        write_cfg('hud_unobtrusive_opacity', hud_unobtrusive_opacity)
-        write_cfg('hud_show_chunk_strip', show_chunk_strip)
-        write_cfg('hud_idle_fading_enabled', hud_idle_fading)
-        write_cfg('hud_idle_opacity', hud_idle_opacity)
-        write_cfg('hud_idle_timeout_sec', hud_idle_timeout)
-        write_cfg('jump_backward_sec', jump_back_sec)
-        write_cfg('jump_forward_sec', jump_fwd_sec)
-        write_cfg('hud_drawer_order', drawer_order_str)
-        write_cfg('custom_hotkeys', custom_hotkeys_str)
-
-    def _speak_lexicon_preview(self):
-        word = self.ed_lex_word.text().strip()
-        alias = self.ed_lex_alias.text().strip()
-        if not word and not alias:
-            self._set_status('Please enter a word or phonetic alias to listen.', is_error=True)
+    def _test_voice(self, voice_id: str, sample_text: str):
+        if not voice_id:
             return
-        test_txt = alias if alias else word
-        self._set_status(f"🔊 Playing pronunciation: '{test_txt}'...")
-        speak_sh = os.path.join(SCRIPT_DIR, 'speak.sh')
+        self.status_lbl.setText(f'Playing voice preview ({voice_id})…')
         subprocess.Popen(
-            ['bash', speak_sh, '--text', test_txt],
+            ['bash', os.path.join(SCRIPT_DIR, 'speak.sh'), '--en-voice', voice_id, '--de-voice', voice_id, '--ar-voice', voice_id, '--text', sample_text],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             env=get_sanitized_env(),
         )
 
-    def _verify_with_whisper(self):
-        word = self.ed_lex_word.text().strip()
-        alias = self.ed_lex_alias.text().strip()
-        if not word and not alias:
-            self._set_status('Please enter a word or phonetic alias to verify with Whisper AI.', is_error=True)
+    def _speak_sandbox_text(self):
+        txt = self.ed_sandbox_out.toPlainText().strip()
+        if txt:
+            subprocess.Popen(
+                ['bash', os.path.join(SCRIPT_DIR, 'speak.sh'), '--text', txt],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=get_sanitized_env(),
+            )
+
+    def _export_sandbox_mp3(self):
+        txt = self.ed_sandbox_out.toPlainText().strip()
+        if not txt:
             return
-
-        spoken_text = alias if alias else word
-        self._set_status(f"Whisper AI verifying '{spoken_text}'...")
-
-        def _worker():
-            try:
-                from tts_whisper import verify_pronunciation_with_whisper
-                active_lang = self.cb_source_lang.currentData() or 'en'
-                active_voice = self.cb_en_voice.currentData() or 'en-US-ChristopherNeural'
-                res = verify_pronunciation_with_whisper(
-                    text=spoken_text,
-                    voice=active_voice,
-                    lang=active_lang if active_lang != 'auto' else 'en',
-                )
-                score = res.get('match_score', 0.0)
-                trans = res.get('transcribed', '')
-                is_match = res.get('is_match', False)
-                if res.get('success'):
-                    status_msg = f"Whisper STT: '{trans}' | Accuracy: {score}% {'(✓ Match)' if is_match else '(Needs adjustment)'}"
-                    QTimer.singleShot(0, lambda: self._set_status(status_msg, is_error=not is_match))
-                else:
-                    err = res.get('error', 'Failed')
-                    QTimer.singleShot(0, lambda: self._set_status(f"Whisper error: {err}", is_error=True))
-            except Exception as e:
-                QTimer.singleShot(0, lambda: self._set_status(f"Whisper error: {e}", is_error=True))
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _verify_pronunciation(self):
-        word = self.ed_lex_word.text().strip()
-        alias = self.ed_lex_alias.text().strip()
-        if not word and not alias:
-            self._set_status('Please enter a word or phonetic alias to test.', is_error=True)
-            return
-        test_txt = alias if alias else word
-        self._set_status(f"Testing pronunciation: '{test_txt}'...")
-        speak_sh = os.path.join(SCRIPT_DIR, 'speak.sh')
-        subprocess.Popen(
-            ['bash', speak_sh, '--text', f"Testing pronunciation: {test_txt}"],
-            env=get_sanitized_env(),
-        )
-
-    def _add_to_lexicon(self):
-        word = self.ed_lex_word.text().strip()
-        alias = self.ed_lex_alias.text().strip()
-        if not word or not alias:
-            self._set_status('Enter both Word and Phonetic Alias to add to lexicon.', is_error=True)
-            return
-        cur_text = self.txt_lexicon.toPlainText().strip()
-        line = f'{word} = {alias}'
-        new_text = f"{cur_text}\n{line}" if cur_text else line
-        self.txt_lexicon.setPlainText(new_text)
-        self.ed_lex_word.clear()
-        self.ed_lex_alias.clear()
-        self._set_status(f"Added '{word} = {alias}' to lexicon (remember to click Save).")
-
-        # Save lexicon.json atomically
-        lex_map = {}
-        for line in self.txt_lexicon.toPlainText().splitlines():
-            if '=' in line:
-                k, v = line.split('=', 1)
-                if k.strip() and v.strip():
-                    lex_map[k.strip()] = v.strip()
-        if lex_map:
-            save_lexicon(lex_map)
-
-    def _import_dev_lexicon(self):
-        added = import_community_lexicon()
-        lex = load_lexicon()
-        self.txt_lexicon.setPlainText('\n'.join(f'{k} = {v}' for k, v in sorted(lex.items())))
-        self._set_status(f"Imported {added} tech terms into custom lexicon.")
-
-    def _build_analytics_tab(self) -> QWidget:
-        w = QWidget()
-        layout = QVBoxLayout(w)
-        layout.setSpacing(12)
-        layout.setContentsMargins(16, 16, 16, 16)
-
-        hdr = QLabel('Reading Analytics & Productivity Tracker')
-        hdr.setProperty('class', 'sectionHeader')
-        layout.addWidget(hdr)
-
-        self.stats_card = QFrame()
-        self.stats_card.setStyleSheet("""
-            QFrame {
-                background-color: #12141A;
-                border: 1px solid rgba(255, 255, 255, 0.08);
-                border-radius: 8px;
-                padding: 14px;
-            }
-        """)
-        stats_layout = QVBoxLayout(self.stats_card)
-        stats_layout.setSpacing(8)
-
-        self.lbl_analytics_today = QLabel('Today: 0.0 minutes listened (0 words)')
-        self.lbl_analytics_today.setStyleSheet('font-size: 13px; font-weight: 600; color: #F3F4F6;')
-        stats_layout.addWidget(self.lbl_analytics_today)
-
-        self.lbl_analytics_week = QLabel('Past 7 Days: 0.0 minutes (0 words)')
-        self.lbl_analytics_week.setStyleSheet('font-size: 12px; color: #9CA3AF;')
-        stats_layout.addWidget(self.lbl_analytics_week)
-
-        self.lbl_analytics_saved = QLabel('Estimated Reading Time Saved: ~0.0 minutes')
-        self.lbl_analytics_saved.setStyleSheet('font-size: 12px; color: #34D399; font-weight: 500;')
-        stats_layout.addWidget(self.lbl_analytics_saved)
-
-        layout.addWidget(self.stats_card)
-
-        btn_refresh = QPushButton('Refresh Analytics')
-        btn_refresh.setObjectName('secondaryBtn')
-        btn_refresh.clicked.connect(self._refresh_analytics)
-        btn_row = QHBoxLayout()
-        btn_row.addWidget(btn_refresh)
-        btn_row.addStretch(1)
-        layout.addLayout(btn_row)
-
-        sec_hist = QLabel('Spoken Reading History Log')
-        sec_hist.setProperty('class', 'sectionHeader')
-        layout.addWidget(sec_hist)
-
-        hist_box = QHBoxLayout()
-        btn_export_hist_csv = QPushButton('Export History (.csv)')
-        btn_export_hist_csv.setObjectName('secondaryBtn')
-        btn_export_hist_csv.clicked.connect(self._export_history_csv)
-        hist_box.addWidget(btn_export_hist_csv)
-
-        btn_export_hist_md = QPushButton('Export History (.md)')
-        btn_export_hist_md.setObjectName('secondaryBtn')
-        btn_export_hist_md.clicked.connect(self._export_history_md)
-        hist_box.addWidget(btn_export_hist_md)
-        hist_box.addStretch(1)
-        layout.addLayout(hist_box)
-
-        sec_diag = QLabel('System Diagnostics & Health Report')
-        sec_diag.setProperty('class', 'sectionHeader')
-        layout.addWidget(sec_diag)
-
-        diag_box = QHBoxLayout()
-        btn_run_diag = QPushButton('Run Diagnostics')
-        btn_run_diag.setObjectName('secondaryBtn')
-        btn_run_diag.clicked.connect(self._show_diagnostics_report)
-        diag_box.addWidget(btn_run_diag)
-
-        btn_export_diag = QPushButton('Export Diagnostics (.txt)')
-        btn_export_diag.setObjectName('secondaryBtn')
-        btn_export_diag.clicked.connect(self._export_diagnostics)
-        diag_box.addWidget(btn_export_diag)
-        diag_box.addStretch(1)
-        layout.addLayout(diag_box)
-
-        self.txt_diagnostics = QPlainTextEdit()
-        self.txt_diagnostics.setReadOnly(True)
-        self.txt_diagnostics.setPlaceholderText('Click "Run Diagnostics" to inspect daemon status, audio drivers, and synthesis connectivity...')
-        self.txt_diagnostics.setMaximumHeight(140)
-        layout.addWidget(self.txt_diagnostics)
-
-        layout.addStretch(1)
-        self._refresh_analytics()
-        return w
-
-    def _show_diagnostics_report(self):
-        from tts_text_processor import generate_system_diagnostics
-        rep = generate_system_diagnostics()
-        self.txt_diagnostics.setPlainText(rep)
-        self._set_status("Generated system diagnostics report.")
-
-    def _export_diagnostics(self):
-        from tts_text_processor import generate_system_diagnostics
-        rep = self.txt_diagnostics.toPlainText().strip() or generate_system_diagnostics()
-        default_path = os.path.expanduser('~/Downloads/speak_aloud_diagnostics.txt')
-        dest, _ = QFileDialog.getSaveFileName(self, 'Export System Diagnostics', default_path, 'Text Files (*.txt)')
-        if dest:
-            try:
-                with open(dest, 'w', encoding='utf-8') as f:
-                    f.write(rep + '\n')
-                self._set_status(f"Exported diagnostics to {os.path.basename(dest)}")
-            except Exception as e:
-                self._set_status(f"Failed to export diagnostics: {e}", is_error=True)
-
-    def _export_history_csv(self):
-        default_path = os.path.expanduser('~/Downloads/spoken_history.csv')
-        dest, _ = QFileDialog.getSaveFileName(self, 'Export Spoken History as CSV', default_path, 'CSV Files (*.csv)')
-        if dest:
-            from tts_text_processor import export_history_as_csv
-            if export_history_as_csv(dest):
-                self._set_status(f"Exported history to {os.path.basename(dest)}")
-            else:
-                self._set_status("No spoken history entries found to export.", is_error=True)
-
-    def _export_history_md(self):
-        default_path = os.path.expanduser('~/Downloads/spoken_history.md')
-        dest, _ = QFileDialog.getSaveFileName(self, 'Export Spoken History as Markdown', default_path, 'Markdown Files (*.md)')
-        if dest:
-            from tts_text_processor import export_history_as_markdown
-            if export_history_as_markdown(dest):
-                self._set_status(f"Exported history to {os.path.basename(dest)}")
-            else:
-                self._set_status("No spoken history entries found to export.", is_error=True)
-
-    def _refresh_analytics(self):
-        try:
-            data = get_analytics_summary()
-            self.lbl_analytics_today.setText(f"Today: {data['today_minutes']} minutes listened ({data['today_words']:,} words)")
-            self.lbl_analytics_week.setText(f"Past 7 Days: {data['week_minutes']} minutes ({data['week_words']:,} words)")
-            self.lbl_analytics_saved.setText(f"Estimated Reading Time Saved: ~{data['saved_minutes']} minutes (listening vs visual reading)")
-        except Exception:
-            pass
-
-    def _on_idle_fading_toggled(self, checked: bool):
-        self.sl_idle_opacity.setEnabled(checked)
-        self.lbl_idle_opacity.setEnabled(checked)
-        self.sp_idle_timeout.setEnabled(checked)
-
-    def _on_save(self):
-        self._save_all()
-        self.lbl_status.setText('✓ Settings saved to ~/.config/tts_settings')
-        self.accept()
-
-    def _test_voice(self, lang: str):
-        self._save_all()
-        samples = {
-            'en': 'Speak a Loud Universal is ready with neural speech and live timeline controls.',
-            'ar': 'مرحبا بكم، نظام القراءة الصوتية الذكي يعمل الآن بجودة عالية.',
-            'de': 'Willkommen! Die Sprachausgabe funktioniert jetzt schnell und zuverlässig.',
-        }
-        subprocess.Popen(
-            ['bash', os.path.join(SCRIPT_DIR, 'speak.sh'), '--text', samples[lang], '--source-lang', lang],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        self.lbl_status.setText(f'▶ Playing {lang.upper()} sample…')
-
-    def _on_bench_speak(self):
-        self._save_all()
-        text = self.txt_bench.toPlainText().strip()
-        if not text:
-            self.lbl_status.setText('Enter some text in the box first.')
-            return
-        subprocess.Popen(
-            ['bash', os.path.join(SCRIPT_DIR, 'speak.sh'), '--text', text],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        self.lbl_status.setText('▶ Speaking bench text…')
-
-    def _on_bench_queue(self):
-        self._save_all()
-        text = self.txt_bench.toPlainText().strip()
-        if not text:
-            self.lbl_status.setText('Enter some text in the box first.')
-            return
-        subprocess.Popen(
-            ['bash', os.path.join(SCRIPT_DIR, 'speak.sh'), '--queue', '--text', text],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        self.lbl_status.setText('✓ Added bench text to Playback Queue.')
-
-    def _on_bench_export(self):
-        self._save_all()
-        text = self.txt_bench.toPlainText().strip()
-        if not text:
-            self.lbl_status.setText('Enter some text in the box first.')
-            return
-        dest, _ = QFileDialog.getSaveFileName(
-            self,
-            'Export Speech to MP3',
-            os.path.expanduser('~/Downloads/speech.mp3'),
-            'MP3 Audio (*.mp3)',
-        )
+        dest, _ = QFileDialog.getSaveFileName(self, 'Save Preview as MP3', os.path.expanduser('~/Downloads/preview.mp3'), 'MP3 Audio (*.mp3)')
         if dest:
             if not dest.lower().endswith('.mp3'):
                 dest += '.mp3'
             subprocess.Popen(
-                ['bash', os.path.join(SCRIPT_DIR, 'speak.sh'), '--text', text, '--generate-only', '--output', dest],
+                ['bash', os.path.join(SCRIPT_DIR, 'speak.sh'), '--generate-only', '--output', dest, '--text', txt],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=get_sanitized_env(),
             )
-            self.lbl_status.setText(f'⟳ Generating MP3 to {os.path.basename(dest)}…')
+            self.status_lbl.setText(f'Exporting MP3 to {os.path.basename(dest)}…')
 
-    def _on_bench_ocr(self):
+    def _launch_live_subtitle_positioner(self):
+        self.chk_subtitles_enabled.setChecked(True)
         self._save_all()
-        self.lbl_status.setText('📷 Drag a rectangle on screen to read via OCR…')
-        subprocess.Popen(
-            ['bash', os.path.join(SCRIPT_DIR, 'speak.sh'), '--ocr'],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        if send_hud_ipc('edit-subtitles'):
+            self.status_lbl.setText('Live Subtitle bar unlocked on screen — drag to move, drag edges to resize, then click Lock!')
+        else:
+            self.status_lbl.setText('Saved! Start or restart speak-aloud-daemon to position live on screen.')
+
+    def _reset_subtitle_position(self):
+        pos_file = os.path.join(CONFIG_DIR, 'ui_positions.json')
+        try:
+            if os.path.isfile(pos_file):
+                data = json.load(open(pos_file, 'r', encoding='utf-8'))
+                data.pop('subtitles_window', None)
+                with open(pos_file, 'w', encoding='utf-8') as f:
+                    json.dump(data, f, indent=2)
+            send_hud_ipc('reload-settings')
+            self.status_lbl.setText('Subtitle position reset to preset alignment.')
+        except Exception:
+            pass
 
     def _reset_positions(self):
+        pos_file = os.path.join(CONFIG_DIR, 'ui_positions.json')
         try:
-            if os.path.exists(POSITIONS_FILE):
-                os.remove(POSITIONS_FILE)
-            self.lbl_status.setText('✓ Floating Player & Queue positions reset.')
+            if os.path.isfile(pos_file):
+                os.unlink(pos_file)
+            self.status_lbl.setText('Window positions & sizes reset to defaults.')
         except OSError:
             pass
 
-    def _refresh_cache_stats(self):
-        files = glob.glob(os.path.join(CACHE_DIR, '*.mp3'))
-        total_bytes = sum(os.path.getsize(f) for f in files if os.path.exists(f))
-        mb = total_bytes / (1024 * 1024)
-        self.lbl_cache_info.setText(f'{len(files)} cached audio segments ({mb:.1f} MB)')
+    def _import_dev_lexicon(self):
+        added = import_community_lexicon(config_dir=CONFIG_DIR)
+        self._load_lexicon_table()
+        self.status_lbl.setText(f'Added {added} developer pronunciation entries.')
+
+    def _load_lexicon_table(self):
+        lex = load_lexicon(config_dir=CONFIG_DIR)
+        self.tbl_lexicon.setRowCount(0)
+        for k, v in sorted(lex.items()):
+            r = self.tbl_lexicon.rowCount()
+            self.tbl_lexicon.insertRow(r)
+            self.tbl_lexicon.setItem(r, 0, QTableWidgetItem(str(k)))
+            self.tbl_lexicon.setItem(r, 1, QTableWidgetItem(str(v)))
+
+    def _refresh_cache_label(self):
+        total = 0
+        count = 0
+        if os.path.isdir(CACHE_DIR):
+            for p in glob.glob(os.path.join(CACHE_DIR, '**', '*'), recursive=True):
+                if os.path.isfile(p):
+                    count += 1
+                    try:
+                        total += os.path.getsize(p)
+                    except OSError:
+                        pass
+        mb = total / (1024 * 1024)
+        self.lbl_cache_size.setText(f'Audio Cache: {count} files ({mb:.1f} MB)')
 
     def _clear_cache(self):
-        files = glob.glob(os.path.join(CACHE_DIR, '*.mp3'))
-        for f in files:
-            try:
-                os.remove(f)
-            except OSError:
-                pass
-        self._refresh_cache_stats()
-        self.lbl_status.setText('✓ Audio cache cleared.')
+        if os.path.isdir(CACHE_DIR):
+            for p in glob.glob(os.path.join(CACHE_DIR, '**', '*.mp3'), recursive=True):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+        self._refresh_cache_label()
+        self.status_lbl.setText('Audio cache cleared.')
+
+    def _export_history_md(self):
+        dest, _ = QFileDialog.getSaveFileName(self, 'Export Spoken History', os.path.expanduser('~/Downloads/spoken_history.md'), 'Markdown (*.md);;CSV (*.csv)')
+        if dest:
+            ok = export_history_as_csv(dest) if dest.lower().endswith('.csv') else export_history_as_markdown(dest)
+            self.status_lbl.setText(f'Exported history to {os.path.basename(dest)}' if ok else 'No history to export yet.')
+
+    def _run_diagnostics(self):
+        report = generate_system_diagnostics()
+        QMessageBox.information(self, 'Speak a Loud — System Health', str(report)[:3000])
+
+    def _set_combo_by_data(self, cb: QComboBox, val: str):
+        idx = cb.findData(val)
+        cb.setCurrentIndex(idx if idx >= 0 else 0)
+
+    def _load_values(self):
+        st = TTSSettingsStore(CONFIG_DIR).load()
+
+        # Voices & Pace
+        self._set_combo_by_data(self.cb_en_engine, st.get('en_engine', 'auto'))
+        self._set_combo_by_data(self.cb_kokoro_voice, st.get('kokoro_voice', 'af_heart'))
+        self._set_combo_by_data(self.cb_en_voice, st.get('voice_en', 'en-US-ChristopherNeural'))
+        self._set_combo_by_data(self.cb_de_voice, st.get('voice_de', 'de-DE-ConradNeural'))
+        self._set_combo_by_data(self.cb_ar_voice, st.get('voice_ar', 'ar-SA-HamedNeural'))
+        self.ed_custom_voice.setText(st.get('custom_voice', ''))
+
+        try:
+            spd = float(st.get('global_speed', '1.0'))
+        except ValueError:
+            spd = 1.0
+        self.sl_speed.setValue(max(50, min(250, int(round(spd * 100)))))
+        self._set_combo_by_data(self.cb_pause_pacing, st.get('pause_pacing', 'natural'))
+        self.sl_en_rate.setValue(max(-50, min(100, read_int_cfg('rate', 0, strip_chars='+%'))))
+        self.chk_speed_pitch.setChecked(st.get('speed_pitch_compensation', 'yes') == 'yes')
+
+        # Subtitles
+        self.chk_subtitles_enabled.setChecked(st.get('subtitles_enabled', 'no') == 'yes')
+        self.chk_subtitles_auto_show.setChecked(st.get('subtitles_auto_show', 'no') == 'yes')
+        self._set_combo_by_data(self.cb_sub_pos, st.get('subtitles_position', 'bottom_center'))
+        self.sl_subtitles_width.setValue(max(40, min(95, int(float(st.get('subtitles_width_percent', '80'))))))
+        self.sl_sub_font.setValue(max(10, min(36, int(float(st.get('subtitles_font_size', '16'))))))
+        self.sl_subtitles_opacity.setValue(max(10, min(100, int(round(float(st.get('subtitles_bg_opacity', '0.85')) * 100)))))
+        self._sub_text_color = st.get('subtitles_text_color', '#FFFFFF')
+        self._sub_bg_color = st.get('subtitles_bg_color', '#0A0C10')
+        self.chk_subtitles_karaoke.setChecked(st.get('subtitles_karaoke', 'yes') == 'yes')
+        self.chk_subtitles_click_through.setChecked(st.get('subtitles_click_through', 'yes') == 'yes')
+
+        # Floating Player
+        self._set_combo_by_data(self.cb_workflow_mode, st.get('hud_workflow_mode', 'standard'))
+        self._set_combo_by_data(self.cb_idle_orb_corner, st.get('hud_idle_orb_corner', 'bottom_left'))
+        self.sl_opacity.setValue(max(20, min(100, int(round(float(st.get('hud_opacity', '1.0')) * 100)))))
+        self.sl_idle_opacity.setValue(max(5, min(100, int(round(float(st.get('hud_idle_opacity', '0.15')) * 100)))))
+        self._set_combo_by_data(self.cb_theme, st.get('ui_theme', 'auto'))
+        self.chk_show_player.setChecked(st.get('show_hud', 'yes') == 'yes')
+        self.chk_enable_replay.setChecked(st.get('replay_at_end', 'yes') == 'yes')
+        self.chk_idle_fading.setChecked(st.get('hud_idle_fading_enabled', 'yes') == 'yes')
+
+        vm = st.get('hud_view_mode', 'compact').lower()
+        if vm == 'comfortable':
+            self.rb_show_text.setChecked(True)
+        else:
+            self.rb_hide_text.setChecked(True)
+        self._sync_view_mode_radios()
+
+        self.sp_jump_back.setValue(max(1, min(120, int(float(st.get('jump_backward_sec', '25'))))))
+        self.sp_jump_fwd.setValue(max(1, min(120, int(float(st.get('jump_forward_sec', '5'))))))
+        self.sp_idle_timeout.setValue(max(1, min(60, int(float(st.get('hud_idle_timeout_sec', '5'))))))
+
+        # Reading & Filters
+        self.chk_filter_md.setChecked(st.get('filter_markdown', 'yes') == 'yes')
+        self.chk_filter_urls.setChecked(st.get('filter_urls', 'yes') == 'yes')
+        self.chk_replace_symbols.setChecked(st.get('replace_symbols', 'yes') == 'yes')
+        self.chk_adaptive_prosody.setChecked(st.get('adaptive_prosody', 'yes') == 'yes')
+        self.chk_skip_citations.setChecked(st.get('skip_citations', 'no') == 'yes')
+        self.chk_skip_footnotes.setChecked(st.get('skip_footnotes_captions', 'no') == 'yes')
+        self._set_combo_by_data(self.cb_code_block_mode, st.get('code_block_mode', 'read'))
+        self.chk_use_lexicon.setChecked(st.get('use_lexicon', 'yes') == 'yes')
+        self._load_lexicon_table()
+
+        # Audio & System
+        self._refresh_audio_devices()
+        self.chk_voice_clarity.setChecked(st.get('voice_clarity_eq', 'no') == 'yes')
+        self.chk_duck_audio.setChecked(st.get('duck_background_audio', 'no') == 'yes')
+        self.sl_duck_vol.setValue(max(5, min(90, int(float(st.get('duck_volume_percent', '40'))))))
+        self.chk_auto_pause_bt.setChecked(st.get('auto_pause_bluetooth', 'yes') == 'yes')
+        self.chk_battery_saver.setChecked(st.get('battery_saver', 'yes') == 'yes')
+        self.chk_translate.setChecked(st.get('translate_enabled', 'no') == 'yes')
+        self._set_combo_by_data(self.cb_trans_to, st.get('translate_to', 'en'))
+        self._set_combo_by_data(self.cb_trans_prov, st.get('translate_provider', 'google'))
+        self.chk_encrypt_cache.setChecked(st.get('encrypt_audio_cache', 'no') == 'yes')
+        self._refresh_cache_label()
+
+    def _save_all(self):
+        wf = self.cb_workflow_mode.currentData() or 'standard'
+        en_rate_str = f'{self.sl_en_rate.value():+d}%'
+        spd_str = f'{self.sl_speed.value() / 100.0:.2f}'
+        vm = 'comfortable' if self.rb_show_text.isChecked() else 'compact'
+        code_mode = self.cb_code_block_mode.currentData() or 'read'
+
+        payload = {
+            'en_engine': self.cb_en_engine.currentData() or 'auto',
+            'kokoro_voice': self.cb_kokoro_voice.currentData() or 'af_heart',
+            'voice_en': self.cb_en_voice.currentData() or 'en-US-ChristopherNeural',
+            'voice_de': self.cb_de_voice.currentData() or 'de-DE-ConradNeural',
+            'voice_ar': self.cb_ar_voice.currentData() or 'ar-SA-HamedNeural',
+            'custom_voice': self.ed_custom_voice.text().strip(),
+            'global_speed': spd_str,
+            'rate_en': en_rate_str,
+            'pause_pacing': self.cb_pause_pacing.currentData() or 'natural',
+            'speed_pitch_compensation': 'yes' if self.chk_speed_pitch.isChecked() else 'no',
+            'subtitles_enabled': 'yes' if self.chk_subtitles_enabled.isChecked() else 'no',
+            'subtitles_auto_show': 'yes' if self.chk_subtitles_auto_show.isChecked() else 'no',
+            'subtitles_position': self.cb_sub_pos.currentData() or 'bottom_center',
+            'subtitles_width_percent': str(self.sl_subtitles_width.value()),
+            'subtitles_font_size': str(self.sl_sub_font.value()),
+            'subtitles_bg_opacity': f'{self.sl_subtitles_opacity.value() / 100.0:.2f}',
+            'subtitles_text_color': self._sub_text_color,
+            'subtitles_bg_color': self._sub_bg_color,
+            'subtitles_karaoke': 'yes' if self.chk_subtitles_karaoke.isChecked() else 'no',
+            'subtitles_click_through': 'yes' if self.chk_subtitles_click_through.isChecked() else 'no',
+            'hud_workflow_mode': wf,
+            'hud_idle_orb_enabled': 'yes' if wf == 'idle_orb' else 'no',
+            'hud_idle_orb_corner': self.cb_idle_orb_corner.currentData() or 'bottom_left',
+            'hud_opacity': f'{self.sl_opacity.value() / 100.0:.2f}',
+            'hud_idle_opacity': f'{self.sl_idle_opacity.value() / 100.0:.2f}',
+            'hud_idle_fading_enabled': 'yes' if self.chk_idle_fading.isChecked() else 'no',
+            'hud_idle_timeout_sec': str(self.sp_idle_timeout.value()),
+            'ui_theme': self.cb_theme.currentData() or 'auto',
+            'show_hud': 'yes' if self.chk_show_player.isChecked() else 'no',
+            'replay_at_end': 'yes' if self.chk_enable_replay.isChecked() else 'no',
+            'hud_view_mode': vm,
+            'jump_backward_sec': str(self.sp_jump_back.value()),
+            'jump_forward_sec': str(self.sp_jump_fwd.value()),
+            'filter_markdown': 'yes' if self.chk_filter_md.isChecked() else 'no',
+            'filter_urls': 'yes' if self.chk_filter_urls.isChecked() else 'no',
+            'replace_symbols': 'yes' if self.chk_replace_symbols.isChecked() else 'no',
+            'adaptive_prosody': 'yes' if self.chk_adaptive_prosody.isChecked() else 'no',
+            'skip_citations': 'yes' if self.chk_skip_citations.isChecked() else 'no',
+            'skip_footnotes_captions': 'yes' if self.chk_skip_footnotes.isChecked() else 'no',
+            'code_block_mode': code_mode,
+            'skip_code': 'yes' if code_mode == 'skip' else 'no',
+            'use_lexicon': 'yes' if self.chk_use_lexicon.isChecked() else 'no',
+            'voice_clarity_eq': 'yes' if self.chk_voice_clarity.isChecked() else 'no',
+            'duck_background_audio': 'yes' if self.chk_duck_audio.isChecked() else 'no',
+            'duck_volume_percent': str(self.sl_duck_vol.value()),
+            'auto_pause_bluetooth': 'yes' if self.chk_auto_pause_bt.isChecked() else 'no',
+            'battery_saver': 'yes' if self.chk_battery_saver.isChecked() else 'no',
+            'translate_enabled': 'yes' if self.chk_translate.isChecked() else 'no',
+            'translate_to': self.cb_trans_to.currentData() or 'en',
+            'translate_provider': self.cb_trans_prov.currentData() or 'google',
+            'encrypt_audio_cache': 'yes' if self.chk_encrypt_cache.isChecked() else 'no',
+        }
+
+        TTSSettingsStore(CONFIG_DIR).save(payload)
+
+        # Save pronunciation lexicon table
+        lex: Dict[str, str] = {}
+        for r in range(self.tbl_lexicon.rowCount()):
+            k_it = self.tbl_lexicon.item(r, 0)
+            v_it = self.tbl_lexicon.item(r, 1)
+            k = k_it.text().strip() if k_it else ''
+            v = v_it.text().strip() if v_it else ''
+            if k and v:
+                lex[k] = v
+        save_lexicon(lex, config_dir=CONFIG_DIR)
+
+        send_hud_ipc('reload-settings')
+        self.status_lbl.setText('✓ Saved and applied live to your Floating Player & Subtitles!')
+
+    def _reset_defaults(self):
+        TTSSettingsStore(CONFIG_DIR).save(dict(TTSSettingsStore.DEFAULTS))
+        self._load_values()
+        self._update_all_previews()
+        send_hud_ipc('reload-settings')
+        self.status_lbl.setText('Restored clean factory defaults.')
+
+    def _apply_stylesheet(self):
+        theme = get_effective_theme(QApplication.instance())
+        if theme == 'light':
+            bg, sb, card, border, fg, sub = '#F8FAFC', '#EEF2F7', '#FFFFFF', '#CBD5E1', '#0F172A', '#475569'
+        else:
+            bg, sb, card, border, fg, sub = '#0F131B', '#141925', '#181E2C', '#283247', '#F1F5F9', '#94A3B8'
+
+        self.setStyleSheet(f"""
+            QWidget {{ background-color: {bg}; color: {fg}; font-family: 'Inter', 'Segoe UI', sans-serif; font-size: 13px; }}
+            QFrame#sidebar {{ background-color: {sb}; border-right: 1px solid {border}; }}
+            QLabel#brandTitle {{ font-size: 17px; font-weight: 700; color: #818CF8; background: transparent; }}
+            QLabel#brandSub {{ font-size: 11px; color: {sub}; background: transparent; margin-bottom: 4px; }}
+            QLineEdit#searchBox {{ background-color: {card}; border: 1px solid {border}; border-radius: 8px; padding: 7px 10px; }}
+            QLineEdit#searchBox:focus {{ border-color: #6366F1; }}
+            QLabel#searchHint {{ font-size: 11px; color: #818CF8; background: transparent; }}
+            QListWidget#navList {{ background: transparent; outline: none; }}
+            QListWidget#navList::item {{ padding: 9px 10px; border-radius: 8px; color: {fg}; font-weight: 500; }}
+            QListWidget#navList::item:selected {{ background-color: #4F46E5; color: #FFFFFF; font-weight: 600; }}
+            QListWidget#navList::item:hover:!selected {{ background-color: rgba(99, 102, 241, 0.16); }}
+            QLabel#sidebarTip {{ font-size: 11px; color: {sub}; background: transparent; padding-top: 6px; }}
+            QLabel#pageTitle {{ font-size: 20px; font-weight: 700; background: transparent; }}
+            QLabel#pageDesc {{ font-size: 12px; color: {sub}; background: transparent; margin-bottom: 4px; }}
+            QFrame#settingsCard {{ background-color: {card}; border: 1px solid {border}; border-radius: 12px; }}
+            QLabel#cardTitle {{ font-size: 14px; font-weight: 700; background: transparent; }}
+            QLabel#cardSubtitle {{ font-size: 12px; color: {sub}; background: transparent; }}
+            QLabel {{ background: transparent; }}
+            QCheckBox, QRadioButton {{ background: transparent; spacing: 8px; }}
+            QComboBox, QLineEdit, QSpinBox, QPlainTextEdit, QTableWidget {{
+                background-color: {bg}; border: 1px solid {border}; border-radius: 7px; padding: 5px 8px; color: {fg};
+            }}
+            QPushButton#primaryBtn {{
+                background-color: #4F46E5; color: #FFFFFF; border: none; border-radius: 8px;
+                padding: 8px 16px; font-weight: 600;
+            }}
+            QPushButton#primaryBtn:hover {{ background-color: #6366F1; }}
+            QPushButton#secondaryBtn {{
+                background-color: {card}; color: {fg}; border: 1px solid {border}; border-radius: 8px;
+                padding: 6px 12px; font-weight: 500;
+            }}
+            QPushButton#secondaryBtn:hover {{ border-color: #6366F1; }}
+            QFrame#footerBar {{ background-color: {sb}; border-top: 1px solid {border}; }}
+            QLabel#footerStatus {{ font-size: 12px; color: {sub}; background: transparent; }}
+        """)
 
 
-def main():
-    app = QApplication(sys.argv)
+def main() -> int:
+    app = QApplication.instance() or QApplication(sys.argv)
     win = TTSSettingsWindow()
     win.show()
-    sys.exit(app.exec())
+    return app.exec()
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

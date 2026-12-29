@@ -3737,6 +3737,89 @@ def test_unified_docked_panel_8edge_resize_and_subtitle_edit(tmp_path, monkeypat
     player.hide()
 
 
+def test_subtitles_reliability_and_visual_settings_studio(tmp_path, monkeypatch):
+    """Verify CC / Movie Subtitles fixes (persisted toggle, idle confirmation preview,
+    edit-mode survival on idle tick) and refactored Visual Settings Studio (5 sections,
+    live search, graphical previews, and live Before->After filter sandbox)."""
+    import importlib
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+
+    import tts_hud
+    import tts_text_processor
+    from tts_hud import FloatingPlayerWindow, MPVTimelineController, QueueManagerWindow
+    from tts_text_processor import TTSSettingsStore
+
+    cfg = str(tmp_path / 'cfg_sub_studio')
+    pos_file = str(tmp_path / 'ui_positions.json')
+    monkeypatch.setattr(tts_text_processor, 'CONFIG_DIR', cfg)
+    monkeypatch.setattr(tts_hud, 'CONFIG_DIR', cfg)
+    monkeypatch.setattr(tts_hud, 'POSITIONS_FILE', pos_file)
+
+    ctrl = MPVTimelineController()
+    qw = QueueManagerWindow()
+    player = FloatingPlayerWindow(ctrl, qw, config_dir=cfg)
+    player.show()
+
+    # 1. Clicking CC while idle persists subtitles_enabled='yes' and shows preview (does NOT immediately vanish!)
+    assert player.subtitles_window.isVisible() is False
+    player._toggle_subtitles()
+    assert player.subtitles_window.isVisible() is True
+    assert 'Subtitles enabled' in player.subtitles_window.lbl_text.text()
+    assert TTSSettingsStore(cfg).load()['subtitles_enabled'] == 'yes'
+
+    # Even when an idle tick fires right after, preview & edit-mode subtitles stay visible!
+    player.subtitles_window.set_edit_mode(True)
+    player._update_from_state_internal('IDLE')
+    assert player.subtitles_window.isVisible() is True
+    player._toggle_subtitles()
+    assert player.subtitles_window.isVisible() is False
+    assert TTSSettingsStore(cfg).load()['subtitles_enabled'] == 'no'
+    player.hide()
+
+    # 2. Refactored Visual Settings Studio: 5 clean sections, live search, live previews & sandbox
+    tts_settings_mod = importlib.import_module('tts-settings')
+    monkeypatch.setattr(tts_settings_mod, 'CONFIG_DIR', cfg)
+    monkeypatch.setattr(tts_settings_mod, 'send_hud_ipc', lambda _a: True)
+    win = tts_settings_mod.TTSSettingsWindow()
+    win.show()
+
+    assert win.nav_list.count() == 5
+    assert win.pages.count() == 5
+
+    # Instant search filters cards and auto-jumps to matching section (Subtitles = index 1)
+    win.search_input.setText('karaoke')
+    assert win.nav_list.currentRow() == 1
+    assert any(not c.isHidden() for c in win.cards if c.section_idx == 1)
+    assert all(c.isHidden() for c in win.cards if c.section_idx == 0)
+    win.search_input.setText('')
+    assert all(not c.isHidden() for c in win.cards)
+
+    # Live visual previews react to control changes
+    win.sl_sub_font.setValue(24)
+    assert win.sub_preview.font_pt == 24
+    win.cb_workflow_mode.setCurrentIndex(win.cb_workflow_mode.findData('idle_orb'))
+    assert win.hud_preview.workflow_mode == 'idle_orb'
+    win.cb_pause_pacing.setCurrentIndex(win.cb_pause_pacing.findData('relaxed'))
+    assert win.cadence_preview.pacing == 'relaxed'
+
+    # Live Before->After filter sandbox transforms text on toggle
+    win.chk_skip_citations.setChecked(True)
+    win.chk_skip_footnotes.setChecked(True)
+    assert '[1, 2]' not in win.ed_sandbox_out.toPlainText()
+    assert 'Figure 1' not in win.ed_sandbox_out.toPlainText()
+
+    # Save persists cleanly to TTSSettingsStore
+    win._save_all()
+    saved = TTSSettingsStore(cfg).load()
+    assert saved['subtitles_font_size'] == '24'
+    assert saved['hud_workflow_mode'] == 'idle_orb'
+    assert saved['pause_pacing'] == 'relaxed'
+    assert saved['skip_citations'] == 'yes'
+    win.hide()
+
+
+
 
 
 
