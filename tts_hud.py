@@ -14,6 +14,7 @@ import os
 import shutil
 import socket
 import subprocess
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -44,10 +45,12 @@ from PyQt6.QtGui import (
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import (
     QApplication,
+    QDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
@@ -202,6 +205,9 @@ LUCIDE_SVGS: Dict[str, str] = {
     ),
     'headphones': (
         '<path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    ),
+    'folder-open': (
+        '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" stroke="{color}" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
     ),
 }
 
@@ -1351,6 +1357,7 @@ class MPVTimelineController:
         self.total_chunks: int = 0
         self.chunks_meta: List[dict] = []
         self.chunk_durations: List[float] = []
+        self.chunk_pauses: List[float] = []
         self.chunk_statuses: List[str] = []
         self.active_segment_index: int = 0
         self.current_time: float = 0.0
@@ -1379,6 +1386,21 @@ class MPVTimelineController:
         self._measured_durations: Dict[Tuple[str, int, int], float] = {}
         self._ipc_sock: Optional[socket.socket] = None
         self._ipc_sock_path: str = ''
+        self._ipc_lock = threading.Lock()
+        self._ipc_req_id: int = 0
+        self._ipc_buf: bytes = b''
+
+    def _segment_pause(self, idx: int) -> float:
+        if 0 <= idx < len(self.chunk_pauses) and idx < max(0, len(self.chunk_durations) - 1):
+            return max(0.0, float(self.chunk_pauses[idx]))
+        return 0.0
+
+    def _segment_start_time(self, seg_idx: int) -> float:
+        acc = 0.0
+        limit = min(max(0, seg_idx), len(self.chunk_durations))
+        for i in range(limit):
+            acc += self.chunk_durations[i] + self._segment_pause(i)
+        return acc
 
     def _close_ipc_socket(self) -> None:
         if self._ipc_sock is not None:
@@ -1388,43 +1410,59 @@ class MPVTimelineController:
                 pass
             self._ipc_sock = None
             self._ipc_sock_path = ''
+        self._ipc_buf = b''
 
     def mpv_command(self, cmd: list, timeout: float = 0.05) -> Optional[dict]:
-        """Item #10: Reuse persistent Unix IPC socket with tight timeout and auto-reconnect."""
-        if not os.path.exists(MPV_SOCKET):
-            self._close_ipc_socket()
-            return None
-        payload = (json.dumps({'command': cmd}) + '\n').encode('utf-8')
-        for attempt in range(2):
-            try:
-                if self._ipc_sock is None or self._ipc_sock_path != MPV_SOCKET:
-                    self._close_ipc_socket()
-                    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                    s.settimeout(timeout)
-                    s.connect(MPV_SOCKET)
-                    self._ipc_sock = s
-                    self._ipc_sock_path = MPV_SOCKET
-                else:
-                    self._ipc_sock.settimeout(timeout)
-                self._ipc_sock.sendall(payload)
-                buf = b''
-                while b'\n' not in buf:
-                    chunk = self._ipc_sock.recv(4096)
-                    if not chunk:
-                        raise ConnectionResetError('mpv ipc closed')
-                    buf += chunk
-                for line in buf.decode('utf-8', errors='ignore').splitlines():
-                    line = line.strip()
-                    if line:
-                        msg = json.loads(line)
-                        if 'error' in msg:
-                            return msg
-                return None
-            except Exception:
+        """Item #10: Thread-safe persistent Unix IPC socket with request_id matching and auto-reconnect."""
+        with self._ipc_lock:
+            if not os.path.exists(MPV_SOCKET):
                 self._close_ipc_socket()
-                if attempt == 1:
-                    return None
-        return None
+                return None
+            self._ipc_req_id += 1
+            req_id = self._ipc_req_id
+            payload = (json.dumps({'command': cmd, 'request_id': req_id}) + '\n').encode('utf-8')
+            for attempt in range(2):
+                try:
+                    if self._ipc_sock is None or self._ipc_sock_path != MPV_SOCKET:
+                        self._close_ipc_socket()
+                        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                        s.settimeout(timeout)
+                        s.connect(MPV_SOCKET)
+                        self._ipc_sock = s
+                        self._ipc_sock_path = MPV_SOCKET
+                    else:
+                        self._ipc_sock.settimeout(timeout)
+                    self._ipc_sock.sendall(payload)
+                    deadline = time.monotonic() + max(timeout, 0.02)
+                    while True:
+                        while b'\n' in self._ipc_buf:
+                            line_b, self._ipc_buf = self._ipc_buf.split(b'\n', 1)
+                            line = line_b.decode('utf-8', errors='ignore').strip()
+                            if not line:
+                                continue
+                            try:
+                                msg = json.loads(line)
+                            except Exception:
+                                continue
+                            if not isinstance(msg, dict) or 'event' in msg:
+                                continue
+                            if 'request_id' in msg and msg['request_id'] != req_id:
+                                continue
+                            if 'error' in msg:
+                                return msg
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise socket.timeout('mpv ipc reply timeout')
+                        self._ipc_sock.settimeout(max(0.005, remaining))
+                        chunk = self._ipc_sock.recv(4096)
+                        if not chunk:
+                            raise ConnectionResetError('mpv ipc closed')
+                        self._ipc_buf += chunk
+                except Exception:
+                    self._close_ipc_socket()
+                    if attempt == 1:
+                        return None
+            return None
 
     def mpv_get(self, prop: str, default=None):
         res = self.mpv_command(['get_property', prop])
@@ -1450,6 +1488,11 @@ class MPVTimelineController:
                     self.chunks_meta = m.get('chunks', [])
                     self.total_chunks = len(self.chunks_meta)
                     self.chunk_durations = [float(c.get('est_duration', 2.0)) for c in self.chunks_meta]
+                    self.chunk_pauses = [
+                        0.0 if idx == self.total_chunks - 1
+                        else max(0.0, float(c.get('pause_after_ms', 0) or 0) / 1000.0)
+                        for idx, c in enumerate(self.chunks_meta)
+                    ]
                     self.chunk_statuses = ['pending'] * self.total_chunks
                     self.current_time = 0.0
                     self.is_at_end = False
@@ -1514,7 +1557,10 @@ class MPVTimelineController:
             elif st == 'failed':
                 failed_count += 1
 
-        self.total_duration = sum(self.chunk_durations) if self.chunk_durations else 0.0
+        self.total_duration = (
+            sum(self.chunk_durations[i] + self._segment_pause(i) for i in range(len(self.chunk_durations)))
+            if self.chunk_durations else 0.0
+        )
 
         # Compute YouTube-style normalized buffered segment spans [(start_ratio, end_ratio, status), ...]
         self.buffered_segments = []
@@ -1524,17 +1570,18 @@ class MPVTimelineController:
         if self.total_duration > 0 and self.chunk_durations:
             acc_d = 0.0
             for i, dur in enumerate(self.chunk_durations):
+                slot_dur = dur + self._segment_pause(i)
                 st_i = self.chunk_statuses[i] if i < len(self.chunk_statuses) else 'pending'
                 s_ratio = acc_d / self.total_duration
-                e_ratio = min(1.0, (acc_d + dur) / self.total_duration)
+                e_ratio = min(1.0, (acc_d + slot_dur) / self.total_duration)
                 self.buffered_segments.append((s_ratio, e_ratio, st_i))
                 if st_i == 'completed':
-                    downloaded_dur += dur
+                    downloaded_dur += slot_dur
                     if contiguous_open:
-                        contiguous_dur += dur
+                        contiguous_dur += slot_dur
                 else:
                     contiguous_open = False
-                acc_d += dur
+                acc_d += slot_dur
             self.buffered_ratio = max(0.0, min(1.0, contiguous_dur / self.total_duration))
             self.downloaded_ratio = max(0.0, min(1.0, downloaded_dur / self.total_duration))
         else:
@@ -1546,7 +1593,7 @@ class MPVTimelineController:
             p_seg, p_off = self._pending_seek_target
             if 0 <= p_seg < len(self.chunk_statuses) and self.chunk_statuses[p_seg] == 'completed':
                 self._pending_seek_target = None
-                target_t = sum(self.chunk_durations[:p_seg]) + p_off
+                target_t = self._segment_start_time(p_seg) + p_off
                 self.seek_global(target_t)
 
         # Query mpv live state if socket is active
@@ -1636,7 +1683,7 @@ class MPVTimelineController:
                         seg_idx = min(pl_pos, max(0, self.total_chunks - 1))
 
                     if t_pos is not None:
-                        prefix_dur = sum(self.chunk_durations[:seg_idx]) if seg_idx <= len(self.chunk_durations) else 0.0
+                        prefix_dur = self._segment_start_time(seg_idx) if seg_idx <= len(self.chunk_durations) else 0.0
                         local_t = float(t_pos or 0.0)
                         self.active_segment_index = seg_idx
                         self.current_time = min(self.total_duration, prefix_dur + local_t)
@@ -1783,16 +1830,17 @@ class MPVTimelineController:
             return
         seg_idx = max(0, min(seg_idx, len(self.chunk_durations) - 1))
         self.active_segment_index = seg_idx
-        target_time = sum(self.chunk_durations[:seg_idx])
+        target_time = self._segment_start_time(seg_idx)
         self.seek_global(target_time)
 
     def _target_segment_and_offset(self, target_time: float) -> Tuple[int, float]:
         target_time = max(0.0, min(target_time, self.total_duration))
         acc = 0.0
         for idx, dur in enumerate(self.chunk_durations):
-            if acc + dur >= target_time or idx == len(self.chunk_durations) - 1:
-                return idx, max(0.0, target_time - acc)
-            acc += dur
+            slot = dur + self._segment_pause(idx)
+            if acc + slot >= target_time or idx == len(self.chunk_durations) - 1:
+                return idx, max(0.0, min(dur, target_time - acc))
+            acc += slot
         return 0, 0.0
 
     def _request_stream_priority(self, seg_idx: int) -> None:
@@ -1988,7 +2036,7 @@ class MPVTimelineController:
         if use_full:
             media_files = [full_mp3]
             start_seg = max(0, min(start_seg, max(0, len(self.chunk_durations) - 1)))
-            seek_target = max(0.0, sum(self.chunk_durations[:start_seg]) + float(start_offset or 0.0))
+            seek_target = max(0.0, self._segment_start_time(start_seg) + float(start_offset or 0.0))
             playlist_start = None
         else:
             if manifest_chunks_count > 0:
@@ -2504,6 +2552,7 @@ class QueueManagerWindow(QWidget):
     playItemRequested = pyqtSignal(int)
     playQueueRequested = pyqtSignal()
     replayTextRequested = pyqtSignal(str)
+    openFileUrlRequested = pyqtSignal()
 
     def __init__(self):
         super().__init__(None)
@@ -2612,6 +2661,10 @@ class QueueManagerWindow(QWidget):
         h_layout.addStretch(1)
 
         # Header Mini Buttons
+        self.btn_open_file = self._make_mini_btn('folder-open', 'Open PDF / EPUB / Text File or URL…')
+        self.btn_open_file.clicked.connect(lambda: self.openFileUrlRequested.emit())
+        h_layout.addWidget(self.btn_open_file)
+
         self.btn_add = self._make_mini_btn('plus', 'Add current selection to queue')
         self.btn_add.clicked.connect(self.enqueue_current_selection)
         h_layout.addWidget(self.btn_add)
@@ -2702,19 +2755,67 @@ class QueueManagerWindow(QWidget):
             self._rebuild_list()
 
     def _rebuild_history_list(self, config_dir: Optional[str] = None) -> None:
-        """Render Recent History entries with 1-click Replay and Promote-to-Queue buttons."""
+        """Render Recent Documents + Recent History entries with 1-click Replay and Promote-to-Queue buttons."""
         while self.list_layout.count():
             child = self.list_layout.takeAt(0)
             if child.widget():
                 child.widget().deleteLater()
+
+        # Recent Documents (PDF / EPUB / TXT bookmarks from tts_reader when available)
+        recent_docs = []
+        try:
+            from tts_reader import list_recent_documents
+            recent_docs = list_recent_documents(limit=5) or []
+        except Exception:
+            recent_docs = []
+
+        if recent_docs:
+            doc_hdr = QLabel('Recent Documents')
+            doc_hdr.setStyleSheet('color: #818CF8; font-size: 10px; font-weight: 700; padding: 2px 4px;')
+            self.list_layout.addWidget(doc_hdr)
+            for doc in recent_docs:
+                d_path = str(doc.get('path', '') or '').strip()
+                if not d_path:
+                    continue
+                d_title = str(doc.get('title') or os.path.basename(d_path)).strip()
+                pct = doc.get('progress_pct')
+                pct_str = f' · {int(round(float(pct)))}%' if pct is not None else ''
+                d_row = QFrame()
+                d_row.setProperty('class', 'queueItem')
+                drl = QHBoxLayout(d_row)
+                drl.setContentsMargins(8, 5, 8, 5)
+                drl.setSpacing(6)
+                d_lbl = QLabel(f'<b>{html.escape(d_title[:36])}</b><br><span style="font-size:10px;color:#9CA3AF;">Document{pct_str}</span>')
+                d_lbl.setTextFormat(Qt.TextFormat.RichText)
+                d_lbl.setWordWrap(True)
+                d_lbl.setToolTip(d_path)
+                drl.addWidget(d_lbl, 1)
+                b_doc_play = self._make_mini_btn('play', 'Resume document', accent=True)
+                b_doc_play.clicked.connect(
+                    lambda _=False, p=d_path: subprocess.Popen(
+                        ['bash', os.path.join(SCRIPT_DIR, 'speak.sh'), '--file', p],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                        env=get_sanitized_env(),
+                    )
+                )
+                drl.addWidget(b_doc_play)
+                self.list_layout.addWidget(d_row)
+
         records = list(reversed(load_spoken_history(limit=30, config_dir=config_dir)))
-        if not records:
+        if not records and not recent_docs:
             empty = QLabel('No recent spoken history yet.')
             empty.setObjectName('queueEmptyLabel')
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.list_layout.addWidget(empty)
             self.list_layout.addStretch(1)
             return
+
+        if recent_docs and records:
+            hist_hdr = QLabel('Recent Clips')
+            hist_hdr.setStyleSheet('color: #9CA3AF; font-size: 10px; font-weight: 700; padding: 4px 4px 2px 4px;')
+            self.list_layout.addWidget(hist_hdr)
 
         for rec in records:
             row = QFrame()
@@ -2753,6 +2854,7 @@ class QueueManagerWindow(QWidget):
         self._theme_applied = True
         self.setStyleSheet(get_queue_stylesheet(target))
         for btn in (
+            getattr(self, 'btn_open_file', None),
             getattr(self, 'btn_add', None),
             getattr(self, 'btn_play_all', None),
             getattr(self, 'btn_loop', None),
@@ -2768,7 +2870,12 @@ class QueueManagerWindow(QWidget):
 
         if hasattr(self, 'header_icon_lbl'):
             self.header_icon_lbl.setPixmap(lucide_pixmap('list-music', '#4F46E5' if target == 'light' else '#818CF8', 16))
-        self._rebuild_list()
+        self.count_badge.setText(str(len(self.queue_items)))
+        self._update_runtime_summary()
+        if self.active_tab == 'history':
+            self._rebuild_history_list()
+        else:
+            self._rebuild_list()
 
     def _make_mini_btn(self, icon_name: str, tooltip: str, accent: bool = False) -> QPushButton:
         btn = QPushButton()
@@ -2815,7 +2922,12 @@ class QueueManagerWindow(QWidget):
             self.btn_loop.setChecked(self.loop_enabled)
         except Exception:
             self.queue_items = []
-        self._rebuild_list()
+        self.count_badge.setText(str(len(self.queue_items)))
+        self._update_runtime_summary()
+        if self.active_tab == 'history':
+            self._rebuild_history_list()
+        else:
+            self._rebuild_list()
         return True
 
     def save_to_disk(self):
@@ -3193,27 +3305,47 @@ class SubtitlesWindow(QWidget):
 
         # Item #15: Display full natural sentence group instead of raw synthesis chunk fragment
         raw_text = str(chunks_meta[active_idx].get('text', '')).strip()
+        active_grp = None
         if self._sentence_groups:
             for grp in self._sentence_groups:
                 if grp['start_chunk'] <= active_idx <= grp['end_chunk']:
                     raw_text = grp['text']
+                    active_grp = grp
                     break
 
-        # Check words json for karaoke
-        if active_idx not in self._segment_words:
-            pad = f'{active_idx:03d}'
-            wpath = os.path.join(WORK_DIR, f'seg_{pad}.words.json')
-            if os.path.isfile(wpath):
-                try:
-                    with open(wpath, 'r', encoding='utf-8') as wf:
-                        self._segment_words[active_idx] = json.load(wf)
-                except Exception:
-                    self._segment_words[active_idx] = []
-            else:
-                self._segment_words[active_idx] = []
+        grp_chunk_indices = (
+            list(active_grp.get('chunk_indices') or range(active_grp['start_chunk'], active_grp['end_chunk'] + 1))
+            if active_grp is not None else [active_idx]
+        )
 
-        words = self._segment_words.get(active_idx, [])
-        if not words or not self.karaoke_enabled:
+        # Load & merge seg_XXX.words.json across ALL chunks in the active sentence group
+        merged_words: List[Dict[str, Any]] = []
+        if self.karaoke_enabled:
+            group_offset = 0.0
+            for c_idx in grp_chunk_indices:
+                if c_idx not in self._segment_words:
+                    pad = f'{c_idx:03d}'
+                    wpath = os.path.join(WORK_DIR, f'seg_{pad}.words.json')
+                    if os.path.isfile(wpath):
+                        try:
+                            with open(wpath, 'r', encoding='utf-8') as wf:
+                                self._segment_words[c_idx] = json.load(wf)
+                        except Exception:
+                            self._segment_words[c_idx] = []
+                    else:
+                        self._segment_words[c_idx] = []
+                c_words = self._segment_words.get(c_idx, [])
+                for w in c_words:
+                    merged_words.append({
+                        'word': w.get('word', ''),
+                        'start': float(w.get('start', 0.0)) + group_offset,
+                        'end': float(w.get('end', 0.0)) + group_offset,
+                    })
+                c_dur = chunk_durations[c_idx] if c_idx < len(chunk_durations) else 0.0
+                c_pause = self.controller._segment_pause(c_idx) if hasattr(self.controller, '_segment_pause') else 0.0
+                group_offset += c_dur + c_pause
+
+        if not merged_words or not self.karaoke_enabled:
             if self._active_idx != active_idx or self._active_text != raw_text:
                 self._active_idx = active_idx
                 self._active_text = raw_text
@@ -3221,37 +3353,39 @@ class SubtitlesWindow(QWidget):
                 self.reposition()
             return
 
-        # Calculate offset in current segment
-        seg_start = 0.0
-        for i in range(active_idx):
-            if i < len(chunk_durations):
-                seg_start += chunk_durations[i]
-        sec_in_seg = max(0.0, current_time - seg_start)
+        # Calculate offset in current sentence group
+        first_chunk = grp_chunk_indices[0]
+        if hasattr(self.controller, '_segment_start_time'):
+            grp_start = self.controller._segment_start_time(first_chunk)
+        else:
+            grp_start = sum(chunk_durations[:first_chunk])
+        sec_in_grp = max(0.0, current_time - grp_start)
 
         active_w_idx = -1
-        for widx, w in enumerate(words):
-            if float(w.get('start', 0.0)) <= sec_in_seg <= float(w.get('end', 0.0)):
+        for widx, w in enumerate(merged_words):
+            if float(w.get('start', 0.0)) <= sec_in_grp <= float(w.get('end', 0.0)):
                 active_w_idx = widx
                 break
 
         # During pauses between words or after last word, maintain preceding word position to prevent white flicker
-        if active_w_idx == -1 and words:
-            if sec_in_seg >= float(words[-1].get('end', 0.0)):
-                active_w_idx = len(words) - 1
-            elif sec_in_seg >= float(words[0].get('start', 0.0)):
-                for widx in range(len(words) - 1):
-                    if float(words[widx].get('end', 0.0)) <= sec_in_seg < float(words[widx + 1].get('start', 0.0)):
+        if active_w_idx == -1 and merged_words:
+            if sec_in_grp >= float(merged_words[-1].get('end', 0.0)):
+                active_w_idx = len(merged_words) - 1
+            elif sec_in_grp >= float(merged_words[0].get('start', 0.0)):
+                for widx in range(len(merged_words) - 1):
+                    if float(merged_words[widx].get('end', 0.0)) <= sec_in_grp < float(merged_words[widx + 1].get('start', 0.0)):
                         active_w_idx = widx
                         break
 
-        if active_w_idx == self._last_word_idx and self._active_idx == active_idx:
+        if active_w_idx == self._last_word_idx and self._active_text == raw_text:
             return
 
         self._last_word_idx = active_w_idx
         self._active_idx = active_idx
+        self._active_text = raw_text
 
         parts = []
-        for widx, w in enumerate(words):
+        for widx, w in enumerate(merged_words):
             w_esc = html.escape(str(w.get('word', '')))
             if active_w_idx == -1:
                 parts.append(f"<span style='color: #FFFFFF;'>{w_esc}</span>")
@@ -3276,6 +3410,8 @@ class LiveTranscriptWindow(QWidget):
     Independent floating companion window for Live Interactive Transcript and word karaoke.
     Keeps the main player popup compact while providing full interactive sentence seeking and search.
     """
+    closedByUser = pyqtSignal()
+
     def __init__(self, controller: MPVTimelineController, config_dir: Optional[str] = None):
         super().__init__(None)
         self.controller = controller
@@ -3303,6 +3439,8 @@ class LiveTranscriptWindow(QWidget):
         self._sentence_groups: List[dict] = []
         self._segment_words: Dict[int, List[Dict[str, Any]]] = {}
         self._search_query: str = ''
+        self._user_scrolled_transcript: bool = False
+        self._programmatic_scroll: bool = False
 
         self._build_ui()
         self._restore_position()
@@ -3336,6 +3474,18 @@ class LiveTranscriptWindow(QWidget):
         self.count_badge = QLabel('0')
         self.count_badge.setObjectName('transcriptCountBadge')
         h_layout.addWidget(self.count_badge)
+
+        self.btn_follow = QPushButton('Follow', self.header)
+        self.btn_follow.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_follow.setToolTip('Resume auto-scrolling with active sentence')
+        self.btn_follow.setStyleSheet(
+            'QPushButton { background-color: #4F46E5; color: #FFFFFF; border: none; '
+            'border-radius: 9px; padding: 2px 8px; font-size: 10px; font-weight: 600; } '
+            'QPushButton:hover { background-color: #6366F1; }'
+        )
+        self.btn_follow.setVisible(False)
+        self.btn_follow.clicked.connect(self._resume_follow)
+        h_layout.addWidget(self.btn_follow)
         h_layout.addStretch(1)
 
         self.search_edit = QLineEdit(self.header)
@@ -3349,7 +3499,7 @@ class LiveTranscriptWindow(QWidget):
         self.btn_close.setProperty('class', 'transcriptMiniBtn')
         self.btn_close.setIcon(lucide_icon('x', '#9CA3AF', 14))
         self.btn_close.setToolTip('Close Live Transcript')
-        self.btn_close.clicked.connect(self.hide)
+        self.btn_close.clicked.connect(self._on_close_btn_clicked)
         h_layout.addWidget(self.btn_close)
 
         card_layout.addWidget(self.header)
@@ -3359,6 +3509,7 @@ class LiveTranscriptWindow(QWidget):
         self.transcript_scroll.setObjectName('transcriptScroll')
         self.transcript_scroll.setWidgetResizable(True)
         self.transcript_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.transcript_scroll.verticalScrollBar().valueChanged.connect(self._on_transcript_scroll_changed)
 
         self.transcript_list_widget = QWidget()
         self.transcript_list_widget.setObjectName('transcriptListWidget')
@@ -3421,6 +3572,131 @@ class LiveTranscriptWindow(QWidget):
                 t = (lbl.toolTip() or lbl.text()).lower()
                 row.setVisible(self._search_query in t if self._search_query else True)
 
+    def _on_close_btn_clicked(self):
+        self.hide()
+        self.closedByUser.emit()
+
+    def _on_transcript_scroll_changed(self, _value: int):
+        if self._programmatic_scroll:
+            return
+        sb = self.transcript_scroll.verticalScrollBar()
+        near_bottom = (sb.maximum() - sb.value()) <= 30
+        active_visible = False
+        if 0 <= self._transcript_active_idx < len(self._transcript_rows):
+            act_row = self._transcript_rows[self._transcript_active_idx]
+            vp_h = self.transcript_scroll.viewport().height()
+            row_top = act_row.y() - sb.value()
+            row_bot = row_top + act_row.height()
+            active_visible = (row_bot >= 0 and row_top <= vp_h)
+        if near_bottom or active_visible:
+            self._user_scrolled_transcript = False
+            if hasattr(self, 'btn_follow'):
+                self.btn_follow.setVisible(False)
+        else:
+            self._user_scrolled_transcript = True
+            if hasattr(self, 'btn_follow'):
+                self.btn_follow.setVisible(True)
+
+    def _resume_follow(self):
+        self._user_scrolled_transcript = False
+        if hasattr(self, 'btn_follow'):
+            self.btn_follow.setVisible(False)
+        if 0 <= self._transcript_active_idx < len(self._transcript_rows):
+            self._programmatic_scroll = True
+            try:
+                self.transcript_scroll.ensureWidgetVisible(self._transcript_rows[self._transcript_active_idx], 0, 24)
+            finally:
+                self._programmatic_scroll = False
+
+    def _show_row_context_menu(self, row: QFrame, pos: QPoint, grp: dict):
+        menu = QMenu(self)
+        act_fix = menu.addAction('Fix Pronunciation…')
+        act_copy = menu.addAction('Copy Sentence')
+        act_srt = menu.addAction('Export Subtitles (.srt)…')
+        chosen = menu.exec(row.mapToGlobal(pos))
+        if chosen == act_fix:
+            self._fix_pronunciation_for_group(grp)
+        elif chosen == act_copy:
+            QApplication.clipboard().setText(str(grp.get('text', '')).strip())
+        elif chosen == act_srt:
+            self._export_srt_subtitles()
+
+    def _fix_pronunciation_for_group(self, grp: dict):
+        sent_text = str(grp.get('text', '')).strip()
+        words = [w.strip('.,!?;:"\'()[]{}') for w in sent_text.split() if w.strip('.,!?;:"\'()[]{}')]
+        default_word = words[0] if words else ''
+        word, ok1 = QInputDialog.getText(
+            self, 'Fix Pronunciation', 'Word or phrase to override:', text=default_word
+        )
+        word = word.strip()
+        if not ok1 or not word:
+            return
+        alias, ok2 = QInputDialog.getText(
+            self, 'Fix Pronunciation', f'How should "{word}" be pronounced?'
+        )
+        alias = alias.strip()
+        if not ok2 or not alias:
+            return
+        try:
+            from tts_text_processor import load_lexicon, save_lexicon
+            lex = load_lexicon()
+            lex[word] = alias
+            save_lexicon(lex)
+        except Exception:
+            pass
+        if sent_text:
+            subprocess.Popen(
+                ['bash', os.path.join(SCRIPT_DIR, 'speak.sh'), '--text', sent_text],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                env=get_sanitized_env(),
+            )
+
+    @staticmethod
+    def _format_srt_timestamp(sec: float) -> str:
+        sec = max(0.0, float(sec))
+        ms = int(round((sec - int(sec)) * 1000))
+        total_s = int(sec)
+        if ms >= 1000:
+            total_s += 1
+            ms = 0
+        h = total_s // 3600
+        m = (total_s % 3600) // 60
+        s = total_s % 60
+        return f'{h:02d}:{m:02d}:{s:02d},{ms:03d}'
+
+    def _export_srt_subtitles(self):
+        if not self._sentence_groups:
+            return
+        safe_name = ''.join(c if c.isalnum() or c in ' -_' else '_' for c in self.controller.title).strip() or 'subtitles'
+        default_path = os.path.expanduser(f'~/Downloads/{safe_name[:40]}.srt')
+        dest, _ = QFileDialog.getSaveFileName(
+            self, 'Export Subtitles (.srt)', default_path, 'SubRip Subtitles (*.srt)'
+        )
+        if not dest:
+            return
+        if not dest.lower().endswith('.srt'):
+            dest += '.srt'
+        lines = []
+        durs = self.controller.chunk_durations
+        for idx, grp in enumerate(self._sentence_groups, start=1):
+            c_indices = list(grp.get('chunk_indices') or range(grp['start_chunk'], grp['end_chunk'] + 1))
+            if not c_indices:
+                continue
+            start_t = self.controller._segment_start_time(c_indices[0]) if hasattr(self.controller, '_segment_start_time') else sum(durs[:c_indices[0]])
+            end_c = c_indices[-1]
+            end_t = (self.controller._segment_start_time(end_c) if hasattr(self.controller, '_segment_start_time') else sum(durs[:end_c])) + (durs[end_c] if end_c < len(durs) else 2.0)
+            lines.append(f'{idx}')
+            lines.append(f'{self._format_srt_timestamp(start_t)} --> {self._format_srt_timestamp(end_t)}')
+            lines.append(str(grp.get('text', '')).strip())
+            lines.append('')
+        try:
+            with open(dest, 'w', encoding='utf-8') as f:
+                f.write('\n'.join(lines))
+        except OSError:
+            pass
+
     def _sync_transcript(self, session_id: str, chunks_meta: List[dict], active_idx: int):
         groups = group_chunks_into_sentences(chunks_meta) if chunks_meta else []
         if session_id != self._transcript_session_id or len(self._transcript_rows) != len(groups):
@@ -3429,6 +3705,9 @@ class LiveTranscriptWindow(QWidget):
             self._transcript_rows.clear()
             self._sentence_groups = groups
             self._segment_words.clear()
+            self._user_scrolled_transcript = False
+            if hasattr(self, 'btn_follow'):
+                self.btn_follow.setVisible(False)
             while self.transcript_list_layout.count():
                 child = self.transcript_list_layout.takeAt(0)
                 if child.widget():
@@ -3439,6 +3718,8 @@ class LiveTranscriptWindow(QWidget):
                 row = QFrame()
                 row.setProperty('class', 'transcriptRow')
                 row.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+                row.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+                row.customContextMenuRequested.connect(lambda pos, r=row, g=grp: self._show_row_context_menu(r, pos, g))
                 rl = QHBoxLayout(row)
                 rl.setContentsMargins(8, 6, 8, 6)
                 rl.setSpacing(6)
@@ -3498,45 +3779,67 @@ class LiveTranscriptWindow(QWidget):
                 act_lbl.setProperty('class', 'transcriptTextActive')
                 act_lbl.style().unpolish(act_lbl)
                 act_lbl.style().polish(act_lbl)
-            self.transcript_scroll.ensureWidgetVisible(act_row, 0, 24)
+            if not self._user_scrolled_transcript:
+                self._programmatic_scroll = True
+                try:
+                    self.transcript_scroll.ensureWidgetVisible(act_row, 0, 24)
+                finally:
+                    self._programmatic_scroll = False
 
-        # Dynamic word-level karaoke tracking within the active segment
-        if 0 <= active_idx < len(self._transcript_rows) and active_idx < len(chunks_meta):
-            if active_idx not in self._segment_words:
-                pad = f'{active_idx:03d}'
-                wpath = os.path.join(WORK_DIR, f'seg_{pad}.words.json')
-                if os.path.isfile(wpath):
-                    try:
-                        with open(wpath, 'r', encoding='utf-8') as wf:
-                            self._segment_words[active_idx] = json.load(wf)
-                    except Exception:
-                        self._segment_words[active_idx] = []
-                else:
-                    self._segment_words[active_idx] = []
+        # Dynamic word-level karaoke tracking indexed by active_group_idx (never raw active_idx!)
+        if 0 <= active_group_idx < len(self._transcript_rows) and active_group_idx < len(self._sentence_groups):
+            act_grp = self._sentence_groups[active_group_idx]
+            grp_chunk_indices = list(
+                act_grp.get('chunk_indices') or range(act_grp['start_chunk'], act_grp['end_chunk'] + 1)
+            )
+            merged_words: List[Dict[str, Any]] = []
+            group_offset = 0.0
+            for c_idx in grp_chunk_indices:
+                if c_idx not in self._segment_words:
+                    pad = f'{c_idx:03d}'
+                    wpath = os.path.join(WORK_DIR, f'seg_{pad}.words.json')
+                    if os.path.isfile(wpath):
+                        try:
+                            with open(wpath, 'r', encoding='utf-8') as wf:
+                                self._segment_words[c_idx] = json.load(wf)
+                        except Exception:
+                            self._segment_words[c_idx] = []
+                    else:
+                        self._segment_words[c_idx] = []
+                for w in self._segment_words.get(c_idx, []):
+                    merged_words.append({
+                        'word': w.get('word', ''),
+                        'start': float(w.get('start', 0.0)) + group_offset,
+                        'end': float(w.get('end', 0.0)) + group_offset,
+                    })
+                c_dur = self.controller.chunk_durations[c_idx] if c_idx < len(self.controller.chunk_durations) else 0.0
+                c_pause = self.controller._segment_pause(c_idx) if hasattr(self.controller, '_segment_pause') else 0.0
+                group_offset += c_dur + c_pause
 
-            words = self._segment_words.get(active_idx, [])
-            if words:
-                seg_start = 0.0
-                for i in range(active_idx):
-                    if i < len(self.controller.chunk_durations):
-                        seg_start += self.controller.chunk_durations[i]
-                sec_in_seg = max(0.0, self.controller.current_time - seg_start)
+            if merged_words:
+                first_c = grp_chunk_indices[0]
+                grp_start = (
+                    self.controller._segment_start_time(first_c)
+                    if hasattr(self.controller, '_segment_start_time')
+                    else sum(self.controller.chunk_durations[:first_c])
+                )
+                sec_in_grp = max(0.0, self.controller.current_time - grp_start)
 
                 active_w_idx = -1
-                for widx, w in enumerate(words):
-                    if w.get('start', 0.0) <= sec_in_seg <= w.get('end', 0.0):
+                for widx, w in enumerate(merged_words):
+                    if w.get('start', 0.0) <= sec_in_grp <= w.get('end', 0.0):
                         active_w_idx = widx
                         break
 
-                act_lbl = self._transcript_rows[active_idx].findChild(QLabel)
+                act_lbl = self._transcript_rows[active_group_idx].findChild(QLabel)
                 if act_lbl is not None and active_w_idx >= 0:
-                    lang_tag = str(chunks_meta[active_idx].get('lang', 'en')).upper()
+                    lang_tag = str(act_grp.get('lang', 'en')).upper()
                     is_light = self._current_theme == 'light'
                     hdr_color = '#4338CA' if is_light else '#818CF8'
                     past_color = '#64748B' if is_light else '#9CA3AF'
                     future_color = '#1E293B' if is_light else '#F3F4F6'
-                    parts = [f"<span style='color: {hdr_color}; font-weight: 600;'>{active_idx + 1}. [{lang_tag}]</span>"]
-                    for widx, w in enumerate(words):
+                    parts = [f"<span style='color: {hdr_color}; font-weight: 600;'>{active_group_idx + 1}. [{lang_tag}]</span>"]
+                    for widx, w in enumerate(merged_words):
                         w_esc = html.escape(str(w.get('word', '')))
                         if widx < active_w_idx:
                             parts.append(f"<span style='color: {past_color};'>{w_esc}</span>")
@@ -3566,6 +3869,63 @@ class LiveTranscriptWindow(QWidget):
             event.accept()
 
 
+def _handle_dropped_mime_data(mime_data) -> bool:
+    """Launch speak.sh for a dropped PDF/EPUB/text file, image (OCR), or URL."""
+    if mime_data is None:
+        return False
+    speak_sh = os.path.join(SCRIPT_DIR, 'speak.sh')
+    env = get_sanitized_env()
+    img_exts = ('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tiff', '.tif')
+    if mime_data.hasUrls():
+        for url in mime_data.urls():
+            if url.isLocalFile():
+                path = url.toLocalFile()
+                if not path or not os.path.isfile(path):
+                    continue
+                ext = os.path.splitext(path)[1].lower()
+                flag = '--ocr-image' if ext in img_exts else '--file'
+                subprocess.Popen(
+                    ['bash', speak_sh, flag, path],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                    env=env,
+                )
+                return True
+            else:
+                u_str = url.toString().strip()
+                if u_str.startswith(('http://', 'https://')):
+                    subprocess.Popen(
+                        ['bash', speak_sh, '--url', u_str],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                        env=env,
+                    )
+                    return True
+    if mime_data.hasText():
+        txt = mime_data.text().strip()
+        if txt.startswith(('http://', 'https://')):
+            subprocess.Popen(
+                ['bash', speak_sh, '--url', txt],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                env=env,
+            )
+            return True
+        if txt:
+            subprocess.Popen(
+                ['bash', speak_sh, '--text', txt],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                env=env,
+            )
+            return True
+    return False
+
+
 # ── Idle Floating Corner Orb (OpenWhisper-style, Item #13) ────────────────────
 
 class IdleCornerOrb(QWidget):
@@ -3573,10 +3933,12 @@ class IdleCornerOrb(QWidget):
     Compact circular corner orb (~42px) shown when playback is idle/finished
     in Idle Orb mode. Pinned to a user-chosen corner (default: bottom_left),
     subtle translucent idle styling, crisp hover highlight, 1-click expand,
-    and right-click quick actions menu.
+    drag-and-drop file/URL speaking, and right-click quick actions menu.
     """
     expandRequested = pyqtSignal()
     speakClipboardRequested = pyqtSignal()
+    summarizeClipboardRequested = pyqtSignal()
+    openFileUrlRequested = pyqtSignal()
     ocrRequested = pyqtSignal()
     queueRequested = pyqtSignal()
     settingsRequested = pyqtSignal()
@@ -3596,10 +3958,24 @@ class IdleCornerOrb(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAcceptDrops(True)
         self.setFixedSize(42, 42)
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.setToolTip('Speak a Loud — Click to expand player (Right-click for quick actions)')
+        self.setToolTip('Speak a Loud — Click to expand, drop file/URL to speak (Right-click for quick actions)')
         self.setWindowOpacity(0.45)
+
+    def dragEnterEvent(self, event):
+        md = event.mimeData()
+        if md and (md.hasUrls() or md.hasText()):
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dropEvent(self, event):
+        if _handle_dropped_mime_data(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        event.ignore()
 
     def pin_to_corner(self, corner: Optional[str] = None, margin: int = 18) -> QPoint:
         if corner and corner in self.VALID_CORNERS:
@@ -3666,6 +4042,8 @@ class IdleCornerOrb(QWidget):
         menu = QMenu(self)
         act_expand = menu.addAction('Expand Player Bar')
         act_clip = menu.addAction('Speak Clipboard')
+        act_summ = menu.addAction('Summarize & Speak Clipboard')
+        act_open = menu.addAction('Open PDF / EPUB / URL…')
         act_ocr = menu.addAction('OCR Screen Region')
         act_queue = menu.addAction('Queue & Recent History')
         menu.addSeparator()
@@ -3691,6 +4069,10 @@ class IdleCornerOrb(QWidget):
             self.expandRequested.emit()
         elif chosen == act_clip:
             self.speakClipboardRequested.emit()
+        elif chosen == act_summ:
+            self.summarizeClipboardRequested.emit()
+        elif chosen == act_open:
+            self.openFileUrlRequested.emit()
         elif chosen == act_ocr:
             self.ocrRequested.emit()
         elif chosen == act_queue:
@@ -3752,15 +4134,21 @@ class FloatingPlayerWindow(QWidget):
 
         # Decoupled independent companion windows (preserves compact HUD height)
         self.transcript_window = LiveTranscriptWindow(self.controller, config_dir=self.config_dir)
+        self.transcript_window.closedByUser.connect(self._on_transcript_closed_by_user)
         self.transcript_box = self.transcript_window  # Alias for backward compatibility
         self.subtitles_window = SubtitlesWindow(self.controller, config_dir=self.config_dir)
         self.idle_orb = IdleCornerOrb(corner=self.hud_idle_orb_corner, theme='dark')
         self.idle_orb.expandRequested.connect(self._expand_from_orb)
         self.idle_orb.speakClipboardRequested.connect(self._on_orb_speak_clipboard)
+        self.idle_orb.summarizeClipboardRequested.connect(self._on_summarize_clipboard)
+        self.idle_orb.openFileUrlRequested.connect(self._on_open_file_or_url)
         self.idle_orb.ocrRequested.connect(self._on_ocr_clicked)
         self.idle_orb.queueRequested.connect(self._toggle_queue_window)
         self.idle_orb.settingsRequested.connect(self._on_open_settings)
         self.idle_orb.cornerChanged.connect(self._set_idle_orb_corner)
+        self._transcript_remember_open: bool = True
+        self._transcript_last_open: bool = False
+        self._last_restored_transcript_sid: str = ''
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -3769,6 +4157,7 @@ class FloatingPlayerWindow(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setFixedWidth(315)
 
@@ -3782,6 +4171,7 @@ class FloatingPlayerWindow(QWidget):
         self.queue_window.playItemRequested.connect(self._play_queue_item)
         self.queue_window.playQueueRequested.connect(lambda: self._play_queue_item(0))
         self.queue_window.replayTextRequested.connect(self._on_replay_history_text)
+        self.queue_window.openFileUrlRequested.connect(self._on_open_file_or_url)
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
@@ -4250,6 +4640,9 @@ class FloatingPlayerWindow(QWidget):
             self.btn_fwd.setText(fwd_txt)
             self.btn_fwd.setToolTip(f"Jump Forward {self.jump_forward_sec:g}s (Hotkey: Right Arrow / L)")
 
+        self._transcript_remember_open = (st.get('transcript_remember_open', 'yes') == 'yes')
+        self._transcript_last_open = (st.get('transcript_last_open', 'no') == 'yes')
+
         self._sync_window_opacity()
 
         # Custom hotkeys map
@@ -4331,7 +4724,94 @@ class FloatingPlayerWindow(QWidget):
             ['bash', os.path.join(SCRIPT_DIR, 'speak.sh')],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env=get_sanitized_env(),
         )
+
+    def _on_summarize_clipboard(self):
+        if getattr(self, '_in_idle_orb', False):
+            self._expand_from_orb()
+        subprocess.Popen(
+            ['bash', os.path.join(SCRIPT_DIR, 'speak.sh'), '--summarize'],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env=get_sanitized_env(),
+        )
+
+    def _on_open_file_or_url(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle('Open PDF / EPUB / Text File or URL')
+        dlg.setMinimumWidth(420)
+        lay = QVBoxLayout(dlg)
+        lay.setSpacing(10)
+
+        lbl = QLabel('Enter a web URL or browse for a local document (PDF, EPUB, TXT, MD):')
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+
+        ed = QLineEdit(dlg)
+        ed.setPlaceholderText('https://example.com/article  or  /path/to/book.pdf')
+        lay.addWidget(ed)
+
+        btn_row = QHBoxLayout()
+        btn_browse = QPushButton('Browse File…', dlg)
+        btn_speak = QPushButton('Speak Now', dlg)
+        btn_speak.setDefault(True)
+        btn_cancel = QPushButton('Cancel', dlg)
+        btn_row.addWidget(btn_browse)
+        btn_row.addStretch(1)
+        btn_row.addWidget(btn_cancel)
+        btn_row.addWidget(btn_speak)
+        lay.addLayout(btn_row)
+
+        def _browse():
+            fpath, _ = QFileDialog.getOpenFileName(
+                dlg,
+                'Select Document to Speak',
+                os.path.expanduser('~'),
+                'Documents (*.pdf *.epub *.txt *.md *.html *.htm);;Images (*.png *.jpg *.jpeg *.webp);;All Files (*)',
+            )
+            if fpath:
+                ed.setText(fpath)
+
+        btn_browse.clicked.connect(_browse)
+        btn_cancel.clicked.connect(dlg.reject)
+        btn_speak.clicked.connect(dlg.accept)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        target = ed.text().strip()
+        if not target:
+            return
+        speak_sh = os.path.join(SCRIPT_DIR, 'speak.sh')
+        env = get_sanitized_env()
+        if target.startswith(('http://', 'https://')):
+            cmd = ['bash', speak_sh, '--url', target]
+        elif os.path.splitext(target)[1].lower() in ('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tiff', '.tif'):
+            cmd = ['bash', speak_sh, '--ocr-image', target]
+        else:
+            cmd = ['bash', speak_sh, '--file', target]
+        subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env=env,
+        )
+
+    def dragEnterEvent(self, event):
+        md = event.mimeData()
+        if md and (md.hasUrls() or md.hasText()):
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dropEvent(self, event):
+        if _handle_dropped_mime_data(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        event.ignore()
 
     def _set_idle_orb_corner(self, corner: str):
         if corner in IdleCornerOrb.VALID_CORNERS:
@@ -4395,17 +4875,23 @@ class FloatingPlayerWindow(QWidget):
         save_ui_position('floating_player', new_x, new_y)
 
     def set_workflow_mode(self, mode: str):
-        """Switch HUD workflow mode ('standard' | 'unobtrusive' | 'edge_peek') immediately and persist."""
+        """Switch HUD workflow mode ('standard' | 'unobtrusive' | 'edge_peek' | 'idle_orb') immediately and persist."""
         mode = (mode or 'standard').strip().lower()
-        if mode not in ('standard', 'unobtrusive', 'edge_peek'):
+        if mode not in ('standard', 'unobtrusive', 'edge_peek', 'idle_orb'):
             mode = 'standard'
         self.hud_workflow_mode = mode
+        self.hud_idle_orb_enabled = (mode == 'idle_orb')
         self._manual_peek_locked = False
         if mode != 'edge_peek' and self._edge_peeked:
             self._set_edge_peeked(False)
+        if mode != 'idle_orb' and getattr(self, '_in_idle_orb', False):
+            self._expand_from_orb()
         try:
             store = TTSSettingsStore(getattr(self, 'config_dir', CONFIG_DIR))
-            store.save({'hud_workflow_mode': mode})
+            store.save({
+                'hud_workflow_mode': mode,
+                'hud_idle_orb_enabled': 'yes' if mode == 'idle_orb' else 'no',
+            })
         except Exception:
             pass
         self._sync_window_opacity()
@@ -4509,6 +4995,11 @@ class FloatingPlayerWindow(QWidget):
         if not force and (now - getattr(self, '_last_wmctrl_time', 0.0)) < 8.0:
             return
         self._last_wmctrl_time = now
+        # Skip wmctrl cleanly on Wayland sessions
+        if os.environ.get('XDG_SESSION_TYPE', '').lower() == 'wayland' or (
+            os.environ.get('WAYLAND_DISPLAY') and not os.environ.get('DISPLAY')
+        ):
+            return
         try:
             wid = int(self.winId())
             if wid > 0 and shutil.which('wmctrl'):
@@ -4814,20 +5305,42 @@ class FloatingPlayerWindow(QWidget):
         is_active = daemon_state in ('GENERATING', 'RETRYING', 'PLAYING', 'PAUSED') or data['is_playing']
         should_stay_for_replay = replay_pref and data['is_at_end'] and sid != '' and sid != self.user_dismissed_session
         is_pinned = getattr(self, 'manually_opened', False) or (hasattr(self, 'tools_box') and self.tools_box.isVisible())
+        orb_mode = getattr(self, 'hud_idle_orb_enabled', False) or (getattr(self, 'hud_workflow_mode', 'standard') == 'idle_orb')
 
         if is_active and sid != self.user_dismissed_session and show_pref:
-            if not self.isVisible():
+            if getattr(self, '_in_idle_orb', False):
+                self._expand_from_orb()
+            elif not self.isVisible():
                 self.show()
                 self._ensure_stays_on_top(force=True)
             else:
                 self._ensure_stays_on_top(force=False)
+            # Restore Live Transcript companion window if user left it open previously
+            if sid and sid != getattr(self, '_last_restored_transcript_sid', ''):
+                self._last_restored_transcript_sid = sid
+                if (
+                    getattr(self, '_transcript_remember_open', True)
+                    and getattr(self, '_transcript_last_open', False)
+                    and hasattr(self, 'transcript_window')
+                    and not self.transcript_window.isVisible()
+                ):
+                    self.transcript_window._sync_transcript(sid, data.get('chunks_meta', []), data.get('active_segment_index', 0))
+                    self.transcript_window.show()
+                    if hasattr(self, 'btn_transcript'):
+                        self.btn_transcript.setChecked(True)
         elif not is_active and not should_stay_for_replay and not is_pinned:
-            if self.isVisible() and not self.queue_window.isVisible():
+            if orb_mode:
+                self._sync_window_opacity(daemon_state, data)
+                if not self.isVisible() and not getattr(self, '_in_idle_orb', False):
+                    self._shrink_to_orb()
+            elif self.isVisible() and not self.queue_window.isVisible():
                 self.hide()
         elif self.isVisible():
             self._ensure_stays_on_top(force=False)
 
         if not self.isVisible():
+            if orb_mode and not is_active and not getattr(self, '_in_idle_orb', False):
+                self._sync_window_opacity(daemon_state, data)
             return
 
         title = data.get('title', 'Speech')
@@ -5255,19 +5768,46 @@ class FloatingPlayerWindow(QWidget):
                 dest += '.mp3'
             ok = self.controller.export_mp3(dest)
             if shutil.which('notify-send'):
-                try:
-                    if ok:
-                        subprocess.Popen(
-                            [
-                                'notify-send', '-t', '4500', '-a', 'Speak a Loud',
-                                '-i', 'document-save',
-                                'Audio Saved',
-                                f'Saved MP3 to {os.path.basename(dest)}',
-                            ],
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                        )
-                    else:
+                if ok:
+                    def _notify_saved(saved_path: str):
+                        try:
+                            res = subprocess.run(
+                                [
+                                    'notify-send', '--action=open=Open Folder',
+                                    '-t', '6000', '-a', 'Speak a Loud',
+                                    '-i', 'document-save',
+                                    'Audio Saved',
+                                    f'Saved MP3 to {os.path.basename(saved_path)}',
+                                ],
+                                capture_output=True,
+                                text=True,
+                                timeout=8,
+                            )
+                            if res.returncode == 0:
+                                if (res.stdout or '').strip() == 'open' and shutil.which('xdg-open'):
+                                    subprocess.Popen(
+                                        ['xdg-open', os.path.dirname(os.path.abspath(saved_path))],
+                                        stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL,
+                                        start_new_session=True,
+                                        env=get_sanitized_env(),
+                                    )
+                            else:
+                                subprocess.Popen(
+                                    [
+                                        'notify-send', '-t', '4500', '-a', 'Speak a Loud',
+                                        '-i', 'document-save',
+                                        'Audio Saved',
+                                        f'Saved MP3 to {os.path.basename(saved_path)}',
+                                    ],
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL,
+                                )
+                        except Exception:
+                            pass
+                    threading.Thread(target=_notify_saved, args=(dest,), daemon=True).start()
+                else:
+                    try:
                         subprocess.Popen(
                             [
                                 'notify-send', '-t', '4500', '-a', 'Speak a Loud',
@@ -5278,8 +5818,8 @@ class FloatingPlayerWindow(QWidget):
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
                         )
-                except OSError:
-                    pass
+                    except OSError:
+                        pass
 
     def _animate_drawer(self, expand: bool):
         if not hasattr(self, '_drawer_anim') or self._drawer_anim is None:
@@ -5349,11 +5889,27 @@ class FloatingPlayerWindow(QWidget):
         self.btn_speed.setText(f"{next_speed:g}x")
         self._refresh_duration_label(speed=self.controller.speed)
 
+    def _on_transcript_closed_by_user(self):
+        if hasattr(self, 'btn_transcript'):
+            self.btn_transcript.setChecked(False)
+        self._transcript_last_open = False
+        try:
+            TTSSettingsStore(getattr(self, 'config_dir', CONFIG_DIR)).save({'transcript_last_open': 'no'})
+        except Exception:
+            pass
+
     def _toggle_transcript(self):
         play_haptic_click()
         vis = not self.transcript_window.isVisible()
         self.transcript_window.setVisible(vis)
         self.btn_transcript.setChecked(vis)
+        self._transcript_last_open = vis
+        try:
+            TTSSettingsStore(getattr(self, 'config_dir', CONFIG_DIR)).save({
+                'transcript_last_open': 'yes' if vis else 'no',
+            })
+        except Exception:
+            pass
         if vis:
             self.transcript_window._sync_transcript(
                 self.controller.session_id,
@@ -5444,6 +6000,9 @@ class FloatingPlayerWindow(QWidget):
         act_settings = menu.addAction("⚙️  TTS Settings Studio…")
         act_settings.triggered.connect(self._on_open_settings)
 
+        act_open_file = menu.addAction("📂  Open File / URL…")
+        act_open_file.triggered.connect(self._on_open_file_or_url)
+
         menu.addSeparator()
 
         act_cc = menu.addAction("💬  Toggle Subtitles / CC Overlay (C)")
@@ -5484,6 +6043,7 @@ class FloatingPlayerWindow(QWidget):
             ('standard', 'Standard (Solid While Playing)'),
             ('unobtrusive', 'Unobtrusive Ghost (Dim While Playing)'),
             ('edge_peek', 'Auto Edge-Peek (Tuck to Screen Edge)'),
+            ('idle_orb', 'Idle Corner Orb (Compact Orb When Idle)'),
         ):
             mark = '✓  ' if cur_wf == wf_key else '    '
             act_wf = wf_menu.addAction(f"{mark}{wf_label}")
@@ -5519,12 +6079,14 @@ class FloatingPlayerWindow(QWidget):
                 accum = 0.0
                 for idx, c in enumerate(chunks):
                     dur = durations[idx] if idx < len(durations) else float(c.get('est_duration', 2.0))
-                    if accum + dur >= target_sec or idx == len(chunks) - 1:
+                    pause = self.controller._segment_pause(idx) if hasattr(self.controller, '_segment_pause') else 0.0
+                    slot = dur + pause
+                    if accum + slot >= target_sec or idx == len(chunks) - 1:
                         snippet = str(c.get('text', '')).strip()
                         lang = str(c.get('lang', 'en')).upper()
                         target_idx = idx
                         break
-                    accum += dur
+                    accum += slot
             else:
                 idx = min(len(chunks) - 1, max(0, int(ratio * len(chunks))))
                 snippet = str(chunks[idx].get('text', '')).strip()
@@ -5571,15 +6133,20 @@ class FloatingPlayerWindow(QWidget):
             return
         log_path = os.path.join(RUNTIME_DIR, 'settings.log')
         try:
-            log_f = open(log_path, 'a', encoding='utf-8')
+            with open(log_path, 'a', encoding='utf-8') as log_f:
+                subprocess.Popen(
+                    ['bash', os.path.join(SCRIPT_DIR, 'tts-settings.sh')],
+                    stdout=subprocess.DEVNULL,
+                    stderr=log_f,
+                    env=get_sanitized_env(),
+                )
         except OSError:
-            log_f = subprocess.DEVNULL
-        subprocess.Popen(
-            ['bash', os.path.join(SCRIPT_DIR, 'tts-settings.sh')],
-            stdout=subprocess.DEVNULL,
-            stderr=log_f,
-            env=get_sanitized_env(),
-        )
+            subprocess.Popen(
+                ['bash', os.path.join(SCRIPT_DIR, 'tts-settings.sh')],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=get_sanitized_env(),
+            )
 
     def keyPressEvent(self, event):
         key = event.key()

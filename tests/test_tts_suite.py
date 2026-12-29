@@ -3484,15 +3484,18 @@ def test_batch5_ocr_workflow_protected_and_modular_facades():
     assert tts_hud_widgets.FloatingPlayerWindow.__name__ == 'FloatingPlayerWindow'
 
 
-def test_natural_prosody_punctuation_hygiene_and_paragraph_pauses(tmp_path):
+def test_natural_prosody_punctuation_hygiene_and_paragraph_pauses(tmp_path, monkeypatch):
     """Verify punctuation hygiene eliminates stray ', .' / '. Item' / '..' artifacts and
     preserves natural pauses for sentences (280ms), questions (400ms), and paragraphs (550ms)."""
+    import tts_text_processor
     from tts_text_processor import (
         clean_and_filter_text,
         compute_natural_pause_ms,
         process_and_write_segments,
         split_into_chunks,
     )
+
+    monkeypatch.setattr(tts_text_processor, 'CONFIG_DIR', str(tmp_path / 'cfg_prosody'))
 
     # 1. Punctuation hygiene: parenthetical before colon/period must not leave ", :" or ", ."
     cleaned_p = clean_and_filter_text(
@@ -3505,12 +3508,15 @@ def test_natural_prosody_punctuation_hygiene_and_paragraph_pauses(tmp_path):
     assert not cleaned_p.startswith('.')
     assert 'soft wrapped line continuing naturally.' in cleaned_p
 
-    # 2. Natural pause durations
+    # 2. Natural pause durations (including pacing presets & speed scaling)
     assert compute_natural_pause_ms('This is a sentence.') == 280
     assert compute_natural_pause_ms('Is this possible?') == 400
     assert compute_natural_pause_ms('Watch out!') == 350
     assert compute_natural_pause_ms('End of paragraph.', is_paragraph_end=True) == 550
     assert compute_natural_pause_ms('Mid-sentence split without period') == 0
+    assert compute_natural_pause_ms('End of paragraph.', is_paragraph_end=True, pacing='tight') < 400
+    assert compute_natural_pause_ms('End of paragraph.', is_paragraph_end=True, pacing='relaxed') > 650
+    assert compute_natural_pause_ms('End of paragraph.', is_paragraph_end=True, speed=2.0) < 550
 
     # 3. Paragraph breaks and questions flush cleanly into separate chunks with .pause sidecars
     multi = (
@@ -3530,6 +3536,131 @@ def test_natural_prosody_punctuation_hygiene_and_paragraph_pauses(tmp_path):
     assert p0 >= 400  # paragraph end (550ms) or question beat (400ms)
     p_last = int((work / f'seg_{cnt - 1:03d}.pause').read_text(encoding='utf-8').strip())
     assert p_last == 0
+
+
+def test_deep_audit_fixes_and_top10_upgrades(tmp_path, monkeypatch):
+    """Comprehensive regression suite covering P0/P1 audit fixes and Top 10 features:
+    - Paragraph break preservation in auto-mode segment_by_language()
+    - Code-generic preservation in apply_adaptive_prosody()
+    - Academic skip filters (citations, footnotes/captions, code_block_mode='announce')
+    - Unified atomic dict queue.json schema (load_queue / save_queue)
+    - Chaptered .m4b audiobook assembly
+    - Supertonic 3 & offline word-level karaoke timing estimation
+    - tts_mpris.py seek_global fix & speak-pause.sh EOF replay
+    - MPVTimelineController full.mp3 pause offset sync & QueueManagerWindow history tab preservation
+    """
+    import shutil
+    from pathlib import Path
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+
+    import tts_text_processor
+    import tts_synth_worker
+    import tts_hud
+    from tts_text_processor import (
+        TTSSettingsStore,
+        apply_adaptive_prosody,
+        assemble_m4b_audiobook,
+        clean_and_filter_text,
+        load_queue,
+        load_queue_state,
+        save_queue,
+        segment_by_language,
+    )
+    from tts_hud import MPVTimelineController, QueueManagerWindow
+
+    cfg = str(tmp_path / 'cfg_deep')
+    monkeypatch.setattr(tts_text_processor, 'CONFIG_DIR', cfg)
+    monkeypatch.setattr(tts_hud, 'CONFIG_DIR', cfg)
+
+    # 1. Paragraph breaks survive segment_by_language('auto')
+    segs = segment_by_language('First English paragraph.\n\nSecond English paragraph.', source_lang='auto')
+    joined = '\n\n'.join(t for _, t in segs)
+    assert '\n\n' in joined
+
+    # 2. Code generics survive apply_adaptive_prosody() while SSML/HTML tags are stripped
+    pros = apply_adaptive_prosody('Use List<String> when a<b && c>d <prosody rate="+5%">ok</prosody>.')
+    assert 'List<String>' in pros
+    assert '<prosody' not in pros
+
+    # 3. Academic skip filters
+    acad = clean_and_filter_text(
+        'Neural TTS improves fluency [1, 2] as shown by (Smith et al., 2024).\n'
+        'Figure 1: Architecture diagram.\n'
+        '```python\nprint("hi")\n```\n'
+        'Conclusion follows.',
+        skip_citations=True,
+        skip_footnotes_captions=True,
+        code_block_mode='announce',
+    )
+    assert '[1, 2]' not in acad
+    assert 'Smith et al.' not in acad
+    assert 'Figure 1' not in acad
+    assert 'Code block.' in acad
+    assert 'Conclusion follows.' in acad
+
+    # 4. Unified queue.json dict schema
+    qpath = tmp_path / 'queue.json'
+    monkeypatch.setattr(tts_text_processor, 'get_queue_path', lambda: str(qpath))
+    save_queue([{'id': '1', 'title': 'Doc A', 'text': 'Hello'}])
+    st_q = load_queue_state()
+    assert isinstance(st_q, dict) and len(st_q['items']) == 1
+    assert load_queue()[0]['title'] == 'Doc A'
+
+    # 5. Offline word-level karaoke timing estimation
+    wt = tts_synth_worker.generate_estimated_word_timings('Hello world, how are you?', 2.5)
+    assert len(wt) == 5
+    assert wt[0]['start'] == 0.0
+    assert abs(wt[-1]['end'] - 2.5) < 0.05
+
+    # 6. Settings schema includes new engine/filter/pacing keys & aligned subtitle font range
+    store = TTSSettingsStore(config_dir=cfg)
+    saved = store.save({
+        'en_engine': 'supertonic',
+        'pause_pacing': 'relaxed',
+        'skip_citations': 'yes',
+        'code_block_mode': 'announce',
+        'subtitles_font_size': '34',
+    })
+    assert saved['en_engine'] == 'supertonic'
+    assert saved['pause_pacing'] == 'relaxed'
+    assert saved['skip_citations'] == 'yes'
+    assert saved['code_block_mode'] == 'announce'
+    assert saved['subtitles_font_size'] == '34'
+
+    # 7. Chaptered .m4b audiobook assembly (if ffmpeg available)
+    if shutil.which('ffmpeg'):
+        m4b_work = tmp_path / 'm4b_work'
+        m4b_work.mkdir()
+        _make_wav_file(m4b_work / 'seg_000.mp3', duration_sec=0.5, sample_rate=24000)
+        _make_wav_file(m4b_work / 'seg_001.mp3', duration_sec=0.5, sample_rate=24000)
+        out_m4b = tmp_path / 'book.m4b'
+        assert assemble_m4b_audiobook(str(m4b_work), str(out_m4b), title='Test Book') is True
+        assert out_m4b.is_file() and out_m4b.stat().st_size > 256
+
+    # 8. MPVTimelineController includes chunk_pauses in total_duration & global offsets
+    ctrl = MPVTimelineController()
+    ctrl.chunk_durations = [4.0, 5.0]
+    ctrl.chunk_pauses = [0.55, 0.0]
+    ctrl.total_duration = sum(ctrl.chunk_durations) + sum(ctrl.chunk_pauses)
+    assert abs(ctrl._segment_start_time(1) - 4.55) < 0.01
+    seg_i, loc_off = ctrl._target_segment_and_offset(4.30)
+    assert seg_i == 0 and loc_off <= 4.0
+
+    # 9. QueueManagerWindow preserves 'history' tab across theme changes
+    monkeypatch.setattr(tts_hud, 'QUEUE_FILE', str(qpath))
+    qwin = QueueManagerWindow()
+    qwin.switch_tab('history')
+    qwin.apply_theme('light')
+    assert qwin.active_tab == 'history'
+
+    # 10. Verify tts_mpris.py uses seek_global (not seek_to) and speak-pause.sh handles eof-reached
+    root = Path(__file__).resolve().parent.parent
+    mpris_src = (root / 'tts_mpris.py').read_text(encoding='utf-8')
+    assert 'seek_to(' not in mpris_src and 'seek_global(' in mpris_src
+    pause_src = (root / 'speak-pause.sh').read_text(encoding='utf-8')
+    assert 'eof-reached' in pause_src
+
 
 
 

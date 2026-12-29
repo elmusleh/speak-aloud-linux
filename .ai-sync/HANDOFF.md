@@ -1,19 +1,18 @@
 ---
 last_agent: Antigravity
-timestamp: 2026-12-29T14:15:00+01:00
+timestamp: 2026-12-29T16:00:00+01:00
 status: completed
-current_phase: "Natural Speech Prosody, Punctuation Hygiene & Smart Pauses + Batches 1–5 Complete"
-current_task: "Fixed punctuation artifacts (', .' / '. Item' / fake wrapped periods) and added natural pauses for sentences (280ms), questions (400ms), exclamations (350ms), and paragraphs (550ms); 96/96 tests passing."
+current_phase: "Deep Multi-Agent Audit Fixes (P0/P1/P2) & Top 10 Feature Upgrades Complete"
+current_task: "Completed all P0/P1/P2 audit bug fixes and all Top 10 feature upgrades via 4 parallel specialist agents; 97/97 tests passing."
 stop_reason: completed
 ---
 ## What Was Completed
 
-All 21 items in `TODO_BUGS_AND_IMPROVEMENTS.md` are implemented, verified, and committed across 5 clean commits:
-1. **Batch 1 (`949f98c`)**: Fixed `#1` (no global `--start=+X`), `#2` (replace one-shot HTTP `seg_000` on replay), `#3` (`--keep-open=yes`, `eof-reached`, `$RUNTIME_DIR/mpv_owner` ownership tokens), `#5` (accurate `wave`/`mutagen`/`ffprobe` durations + `.dur` cache), `#16` (`ffmpeg` concat + `libmp3lame` normalization for `full.mp3` & Save MP3).
-2. **Batch 2 (`fca31a4`)**: Completed `#4` (playlist deduplication), `#6` (`skip_to_end()` filename/end matching), `#7` (per-session workdir hygiene), `#8` (shared `build_mpv_cmd()` preserving Voice Clarity EQ), `#12` (explicit transport state machine + direct IPC `cycle pause`), `#20` (single-file `full.mp3` playback & seeking).
-3. **Batch 3 (`a5e5428`)**: Completed `#9` (persisted speed init + manual session speed lock), `#10` (persistent reusable Unix IPC socket), `#11` (anchored `_relayout_window()` + stable label widths), `#13` (`IdleCornerOrb` OpenWhisper-style corner orb + Settings Studio config), `#15` (`group_chunks_into_sentences()`, auto-show Movie Subtitle Bar, `Ctrl+Scroll` font resize, resizable `LiveTranscriptWindow` with `QSizeGrip`).
-4. **Batch 4 (`cc01cea`)**: Completed `#14` (`Queue | Recent History` tabs, `Queue Mode: ON/OFF` toggle + `speak.sh` auto-append toast, 1-click History replay & Promote-to-Queue), `#18` (Kokoro-82M offline English engine in `tts_synth_worker.py` + `TTSSettingsStore`).
-5. **Batch 5**: Completed `#17` (OCR regression guard smoke test), `#19` (`tts_player_backend.py` & `tts_hud_widgets.py` modular facades), `#21` (full regression suite — **95/95 tests passing**, `py_compile` clean, `shellcheck -S warning` clean).
+- **All P0/P1/P2 Deep Audit Fixes**:
+  - Locked `request_id` persistent `mpv` IPC (`tts_hud.py`), `full.mp3` `.pause` offset sync, `\n\n` paragraph break preservation in `segment_by_language()`, unified `flock`-protected dict `queue.json`, `LIVE_STREAM_URL` `seg_000` wait & appender stall guard (`speak.sh`), `tts_mpris.py` `ctrl.seek_global()`, `speak-pause.sh` EOF replay, Kokoro/Supertonic cache keys & HTTP stream routing, 100% atomic cache & silence writes, `PiperWarmPool` stability fix, `tts_reader.py` Bubblewrap & chapter progress fixes, `tts-daemon.py` main-thread media-key signals & FD/pgrep cleanup, `tts-settings.py` negative rates & `custom_voice`, and code-generic-safe `apply_adaptive_prosody()`.
+- **All Top 10 Feature Upgrades**:
+  - Supertonic 3 offline multilingual (`EN/DE/AR`) engine, offline word-level karaoke timing estimation, local `127.0.0.1` OpenAI-compatible `POST /v1/audio/speech` endpoint, smart academic skip filters (`skip_citations`, `skip_footnotes_captions`, `pdf_margin_crop_pct`, `code_block_mode`), speed-scaled pause pacing (`tight | natural | relaxed`), chaptered `.m4b` audiobook export, Settings Studio engine/filter/pacing/ducking controls, GUI **Open File / URL…** & **Summarize** + Drag-and-Drop on HUD/Idle Orb, Recent Documents resume list, Live Transcript right-click **Fix Pronunciation…** / `.srt` export + auto-scroll pause, Save MP3 **Open Folder** toast, and `Super+P` / `Super+Q` (`toggle-queue-mode`) / `Super+T` / OCR shortcuts in `setup-tts-shortcuts.sh`.
+- **Verification**: `97/97` pytest passing, `py_compile` clean across all 11 Python files, `shellcheck -S warning` clean across all 3 shell scripts, daemon restarted.
 
 ## Work In Progress
 
@@ -21,12 +20,13 @@ None.
 
 ## Next Steps
 
-- Restart the user daemon (`systemctl --user restart speak-aloud-daemon.service`) to experience all upgrades live.
-- Optionally install `kokoro-onnx` + download `kokoro-v1.0.onnx` & `voices-v1.0.bin` into `~/.local/share/kokoro/` to try Kokoro-82M offline English synthesis.
+- Run `./setup-tts-shortcuts.sh` if you want to register the newly added `Super+P`, `Super+Q`, `Super+T`, and `Alt+Super+O` shortcuts on Cinnamon.
+- Optionally `pip install supertonic` (for fast offline EN/DE/AR) or `pip install kokoro-onnx` (for offline English) and select them in Settings Studio.
 
-## Files Modified (All Batches)
+## Files Modified
 
-- `tts_text_processor.py`, `tts_synth_worker.py`, `speak.sh`, `tts_hud.py`, `tts-settings.py`
-- `tts_player_backend.py`, `tts_hud_widgets.py` (new modular facades)
+- `tts_text_processor.py`, `tts_reader.py`, `tts_synth_worker.py`
+- `speak.sh`, `speak-pause.sh`, `tts_mpris.py`, `setup-tts-shortcuts.sh`, `tts-shared.json`
+- `tts_hud.py`, `tts-daemon.py`, `tts-settings.py`
 - `tests/test_tts_suite.py`
-- `TODO_BUGS_AND_IMPROVEMENTS.md`, `CHANGELOG.md`, `GUIDELINES.md`, `SUGGESTIONS.md`, `.ai-sync/HANDOFF.md`
+- `CHANGELOG.md`, `GUIDELINES.md`, `SUGGESTIONS.md`, `.ai-sync/HANDOFF.md`

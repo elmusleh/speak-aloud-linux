@@ -416,6 +416,20 @@ class TTSSettingsWindow(QDialog):
             self.cb_source_lang.addItem(lang['name'], lang['code'])
         form.addRow('Language Detection:', self.cb_source_lang)
 
+        # Speech Engine & Offline Voice Selection
+        self.cb_en_engine = QComboBox()
+        self.cb_en_engine.addItem('Auto (Edge + Offline Fallback)', 'auto')
+        self.cb_en_engine.addItem('Edge TTS (Online)', 'edge')
+        self.cb_en_engine.addItem('Supertonic 3 (Fast Offline EN/DE/AR)', 'supertonic')
+        self.cb_en_engine.addItem('Kokoro-82M (Offline English)', 'kokoro')
+        self.cb_en_engine.addItem('Piper (Battery Saver)', 'piper')
+        form.addRow('Speech Engine:', self.cb_en_engine)
+
+        self.cb_kokoro_voice = QComboBox()
+        for kv in ('af_heart', 'af_bella', 'af_sarah', 'am_adam', 'am_michael', 'bf_emma', 'bm_george'):
+            self.cb_kokoro_voice.addItem(kv, kv)
+        form.addRow('Kokoro Voice:', self.cb_kokoro_voice)
+
         # Global speed multiplier
         self.sl_speed = QSlider(Qt.Orientation.Horizontal)
         self.sl_speed.setRange(50, 200)
@@ -981,6 +995,20 @@ class TTSSettingsWindow(QDialog):
         self.chk_duck_audio = QCheckBox('Automatically duck background audio (Spotify, Firefox) while speaking')
         layout.addWidget(self.chk_duck_audio)
 
+        duck_row = QHBoxLayout()
+        duck_lbl = QLabel('Background Ducking Depth:')
+        duck_lbl.setStyleSheet('font-size: 11px; font-weight: 500;')
+        duck_row.addWidget(duck_lbl)
+        self.sl_duck_volume = QSlider(Qt.Orientation.Horizontal)
+        self.sl_duck_volume.setRange(5, 90)
+        self.sl_duck_volume.setSingleStep(5)
+        self.lbl_duck_volume = QLabel('25%')
+        self.lbl_duck_volume.setMinimumWidth(42)
+        self.sl_duck_volume.valueChanged.connect(lambda v: self.lbl_duck_volume.setText(f'{v}%'))
+        duck_row.addWidget(self.sl_duck_volume, 1)
+        duck_row.addWidget(self.lbl_duck_volume)
+        layout.addLayout(duck_row)
+
         self.chk_crossfade = QCheckBox('Smooth inter-segment crossfade & gapless playback transitions')
         layout.addWidget(self.chk_crossfade)
 
@@ -1022,6 +1050,24 @@ class TTSSettingsWindow(QDialog):
 
         self.chk_filter_code = QCheckBox('Skip fenced code blocks (```…```) when reading technical notes')
         layout.addWidget(self.chk_filter_code)
+
+        code_mode_row = QHBoxLayout()
+        code_mode_lbl = QLabel('Code Block Handling:')
+        code_mode_lbl.setStyleSheet('font-size: 11px; font-weight: 500;')
+        code_mode_row.addWidget(code_mode_lbl)
+        self.cb_code_block_mode = QComboBox()
+        self.cb_code_block_mode.addItem('Read code', 'read')
+        self.cb_code_block_mode.addItem('Announce "Code block"', 'announce')
+        self.cb_code_block_mode.addItem('Skip code blocks', 'skip')
+        code_mode_row.addWidget(self.cb_code_block_mode)
+        code_mode_row.addStretch(1)
+        layout.addLayout(code_mode_row)
+
+        self.chk_skip_citations = QCheckBox('Skip inline academic citations [1, 2], (Smith, 2024)')
+        layout.addWidget(self.chk_skip_citations)
+
+        self.chk_skip_footnotes = QCheckBox('Skip Figure/Table captions & footnote lines')
+        layout.addWidget(self.chk_skip_footnotes)
 
         self.chk_replace_symbols = QCheckBox('Speak comparison & math symbols naturally (>=, <=, 320x240, ≈)')
         layout.addWidget(self.chk_replace_symbols)
@@ -1072,6 +1118,18 @@ class TTSSettingsWindow(QDialog):
 
         self.chk_pause_punct = QCheckBox('Insert extra silence between major punctuation clauses')
         layout.addWidget(self.chk_pause_punct)
+
+        pacing_row = QHBoxLayout()
+        pacing_lbl = QLabel('Pause Pacing:')
+        pacing_lbl.setStyleSheet('font-size: 11px; font-weight: 500;')
+        pacing_row.addWidget(pacing_lbl)
+        self.cb_pause_pacing = QComboBox()
+        self.cb_pause_pacing.addItem('Tight (Fast)', 'tight')
+        self.cb_pause_pacing.addItem('Natural (Default)', 'natural')
+        self.cb_pause_pacing.addItem('Relaxed (Audiobook)', 'relaxed')
+        pacing_row.addWidget(self.cb_pause_pacing)
+        pacing_row.addStretch(1)
+        layout.addLayout(pacing_row)
 
         delay_row = QHBoxLayout()
         delay_row.addWidget(QLabel('Inter-clause Pause Delay (ms):'))
@@ -1204,11 +1262,11 @@ class TTSSettingsWindow(QDialog):
 
     def _make_rate_slider(self):
         sl = QSlider(Qt.Orientation.Horizontal)
-        sl.setRange(0, 100)
+        sl.setRange(-50, 100)
         sl.setSingleStep(5)
         lbl = QLabel('+50%')
         lbl.setMinimumWidth(48)
-        sl.valueChanged.connect(lambda v: lbl.setText(f'+{v}%'))
+        sl.valueChanged.connect(lambda v: lbl.setText(f'{v:+d}%'))
         return sl, lbl
 
     def _wrap_slider(self, slider: QSlider, label: QLabel) -> QWidget:
@@ -1231,25 +1289,39 @@ class TTSSettingsWindow(QDialog):
             cb.setCurrentIndex(0)
 
     def _load_values(self):
-        en_v = read_cfg('voice', self.defaults.get('voice', 'en-US-ChristopherNeural'))
-        ar_v = read_cfg('arabic_voice', self.defaults.get('arabic_voice', 'ar-SA-HamedNeural'))
-        de_v = read_cfg('german_voice', self.defaults.get('german_voice', 'de-DE-ConradNeural'))
+        try:
+            st = TTSSettingsStore().load()
+        except Exception:
+            st = {}
+
+        en_v = read_cfg('voice', st.get('voice_en', self.defaults.get('voice', 'en-US-ChristopherNeural')))
+        ar_v = read_cfg('arabic_voice', st.get('voice_ar', self.defaults.get('arabic_voice', 'ar-SA-HamedNeural')))
+        de_v = read_cfg('german_voice', st.get('voice_de', self.defaults.get('german_voice', 'de-DE-ConradNeural')))
         self._set_combo_by_data(self.cb_en_voice, en_v)
         self._set_combo_by_data(self.cb_ar_voice, ar_v)
         self._set_combo_by_data(self.cb_de_voice, de_v)
+        self.ed_custom_voice.setText(st.get('custom_voice', read_cfg('custom_voice', '')))
 
-        en_r = max(0, min(100, read_int_cfg('rate', self.defaults.get('rate', 50))))
-        ar_r = max(0, min(100, read_int_cfg('arabic_rate', self.defaults.get('arabic_rate', 30))))
-        de_r = max(0, min(100, read_int_cfg('german_rate', self.defaults.get('german_rate', 30))))
+        en_r = max(-50, min(100, read_int_cfg('rate', self.defaults.get('rate', 50))))
+        ar_r = max(-50, min(100, read_int_cfg('arabic_rate', self.defaults.get('arabic_rate', 30))))
+        de_r = max(-50, min(100, read_int_cfg('german_rate', self.defaults.get('german_rate', 30))))
         self.sl_en_rate.setValue(en_r)
-        self.lbl_en_rate.setText(f'+{en_r}%')
+        self.lbl_en_rate.setText(f'{en_r:+d}%')
         self.sl_ar_rate.setValue(ar_r)
-        self.lbl_ar_rate.setText(f'+{ar_r}%')
+        self.lbl_ar_rate.setText(f'{ar_r:+d}%')
         self.sl_de_rate.setValue(de_r)
-        self.lbl_de_rate.setText(f'+{de_r}%')
+        self.lbl_de_rate.setText(f'{de_r:+d}%')
 
         src_lang = read_cfg('source_language', self.defaults.get('source_language', 'auto'))
         self._set_combo_by_data(self.cb_source_lang, src_lang)
+
+        en_engine = str(st.get('en_engine', read_cfg('en_engine', 'auto'))).strip().lower()
+        if en_engine not in ('auto', 'edge', 'supertonic', 'kokoro', 'piper'):
+            en_engine = 'auto'
+        self._set_combo_by_data(self.cb_en_engine, en_engine)
+
+        kokoro_v = str(st.get('kokoro_voice', read_cfg('kokoro_voice', 'af_heart'))).strip() or 'af_heart'
+        self._set_combo_by_data(self.cb_kokoro_voice, kokoro_v)
 
         try:
             spd = float(read_cfg('global_speed', str(self.defaults.get('global_speed', 1.0))))
@@ -1269,6 +1341,13 @@ class TTSSettingsWindow(QDialog):
         self.chk_show_player.setChecked(read_bool_cfg('show_hud', read_bool_cfg('show_floating_player', True)))
         self.chk_enable_replay.setChecked(read_bool_cfg('replay_at_end', read_bool_cfg('enable_replay', True)))
         self.chk_duck_audio.setChecked(read_bool_cfg('duck_background_audio', False))
+        try:
+            duck_pct = int(float(str(st.get('duck_volume_percent', read_cfg('duck_volume_percent', '25'))).strip('%')))
+        except Exception:
+            duck_pct = 25
+        duck_pct = max(5, min(90, duck_pct))
+        self.sl_duck_volume.setValue(duck_pct)
+        self.lbl_duck_volume.setText(f'{duck_pct}%')
         self.chk_crossfade.setChecked(read_bool_cfg('crossfade_audio', True))
         self.chk_auto_pause_bt.setChecked(read_bool_cfg('auto_pause_bluetooth', True))
         self.chk_encrypt_cache.setChecked(read_bool_cfg('encrypt_audio_cache', False))
@@ -1416,11 +1495,21 @@ class TTSSettingsWindow(QDialog):
         self.chk_filter_md.setChecked(read_bool_cfg('filter_markdown', True))
         self.chk_filter_urls.setChecked(read_bool_cfg('filter_urls', True))
         self.chk_filter_code.setChecked(read_bool_cfg('skip_code', read_bool_cfg('filter_code', False)))
+        cb_mode = str(st.get('code_block_mode', read_cfg('code_block_mode', 'skip' if self.chk_filter_code.isChecked() else 'read'))).strip().lower()
+        if cb_mode not in ('read', 'announce', 'skip'):
+            cb_mode = 'read'
+        self._set_combo_by_data(self.cb_code_block_mode, cb_mode)
+        self.chk_skip_citations.setChecked(str(st.get('skip_citations', read_cfg('skip_citations', 'no'))).lower() in ('yes', 'true', '1', 'on'))
+        self.chk_skip_footnotes.setChecked(str(st.get('skip_footnotes_captions', read_cfg('skip_footnotes_captions', 'no'))).lower() in ('yes', 'true', '1', 'on'))
         self.chk_replace_symbols.setChecked(read_bool_cfg('replace_symbols', True))
         self.chk_use_lexicon.setChecked(read_bool_cfg('use_lexicon', True))
         lex = load_lexicon()
         self.txt_lexicon.setPlainText('\n'.join(f'{k} = {v}' for k, v in lex.items()))
         self.chk_pause_punct.setChecked(read_bool_cfg('pause_punctuation', False))
+        pacing = str(st.get('pause_pacing', read_cfg('pause_pacing', 'natural'))).strip().lower()
+        if pacing not in ('tight', 'natural', 'relaxed'):
+            pacing = 'natural'
+        self._set_combo_by_data(self.cb_pause_pacing, pacing)
         self.sp_pause_delay.setValue(max(0, min(2000, read_int_cfg('pause_delay', read_int_cfg('pause_delay_ms', 100, strip_chars=''), strip_chars=''))))
 
         self.chk_trans_enabled.setChecked(read_bool_cfg('translate_enabled', False))
@@ -1432,10 +1521,17 @@ class TTSSettingsWindow(QDialog):
         en_v = self.ed_custom_voice.text().strip() or self.cb_en_voice.currentData()
         ar_v = self.cb_ar_voice.currentData()
         de_v = self.cb_de_voice.currentData()
-        en_rate = f'+{self.sl_en_rate.value()}%'
-        ar_rate = f'+{self.sl_ar_rate.value()}%'
-        de_rate = f'+{self.sl_de_rate.value()}%'
+        en_rate = f'{self.sl_en_rate.value():+d}%'
+        ar_rate = f'{self.sl_ar_rate.value():+d}%'
+        de_rate = f'{self.sl_de_rate.value():+d}%'
         src_lang = self.cb_source_lang.currentData() or 'auto'
+        en_engine = self.cb_en_engine.currentData() or 'auto'
+        kokoro_voice = self.cb_kokoro_voice.currentData() or 'af_heart'
+        duck_vol_pct = str(self.sl_duck_volume.value())
+        code_block_mode = self.cb_code_block_mode.currentData() or 'read'
+        skip_citations = 'yes' if self.chk_skip_citations.isChecked() else 'no'
+        skip_footnotes = 'yes' if self.chk_skip_footnotes.isChecked() else 'no'
+        pause_pacing = self.cb_pause_pacing.currentData() or 'natural'
         spd_str = f'{self.sl_speed.value() / 100.0:.2f}'
         show_hud = 'yes' if self.chk_show_player.isChecked() else 'no'
         replay = 'yes' if self.chk_enable_replay.isChecked() else 'no'
@@ -1532,6 +1628,8 @@ class TTSSettingsWindow(QDialog):
             'voice_ar': ar_v,
             'voice_de': de_v,
             'custom_voice': self.ed_custom_voice.text().strip(),
+            'en_engine': en_engine,
+            'kokoro_voice': kokoro_voice,
             'rate_en': en_rate,
             'rate_ar': ar_rate,
             'rate_de': de_rate,
@@ -1542,9 +1640,13 @@ class TTSSettingsWindow(QDialog):
             'filter_markdown': f_md,
             'filter_urls': f_urls,
             'skip_code': f_code,
+            'code_block_mode': code_block_mode,
+            'skip_citations': skip_citations,
+            'skip_footnotes_captions': skip_footnotes,
             'replace_symbols': r_sym,
             'use_lexicon': u_lex,
             'pause_punctuation': p_punct,
+            'pause_pacing': pause_pacing,
             'pause_delay': p_delay,
             'translate_enabled': t_en,
             'translate_provider': t_prov,
@@ -1552,6 +1654,7 @@ class TTSSettingsWindow(QDialog):
             'translate_from': src_lang,
             'translate_api_key': t_key,
             'duck_background_audio': duck_bg,
+            'duck_volume_percent': duck_vol_pct,
             'crossfade_audio': crossfade,
             'auto_pause_bluetooth': pause_bt,
             'encrypt_audio_cache': encrypt_c,

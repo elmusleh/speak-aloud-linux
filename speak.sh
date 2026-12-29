@@ -237,7 +237,13 @@ if [ "$OCR_MODE" = "yes" ] && [ -z "$OVERRIDE_TEXT" ]; then
     fi
 fi
 
-DEBUG_LOG="$TEMP_DIR/speak-debug.log"
+DEBUG_LOG="$RUNTIME_DIR/speak-debug.log"
+if [ -f "$DEBUG_LOG" ]; then
+    _dbg_size=$(stat -c%s "$DEBUG_LOG" 2>/dev/null || echo 0)
+    if [ "$_dbg_size" -gt 262144 ] 2>/dev/null; then
+        : > "$DEBUG_LOG"
+    fi
+fi
 debug() { printf '[%s] %s\n' "$(date '+%H:%M:%S.%3N')" "$*" >> "$DEBUG_LOG"; }
 
 # ── Helper to acquire selected text (used by both play and queue modes) ───────
@@ -298,7 +304,13 @@ acquire_input_text() {
         fi
     fi
 
-    # CLIPBOARD fallback
+    # Wayland CLIPBOARD fallback
+    if [ -z "$text" ] && [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-paste &>/dev/null; then
+        text=$(wl-paste --no-newline 2>/dev/null 200>&-)
+        [ -n "$text" ] && method="wl-clipboard"
+    fi
+
+    # X11 CLIPBOARD fallback
     if [ -z "$text" ] && command -v xsel &>/dev/null; then
         text=$(xsel -b 2>/dev/null 200>&-)
         [ -n "$text" ] && method="clipboard"
@@ -323,29 +335,35 @@ if [ "$TTS_MODE" = "queue" ]; then
     RAW_QUEUE_TEXT=$(acquire_input_text)
     [ -z "$RAW_QUEUE_TEXT" ] && exit 0
     QUEUE_COUNT=$(python3 - "$QUEUE_FILE" "$RAW_QUEUE_TEXT" << 'PYEOF'
-import json, os, sys, time
+import fcntl, json, os, sys, time
 queue_file, raw_text = sys.argv[1], sys.argv[2]
+lock_file = queue_file + '.lock'
 first_line = ' '.join(raw_text.strip().splitlines()[0].split())[:45] if raw_text.strip() else 'Queued Text'
-try:
-    with open(queue_file, 'r', encoding='utf-8') as f:
-        data = json.load(f)
-except Exception:
-    data = {'items': [], 'current_index': -1, 'is_playing': False, 'loop': False}
+with open(lock_file, 'a+', encoding='utf-8') as lf:
+    fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+    try:
+        try:
+            with open(queue_file, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+        except Exception:
+            data = {'items': [], 'current_index': -1, 'is_playing': False, 'loop': False}
 
-if not isinstance(data, dict) or 'items' not in data:
-    data = {'items': [], 'current_index': -1, 'is_playing': False, 'loop': False}
+        if not isinstance(data, dict) or 'items' not in data or not isinstance(data.get('items'), list):
+            data = {'items': [], 'current_index': -1, 'is_playing': False, 'loop': False}
 
-data['items'].append({
-    'id': f"{int(time.time() * 1000)}",
-    'title': first_line or 'Selection',
-    'text': raw_text.strip(),
-    'added_at': time.time(),
-})
-tmp = queue_file + '.tmp'
-with open(tmp, 'w', encoding='utf-8') as f:
-    json.dump(data, f, ensure_ascii=False, indent=2)
-os.replace(tmp, queue_file)
-print(len(data['items']))
+        data['items'].append({
+            'id': f"{int(time.time() * 1000)}",
+            'title': first_line or 'Selection',
+            'text': raw_text.strip(),
+            'added_at': time.time(),
+        })
+        tmp = f"{queue_file}.tmp.{os.getpid()}"
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, queue_file)
+        print(len(data['items']))
+    finally:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 PYEOF
 )
     if command -v notify-send >/dev/null 2>&1; then
@@ -448,9 +466,18 @@ if [ -z "$OVERRIDE_TEXT" ] && ! command -v xsel &>/dev/null && ! command -v wl-p
 fi
 
 # ── Acquire & validate text before wiping work dir ────────────────────────────
+WINDOW_TITLE=""
+if command -v xdotool &>/dev/null; then
+    WINDOW_TITLE=$(xdotool getactivewindow getwindowname 2>/dev/null || true)
+fi
+
 TEXT=$(acquire_input_text)
 if [ -z "$TEXT" ]; then
     debug "Empty text, exiting"
+    if [ -z "$OVERRIDE_TEXT" ] && [ -z "$FILE_INPUT" ] && [ -z "$URL_INPUT" ] && command -v notify-send >/dev/null 2>&1; then
+        command notify-send -t 2500 -a "Speak a Loud" -i "dialog-information" \
+            "Speak a Loud" "No text selected or in clipboard to read aloud." >/dev/null 2>&1 &
+    fi
     exit 0
 fi
 
@@ -744,7 +771,7 @@ generate_audio() {
     if command -v espeak-ng &>/dev/null; then
         local tmp_wav
         tmp_wav=$(create_temp_file ".wav")
-        if espeak-ng -v "${lang:-en}" -w "$tmp_wav" "$text" 2>/dev/null && [ -s "$tmp_wav" ]; then
+        if espeak-ng -v "${lang:-en}" -w "$tmp_wav" -- "$text" 2>/dev/null && [ -s "$tmp_wav" ]; then
             if command -v ffmpeg &>/dev/null && ffmpeg -y -loglevel error -i "$tmp_wav" -codec:a libmp3lame -b:a 48k "$tmp_audio" 2>/dev/null && [ -s "$tmp_audio" ]; then
                 mv "$tmp_audio" "$audio"
             else
@@ -770,7 +797,7 @@ generate_audio() {
 [ -n "$OVERRIDE_TEXT" ] && echo "STATUS:GENERATING"
 echo "GENERATING" > "$TTS_STATUS_FILE"
 
-BATTERY_SAVER=$(read_cfg_first "battery_saver" "battery" "yes")
+BATTERY_SAVER=$(normalize_bool "$(read_cfg_first "yes" "$CONFIG_DIR/battery_saver")" "yes")
 IS_ON_BATTERY=0
 if [ "$BATTERY_SAVER" = "yes" ]; then
     for b in /sys/class/power_supply/BAT*/status; do
@@ -1014,6 +1041,7 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
     # ── Background: append remaining segments in strict chronological order ──
     (
         exec 200>&-
+        STALL_TICKS=0
         while true; do
             if ! kill -0 "$MPV_PID" 2>/dev/null; then
                 break
@@ -1028,6 +1056,7 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
             NEXT_STATUS=$(cat "$WORK_DIR/seg_${NEXT_PAD}.status" 2>/dev/null || echo "pending")
 
             if [ -f "$NEXT_FILE" ] && [ -s "$NEXT_FILE" ] && [ "$NEXT_STATUS" = "completed" ]; then
+                STALL_TICKS=0
                 if [ -S "$MPV_SOCKET" ]; then
                     # Item #4: Deduplicate playlist — skip if seek_global() already loaded seg_${NEXT_PAD}.mp3
                     if echo '{"command":["get_property","playlist"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -Fq "seg_${NEXT_PAD}.mp3"; then
@@ -1062,24 +1091,42 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
                     fi
                 fi
             elif [ "$NEXT_STATUS" = "failed" ]; then
+                STALL_TICKS=0
                 # Attempt immediate recovery for this segment
                 LANG=$(cat "$WORK_DIR/seg_${NEXT_PAD}.lang" 2>/dev/null || echo "en")
                 SEG_TEXT=$(cat "$WORK_DIR/seg_${NEXT_PAD}.txt" 2>/dev/null || echo "")
                 if [ "$LANG" = "ar" ]; then
-            VOICE="$AR_VOICE"
-        elif [ "$LANG" = "de" ]; then
-            VOICE="$DE_VOICE"
-        else
-            VOICE="$EN_VOICE"
-        fi
+                    VOICE="$AR_VOICE"
+                elif [ "$LANG" = "de" ]; then
+                    VOICE="$DE_VOICE"
+                else
+                    VOICE="$EN_VOICE"
+                fi
                 RATE=$(cat "$WORK_DIR/seg_${NEXT_PAD}.rate" 2>/dev/null || echo "+0%")
                 if generate_audio "$VOICE" "$RATE" "$SEG_TEXT" "$NEXT_FILE" "$LANG" 2>/dev/null && [ -s "$NEXT_FILE" ]; then
                     echo "completed" > "$WORK_DIR/seg_${NEXT_PAD}.status"
                     if [ -S "$MPV_SOCKET" ]; then
-                        printf '{"command":["loadfile","%s","append-play"]}\n' "$NEXT_FILE" \
-                            | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null
-                        CURRENT_IDX=$NEXT_IDX
-                        debug "Recovered and appended seg_${NEXT_PAD}.mp3"
+                        PREV_PAD=$(printf "%03d" "$CURRENT_IDX")
+                        SEG_PAUSE_MS=$(tr -dc '0-9' < "$WORK_DIR/seg_${PREV_PAD}.pause" 2>/dev/null || true)
+                        CHUNK_SILENCE=""
+                        if [ -n "$SEG_PAUSE_MS" ] && [ "$SEG_PAUSE_MS" -ge 50 ] 2>/dev/null; then
+                            CHUNK_SILENCE=$(silence_file_for_delay "$SEG_PAUSE_MS")
+                        elif [ -n "$SILENCE_FILE" ]; then
+                            CHUNK_SILENCE="$SILENCE_FILE"
+                        fi
+                        if [ -n "$CHUNK_SILENCE" ]; then
+                            printf '{"command":["loadfile","%s","append"]}\n' "$CHUNK_SILENCE" \
+                                | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null
+                        fi
+                        APPEND_MODE="append-play"
+                        if echo '{"command":["get_property","pause"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
+                            APPEND_MODE="append"
+                        fi
+                        if printf '{"command":["loadfile","%s","%s"]}\n' "$NEXT_FILE" "$APPEND_MODE" \
+                                | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null; then
+                            CURRENT_IDX=$NEXT_IDX
+                            debug "Recovered and appended seg_${NEXT_PAD}.mp3 (mode=$APPEND_MODE)"
+                        fi
                     fi
                 else
                     CURRENT_IDX=$NEXT_IDX
@@ -1095,8 +1142,21 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
                 fi
             done
 
-            if [ "$ALL_DONE" -eq 1 ] && [ "$NEXT_IDX" -ge "$SEG_COUNT" ]; then
-                break
+            if [ "$ALL_DONE" -eq 1 ]; then
+                if [ "$NEXT_IDX" -ge "$SEG_COUNT" ]; then
+                    break
+                fi
+                if { [ "$NEXT_STATUS" = "pending" ] || [ "$NEXT_STATUS" = "processing" ]; } && [ ! -s "$NEXT_FILE" ]; then
+                    STALL_TICKS=$((STALL_TICKS + 1))
+                    if [ "$STALL_TICKS" -ge 10 ]; then
+                        debug "Background appender exiting: worker finished with seg_${NEXT_PAD} still ${NEXT_STATUS} and missing"
+                        break
+                    fi
+                else
+                    STALL_TICKS=0
+                fi
+            else
+                STALL_TICKS=0
             fi
             sleep 0.05
         done
@@ -1148,6 +1208,26 @@ fi
 if [ "$FAILED" -ne 0 ] && [ ! -f "$INTERRUPT_FLAG" ]; then
     ERR_MSG=$(cat "$WORK_DIR"/err_*.txt 2>/dev/null | grep -v '^+' | grep . | head -1)
     notify-send "TTS Warning" "${ERR_MSG:-Some segments failed to generate.}"
+fi
+
+# Wait for live-streamed seg_000 to finish writing to disk before assembling full.mp3 / --output
+if [ -n "$LIVE_STREAM_URL" ]; then
+    for _ in $(seq 1 150); do
+        if [ -f "$INTERRUPT_FLAG" ]; then
+            break
+        fi
+        SEG0_ST=$(cat "$WORK_DIR/seg_000.status" 2>/dev/null || echo "")
+        if [ "$SEG0_ST" = "failed" ]; then
+            break
+        fi
+        if [ "$SEG0_ST" = "completed" ] && [ -s "$WORK_DIR/seg_000.mp3" ]; then
+            break
+        fi
+        if [ -n "$MPV_PID" ] && ! kill -0 "$MPV_PID" 2>/dev/null; then
+            break
+        fi
+        sleep 0.1
+    done
 fi
 
 # Build combined full.mp3 in WORK_DIR via clean ffmpeg concat/normalization (Item #16)

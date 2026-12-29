@@ -36,11 +36,15 @@ if SCRIPT_DIR not in sys.path:
 
 from tts_text_processor import (
     READING_STATE_PATH,
+    TTSSettingsStore,
     clean_and_filter_text,
     get_runtime_dir,
     get_sanitized_env,
     load_queue,
+    load_queue_state,
     save_queue,
+    save_queue_state,
+    to_bool,
 )
 
 logger = logging.getLogger('tts-reader')
@@ -70,6 +74,44 @@ def get_reading_state(file_path: str) -> Optional[Dict[str, Any]]:
         return data.get(fp)
     except Exception:
         return None
+
+
+def _load_reader_filter_kwargs() -> Dict[str, Any]:
+    """Load document/academic skip filter settings with safe defaults."""
+    try:
+        cfg = TTSSettingsStore().load()
+        return {
+            'skip_citations': to_bool(cfg.get('skip_citations', 'no'), False),
+            'skip_footnotes_captions': to_bool(cfg.get('skip_footnotes_captions', 'no'), False),
+            'code_block_mode': cfg.get('code_block_mode', 'read'),
+        }
+    except Exception:
+        return {}
+
+
+def list_recent_documents(limit: int = 20) -> List[dict]:
+    """Return recently opened documents from READING_STATE_PATH sorted by most recently opened."""
+    if not os.path.isfile(READING_STATE_PATH):
+        return []
+    try:
+        with open(READING_STATE_PATH, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return []
+    except Exception:
+        return []
+
+    entries: List[dict] = []
+    for fp, info in data.items():
+        if not isinstance(info, dict):
+            continue
+        item = dict(info)
+        item.setdefault('fingerprint', fp)
+        entries.append(item)
+
+    entries.sort(key=lambda e: str(e.get('updated_at') or ''), reverse=True)
+    max_items = max(0, int(limit))
+    return entries[:max_items]
 
 
 def save_reading_state(file_path: str, chapter: int, total_chapters: int, title: str = '') -> None:
@@ -148,21 +190,71 @@ class SimpleHTMLTextExtractor(HTMLParser):
         return html.unescape(cleaned)
 
 
-def extract_from_pdf(pdf_path: str, page: Optional[int] = None) -> List[Dict[str, str]]:
-    """Extract text from PDF pages using pdftotext."""
+def extract_from_pdf(
+    pdf_path: str,
+    page: Optional[int] = None,
+    margin_crop_pct: Optional[int] = None,
+) -> List[Dict[str, str]]:
+    """Extract text from PDF pages using PyMuPDF (when margin cropping is requested) or pdftotext."""
     if not os.path.isfile(pdf_path):
         raise FileNotFoundError(f'PDF file not found: {pdf_path}')
+
+    base_name = os.path.splitext(os.path.basename(pdf_path))[0]
+    filter_kwargs = _load_reader_filter_kwargs()
+
+    if margin_crop_pct is None:
+        try:
+            margin_crop_pct = int(TTSSettingsStore().load().get('pdf_margin_crop_pct', '0') or '0')
+        except Exception:
+            margin_crop_pct = 0
+    margin_crop_pct = max(0, min(25, int(margin_crop_pct or 0)))
+
+    # Prefer PyMuPDF (fitz) when margin cropping is enabled so running headers/footers are clipped cleanly
+    if margin_crop_pct > 0:
+        try:
+            import fitz  # type: ignore
+
+            results: List[Dict[str, str]] = []
+            with fitz.open(pdf_path) as doc:
+                total_pages = len(doc)
+                if page is not None and page > 0:
+                    if page > total_pages:
+                        return []
+                    page_indices = [page - 1]
+                else:
+                    page_indices = list(range(total_pages))
+
+                for p_idx in page_indices:
+                    pg = doc[p_idx]
+                    rect = pg.rect
+                    crop_h = rect.height * (margin_crop_pct / 100.0)
+                    clip = fitz.Rect(rect.x0, rect.y0 + crop_h, rect.x1, rect.y1 - crop_h)
+                    if clip.y1 > clip.y0:
+                        raw_txt = pg.get_text('text', clip=clip)
+                    else:
+                        raw_txt = pg.get_text('text')
+                    clean_p = clean_and_filter_text(raw_txt, **filter_kwargs)
+                    if page is not None and page > 0:
+                        return [{'title': f'{base_name} — Page {page}', 'text': clean_p}]
+                    if len(clean_p.split()) >= 3:
+                        results.append({
+                            'title': f'{base_name} — Page {p_idx + 1}',
+                            'text': clean_p,
+                        })
+            return results
+        except ImportError:
+            pass
+        except Exception as exc:
+            logger.debug('PyMuPDF margin-cropped extraction failed, falling back to pdftotext: %s', exc)
 
     pdftotext = shutil.which('pdftotext')
     if not pdftotext:
         raise RuntimeError('pdftotext utility is not installed. Install poppler-utils.')
 
-    base_name = os.path.splitext(os.path.basename(pdf_path))[0]
-
     if page is not None and page > 0:
         cmd = [pdftotext, '-f', str(page), '-l', str(page), '-layout', pdf_path, '-']
         res = subprocess.run(cmd, capture_output=True, text=True, check=True, env=get_sanitized_env())
-        txt = clean_and_filter_text(res.stdout)
+        txt = clean_and_filter_text(res.stdout, **filter_kwargs)
         return [{'title': f'{base_name} — Page {page}', 'text': txt}]
 
     # Extract all pages delimited by FormFeed (\x0c)
@@ -172,7 +264,7 @@ def extract_from_pdf(pdf_path: str, page: Optional[int] = None) -> List[Dict[str
     results: List[Dict[str, str]] = []
 
     for i, p_raw in enumerate(raw_pages):
-        clean_p = clean_and_filter_text(p_raw)
+        clean_p = clean_and_filter_text(p_raw, **filter_kwargs)
         if len(clean_p.split()) >= 3:
             results.append({
                 'title': f'{base_name} — Page {i + 1}',
@@ -227,7 +319,7 @@ def extract_from_epub(epub_path: str) -> List[Dict[str, str]]:
                 raw_html = z.read(href).decode('utf-8', errors='replace')
                 parser = SimpleHTMLTextExtractor()
                 parser.feed(raw_html)
-                txt = clean_and_filter_text(parser.get_text())
+                txt = clean_and_filter_text(parser.get_text(), **_load_reader_filter_kwargs())
                 if len(txt.split()) >= 5:
                     ch_title = parser.title or f'{base_name} — Chapter {chapter_idx}'
                     results.append({
@@ -255,6 +347,7 @@ def extract_from_url(url: str, timeout: float = 10.0, use_sandbox: bool = True) 
                     bwrap,
                     '--ro-bind', '/', '/',
                     '--tmpfs', '/home',
+                    '--ro-bind', SCRIPT_DIR, SCRIPT_DIR,
                     '--tmpfs', '/tmp',
                     '--proc', '/proc',
                     '--dev', '/dev',
@@ -302,7 +395,7 @@ def extract_from_url(url: str, timeout: float = 10.0, use_sandbox: bool = True) 
     parser = SimpleHTMLTextExtractor()
     parser.feed(raw_html)
     raw_text = parser.get_text()
-    cleaned_text = clean_and_filter_text(raw_text)
+    cleaned_text = clean_and_filter_text(raw_text, **_load_reader_filter_kwargs())
 
     title = parser.title.strip() if parser.title else url
     return {
@@ -557,7 +650,7 @@ def main():
             docs = extract_from_epub(args.file)
         elif ext in ('.txt', '.md'):
             with open(args.file, 'r', encoding='utf-8', errors='replace') as f:
-                content = clean_and_filter_text(f.read())
+                content = clean_and_filter_text(f.read(), **_load_reader_filter_kwargs())
             base = os.path.basename(args.file)
             docs.append({'title': base, 'text': content})
         else:
@@ -568,12 +661,14 @@ def main():
         if docs and not args.page:
             total_ch = len(docs)
             prev_state = get_reading_state(args.file)
+            saved_ch = 0
             if prev_state and not args.reset and args.resume:
-                last_ch = prev_state.get('last_chapter', 0)
+                last_ch = int(prev_state.get('last_chapter', 0) or 0)
                 if 0 < last_ch < total_ch:
                     sys.stderr.write(f"Resuming '{args.file}' from Chapter/Page {last_ch + 1} of {total_ch}...\n")
                     docs = docs[last_ch:]
-            save_reading_state(args.file, chapter=0, total_chapters=total_ch, title=docs[0].get('title', ''))
+                    saved_ch = last_ch
+            save_reading_state(args.file, chapter=saved_ch, total_chapters=total_ch, title=docs[0].get('title', ''))
     else:
         parser.print_help()
         sys.exit(1)

@@ -447,37 +447,44 @@ This document tracks **only unimplemented / deferred Post-Implementation Suggest
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: Keeping `lbl_current` as exact track position ensures scrubber timestamps always match transcript/subtitle audio offsets by default.
 
-64. **One-Click Kokoro-82M Model Downloader & Engine Selector in Settings Studio** — Priority 88% (High value) [UX / Offline Quality]
-    - **What**: Add a dedicated English Engine dropdown (`Auto`, `Edge TTS`, `Kokoro-82M`, `Piper`) and a 1-click "Download Kokoro-82M Model (~82MB)" button inside Settings Studio that fetches `kokoro-v1.0.onnx` + `voices-v1.0.bin` into `~/.local/share/kokoro/`.
-    - **Why**: Makes the new Kokoro-82M offline English backend usable without touching the terminal.
-    - **How**: Add `cb_en_engine`, `cb_kokoro_voice`, and a background download `QThread` with progress bar in `tts-settings.py`.
+64. **One-Click Local Model Downloader (Supertonic 3 / Kokoro-82M) in Settings Studio** — Priority 86% (High value) [UX / Offline Quality]
+    - **What**: Add a 1-click "Download Model" button with progress bar inside Settings Studio (next to the new Engine & Kokoro Voice dropdowns) that installs `supertonic` or fetches `kokoro-v1.0.onnx` + `voices-v1.0.bin` into `~/.local/share/kokoro/`.
+    - **Why**: Lets users activate offline Supertonic 3 and Kokoro-82M neural voices without running `pip` or `curl` in a terminal.
+    - **How**: Add a background download `QThread` with SHA-256 verification and disk-size readout in `tts-settings.py`.
     - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: Backend integration (`#18`) is complete and tested; GUI downloader requires network fetch confirmation from user.
+    - **Reason Deferred**: Both engines and Settings Studio engine/voice selectors are now live; interactive large-model downloads (~82–99 MB) should be explicitly triggered by user click.
 
-65. **Global Hotkey (`Super+Q`) to Toggle Queue Mode On/Off with OSD Toast** — Priority 85% (High value) [Workflow]
-    - **What**: Bind `Super+Q` in `setup-tts-shortcuts.sh` to `speak.sh --hud toggle-queue-mode` so you can flip Queue Mode on/off from any window without opening the Queue panel.
-    - **Why**: Lets you rapidly highlight 5 paragraphs across a webpage or PDF into a playlist hands-free.
-    - **How**: Add `toggle-queue-mode` action to `HUDCommandServer` in `tts-daemon.py` and register `Super+Q` in `setup-tts-shortcuts.sh`.
-    - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: Queue Mode toggle is now live in `QueueManagerWindow` and `speak.sh`; global desktop shortcut registration modifies user keybindings and should be opted into.
-
-66. **Drag-and-Drop Reordering Inside Playback Queue List** — Priority 82% (High value) [UX]
+65. **Drag-and-Drop Reordering Inside Playback Queue List** — Priority 82% (High value) [UX]
     - **What**: Allow dragging queue item rows up/down with the mouse to reorder upcoming passages in `QueueManagerWindow`.
     - **Why**: Faster and more intuitive than clicking up/down arrows when curating a multi-article listening queue.
     - **How**: Replace the `QVBoxLayout` rows in `QueueManagerWindow` with a styled `QListWidget` (`InternalMove` drag-drop mode) syncing `self.queue_items` on `rowsMoved`.
     - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: Queue Mode, Recent History replay, and Promote-to-Queue were prioritized first in Batch 4.
+    - **Reason Deferred**: Queue Mode (`Super+Q`), Recent History replay, Recent Documents, and Open File/URL were prioritized first.
 
-67. **Event-Driven `mpv` IPC `observe_property` Background Thread** — Priority 78% (High value) [Performance]
-    - **What**: Upgrade the persistent Unix socket in `MPVTimelineController` to subscribe to `mpv` `observe_property` events (`pause`, `time-pos`, `eof-reached`, `filename`, `speed`) on a lightweight reader thread instead of polling every 150ms.
+66. **Event-Driven `mpv` IPC `observe_property` Background Thread** — Priority 78% (High value) [Performance]
+    - **What**: Upgrade the locked `request_id` persistent Unix socket in `MPVTimelineController` to subscribe to `mpv` `observe_property` events (`pause`, `time-pos`, `eof-reached`, `filename`, `speed`) on a lightweight reader thread instead of polling every 150ms.
     - **Why**: Reduces idle IPC traffic to near-zero and delivers instant sub-10ms play/pause/EOF UI updates.
-    - **How**: Spawn a daemon reader thread reading newline-delimited JSON events from `self._ipc_sock` into a thread-safe snapshot dict read by `refresh()`.
+    - **How**: Spawn a daemon reader thread feeding a thread-safe property snapshot read by `refresh()`.
     - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: Persistent reusable Unix socket (`#10`) already eliminated per-tick socket connect overhead; full async event loop can follow as a dedicated refactor.
+    - **Reason Deferred**: Locked `request_id` persistent IPC already eliminated desync and connect churn; full event-driven observer can follow as a dedicated refactor.
 
-68. **Save-MP3 "Open Folder" Action Button in Desktop Toast** — Priority 72% (Medium value) [UX]
-    - **What**: Add an interactive `--action="open=Open Folder"` button to the Save MP3 desktop notification that opens the exported file's directory in the system file manager (`xdg-open`).
-    - **Why**: Saves an extra trip to the file manager right after exporting an audio clip.
-    - **How**: Spawn a small background helper in `_on_save_mp3()` checking `notify-send --action` support and invoking `xdg-open os.path.dirname(dest)` when clicked.
+67. **Speech Dispatcher Output Module Bridge (`speech-dispatcher`)** — Priority 76% (High value) [Linux Integration]
+    - **What**: Provide an optional `speech-dispatcher` generic module config pointing at `speak-aloud-linux`'s warm `127.0.0.1` `/v1/audio/speech` endpoint.
+    - **Why**: Lets Firefox Reader View, Orca, Foliate, and Calibre automatically speak with your configured Supertonic 3 / Kokoro-82M / Edge voices and pronunciation lexicon.
+    - **How**: Ship a ready-to-enable `speechd/modules/speak-aloud.conf` template and installer flag in `install.sh`.
     - **Status**: ⏳ Unimplemented
-    - **Reason Deferred**: Core `ffmpeg` assembly and save confirmation toast (`#16`) are complete; interactive notification actions vary slightly across desktop notification daemons.
+    - **Reason Deferred**: Local OpenAI `/v1/audio/speech` endpoint is now live; modifying system `speech-dispatcher` configs should be opt-in.
+
+68. **Voice Blending & Structural Multi-Voice Narration (Headings vs Body)** — Priority 74% (Medium value) [Audio Quality]
+    - **What**: Support Kokoro voice blending (e.g. `60% af_heart + 40% af_bella`) and optional distinct pitch/voice cues for Markdown/EPUB headings and blockquotes vs body text.
+    - **Why**: Gives long technical docs and ebooks unmistakable auditory hierarchy without visual glancing.
+    - **How**: Tag heading/blockquote chunks with `role` in `tts_text_processor.py` and apply slight pitch/voice profile offsets in `tts_synth_worker.py`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Core prosody, paragraph pauses, and academic skip filters landed first.
+
+69. **Live "Test Cleaned Text & Pronunciation Sandbox" in Settings Studio** — Priority 71% (Medium value) [UX]
+    - **What**: Add a mini preview pane in Settings Studio where pasting a snippet shows the exact cleaned/filtered text (with academic skip filters, lexicon, and prosody applied) and lets you audition it with one click.
+    - **Why**: Makes tuning skip filters, lexicon entries, and pause pacing immediately transparent.
+    - **How**: Call `clean_and_filter_text()` live on text change in a collapsible preview group inside `tts-settings.py`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Inline right-click "Fix Pronunciation…" in `LiveTranscriptWindow` covers the fastest daily loop first.

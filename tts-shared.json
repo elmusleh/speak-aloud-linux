@@ -14,6 +14,14 @@
         "name": "Ava Multilingual (US · Female)"
       },
       {
+        "id": "en-US-BrianMultilingualNeural",
+        "name": "Brian Multilingual (US · Male)"
+      },
+      {
+        "id": "en-US-EmmaMultilingualNeural",
+        "name": "Emma Multilingual (US · Female)"
+      },
+      {
         "id": "en-US-AriaNeural",
         "name": "Aria (US · Female)"
       },
@@ -181,9 +189,9 @@
     "voice": "en-US-ChristopherNeural",
     "arabic_voice": "ar-SA-HamedNeural",
     "german_voice": "de-DE-ConradNeural",
-    "rate": 50,
-    "arabic_rate": 30,
-    "german_rate": 30,
+    "rate": 0,
+    "arabic_rate": 0,
+    "german_rate": 0,
     "global_speed": 1.0,
     "source_language": "auto",
     "translate_enabled": false,

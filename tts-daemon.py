@@ -39,6 +39,8 @@ from tts_text_processor import (
     ensure_runtime_symlinks,
     get_hud_socket_path,
     get_mpv_socket_path,
+    get_pid_path,
+    get_queue_mode_path,
     get_runtime_dir,
     get_sanitized_env,
     get_status_path,
@@ -54,6 +56,8 @@ from tts_mpris import MPRISServer
 ensure_runtime_symlinks()
 RUNTIME_DIR = get_runtime_dir()
 STATUS_FILE = get_status_path()
+PID_FILE = get_pid_path()
+QUEUE_MODE_FILE = get_queue_mode_path()
 LOCK_FILE = os.path.join(RUNTIME_DIR, 'daemon.lock')
 MPV_SOCKET = get_mpv_socket_path()
 HUD_SOCKET = get_hud_socket_path()
@@ -125,6 +129,8 @@ class NativeX11MediaKeyListener:
         self._c_handler = None
 
     def start(self):
+        if self._thread and not self._running and self._thread.is_alive():
+            self._thread.join(timeout=0.2)
         if self._thread and self._thread.is_alive():
             return
         import ctypes
@@ -284,12 +290,23 @@ class NetworkWatcher(QObject):
             elif state <= 40:
                 with open(state_file, 'w', encoding='utf-8') as f:
                     f.write('offline\n')
-                self.log.warning('Network connectivity: offline (NM state %d). Pre-warming Piper neural models...', state)
-                from tts_synth_worker import prewarm_piper_models
-                warmed = prewarm_piper_models()
-                self.log.info('Pre-warmed Piper models: %s', warmed)
+                self.log.warning('Network connectivity: offline (NM state %d). Pre-warming Piper neural models in background...', state)
+                threading.Thread(target=self._prewarm_piper_bg, name='PiperPrewarm', daemon=True).start()
         except Exception as e:
             self.log.debug('Network state check error: %s', e)
+
+    def _prewarm_piper_bg(self):
+        try:
+            from tts_synth_worker import prewarm_piper_models
+            warmed = prewarm_piper_models()
+            self.log.info('Pre-warmed Piper models: %s', warmed)
+        except Exception as e:
+            self.log.debug('Background Piper prewarm error: %s', e)
+
+
+class MediaKeyBridge(QObject):
+    """Thread-safe signal bridge routing background media-key events to the Qt main thread."""
+    keyAction = pyqtSignal(str)
 
 
 # ── PyQt6 Tray + Floating HUD Implementation ──────────────────────────────────
@@ -544,12 +561,16 @@ class QtTTSDaemon:
         self._paused_by_bluetooth = False
         self._last_bt_check = 0.0
 
+        # Thread-safe Qt signal bridge for media keys (pynput & NativeX11MediaKeyListener)
+        self._media_key_bridge = MediaKeyBridge()
+        self._media_key_bridge.keyAction.connect(self._on_key_action)
+
         if PYNPUT_AVAILABLE:
             self.log.debug('pynput available for media keys')
             self._x11_listener = None
         else:
             self.log.info('Using native X11 fallback for global media keys')
-            self._x11_listener = NativeX11MediaKeyListener(self._on_key_action)
+            self._x11_listener = NativeX11MediaKeyListener(self._media_key_bridge.keyAction.emit)
 
     def _build_tray(self, QSystemTrayIcon, QMenu):
         self.tray = QSystemTrayIcon(self._icons['IDLE'], self.app)
@@ -659,13 +680,28 @@ class QtTTSDaemon:
         elif action in ('toggle_player', 'toggle-player', 'toggle'):
             self._toggle_player()
         elif action in ('cycle_workflow_mode', 'cycle-workflow', 'cycle-workflow-mode'):
-            order = ['standard', 'unobtrusive', 'edge_peek']
+            order = ['standard', 'unobtrusive', 'edge_peek', 'idle_orb']
             cur = getattr(self.player_window, 'hud_workflow_mode', 'standard')
             nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else 'unobtrusive'
             self.player_window.set_workflow_mode(nxt)
         elif action.startswith('set_workflow_mode:') or action.startswith('set-workflow-mode:'):
             mode = action.split(':', 1)[1].strip()
             self.player_window.set_workflow_mode(mode)
+        elif action in ('toggle-queue-mode', 'toggle_queue_mode'):
+            new_state = not self.queue_window._read_queue_mode()
+            self.queue_window.set_queue_mode(new_state)
+            label = 'Queue Mode: ON' if new_state else 'Queue Mode: OFF'
+            body = 'New selections will append to queue.' if new_state else 'New selections will play immediately.'
+            self.log.info('HUD IPC %s', label)
+            if shutil.which('notify-send'):
+                try:
+                    subprocess.Popen(
+                        ['notify-send', '-a', 'Speak a Loud', '-t', '2500', label, body],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                except OSError:
+                    pass
 
     def _toggle_player(self):
         if self.player_window.isVisible():
@@ -711,24 +747,32 @@ class QtTTSDaemon:
         except (FileNotFoundError, OSError):
             state = 'IDLE'
 
-        # Self-correction: if status is active but neither speak.sh nor mpv socket is present, force IDLE
+        # Self-correction: if status is active but neither speak.sh PID nor mpv socket is alive, force IDLE
         if state in ('PLAYING', 'GENERATING', 'PAUSED', 'RETRYING'):
             if not os.path.exists(MPV_SOCKET):
+                speak_alive = False
                 try:
-                    result = subprocess.run(
-                        ['pgrep', '-f', 'speak.sh'],
-                        capture_output=True, timeout=0.5
-                    )
-                    if result.returncode != 0:
-                        state = 'IDLE'
-                        try:
-                            with open(STATUS_FILE, 'w', encoding='utf-8') as f:
-                                f.write('IDLE')
-                        except OSError:
-                            pass
-                        self.log.info('Self-correct: speak.sh & mpv gone — forcing IDLE')
+                    if os.path.isfile(PID_FILE):
+                        with open(PID_FILE, 'r', encoding='utf-8') as pf:
+                            pid_val = int(pf.read().strip())
+                        if pid_val > 0:
+                            try:
+                                os.kill(pid_val, 0)
+                                speak_alive = True
+                            except PermissionError:
+                                speak_alive = True
+                            except ProcessLookupError:
+                                speak_alive = False
                 except Exception:
-                    pass
+                    speak_alive = False
+                if not speak_alive:
+                    state = 'IDLE'
+                    try:
+                        with open(STATUS_FILE, 'w', encoding='utf-8') as f:
+                            f.write('IDLE')
+                    except OSError:
+                        pass
+                    self.log.info('Self-correct: speak.sh PID & mpv gone — forcing IDLE')
 
         prev_state = self._state
         if state != self._state:
@@ -912,13 +956,13 @@ class QtTTSDaemon:
         try:
             name = getattr(key, 'name', None)
             if name in ('media_play_pause', 'play_pause'):
-                self._on_pause()
+                self._media_key_bridge.keyAction.emit('play_pause')
             elif name == 'media_stop':
-                self._on_stop()
+                self._media_key_bridge.keyAction.emit('stop')
             elif name in ('media_previous', 'previous'):
-                self._on_seek_back()
+                self._media_key_bridge.keyAction.emit('prev')
             elif name in ('media_next', 'next'):
-                self._on_seek_forward()
+                self._media_key_bridge.keyAction.emit('next')
         except Exception as e:
             self.log.error('Key handler error: %s', e)
 
@@ -940,16 +984,23 @@ class QtTTSDaemon:
             return
         log_path = os.path.join(RUNTIME_DIR, 'settings.log')
         try:
-            log_f = open(log_path, 'a', encoding='utf-8')
+            with open(log_path, 'a', encoding='utf-8') as log_f:
+                subprocess.Popen(
+                    ['bash', os.path.join(SCRIPT_DIR, 'tts-settings.sh')],
+                    stdout=subprocess.DEVNULL,
+                    stderr=log_f,
+                    env=get_sanitized_env(),
+                )
         except OSError:
-            log_f = subprocess.DEVNULL
-        try:
-            subprocess.Popen(
-                ['bash', os.path.join(SCRIPT_DIR, 'tts-settings.sh')],
-                stdout=subprocess.DEVNULL,
-                stderr=log_f,
-                env=get_sanitized_env(),
-            )
+            try:
+                subprocess.Popen(
+                    ['bash', os.path.join(SCRIPT_DIR, 'tts-settings.sh')],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    env=get_sanitized_env(),
+                )
+            except Exception as e:
+                self.log.error('Failed to launch tts-settings.sh: %s', e)
         except Exception as e:
             self.log.error('Failed to launch tts-settings.sh: %s', e)
 

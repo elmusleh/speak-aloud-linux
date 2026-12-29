@@ -14,6 +14,8 @@ import asyncio
 import atexit
 import glob
 import hmac
+import importlib.util
+import inspect
 import json
 import os
 import random
@@ -28,7 +30,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
@@ -49,6 +51,7 @@ from tts_text_processor import (
     get_stream_info_path,
     get_synth_socket_path,
     has_ssml_tags,
+    measure_audio_duration,
     read_bool_config,
     write_segment_duration,
 )
@@ -315,14 +318,25 @@ class PiperWarmPool:
                 self._kill_entry(entry)
                 return False
             try:
+                # Drain any stale stdout lines left over from a previous call
+                while True:
+                    stale_ready, _, _ = select.select([proc.stdout], [], [], 0.0)
+                    if not stale_ready:
+                        break
+                    if not proc.stdout.readline():
+                        break
+
                 payload = json.dumps({'text': text, 'output_file': tmp_wav}, ensure_ascii=False) + '\n'
                 proc.stdin.write(payload.encode('utf-8'))
                 proc.stdin.flush()
 
                 deadline = time.time() + max(1.0, timeout)
+                last_size = -1
+                stable_polls = 0
                 while time.time() < deadline:
                     remaining = max(0.05, deadline - time.time())
-                    ready, _, _ = select.select([proc.stdout], [], [], min(0.25, remaining))
+                    poll_wait = min(0.08, remaining) if last_size >= 256 else min(0.25, remaining)
+                    ready, _, _ = select.select([proc.stdout], [], [], poll_wait)
                     if ready:
                         line = proc.stdout.readline()
                         if not line:
@@ -331,11 +345,26 @@ class PiperWarmPool:
                         if os.path.isfile(tmp_wav) and os.path.getsize(tmp_wav) >= 256:
                             entry['last_used'] = time.time()
                             return True
-                    elif os.path.isfile(tmp_wav) and os.path.getsize(tmp_wav) >= 256:
-                        # Some Piper builds write the WAV without printing to stdout
-                        time.sleep(0.03)
-                        entry['last_used'] = time.time()
-                        return True
+                    elif os.path.isfile(tmp_wav):
+                        cur_size = os.path.getsize(tmp_wav)
+                        if cur_size >= 256:
+                            # Some Piper builds write the WAV without printing to stdout;
+                            # require size to remain unchanged across 2 polls 80ms apart.
+                            if cur_size == last_size:
+                                stable_polls += 1
+                            else:
+                                last_size = cur_size
+                                stable_polls = 0
+                            if stable_polls >= 2:
+                                # Drain any late stdout line cleanly so the next request never desyncs
+                                while True:
+                                    late_ready, _, _ = select.select([proc.stdout], [], [], 0.0)
+                                    if not late_ready:
+                                        break
+                                    if not proc.stdout.readline():
+                                        break
+                                entry['last_used'] = time.time()
+                                return True
                     if proc.poll() is not None:
                         break
             except Exception:
@@ -495,9 +524,300 @@ def find_kokoro_model_files(explicit_path: str = '') -> Optional[tuple]:
     return None
 
 
+def _atomic_cache_write(
+    src_path_or_bytes: Union[str, bytes, bytearray],
+    dest_path: str,
+    mode: int = 0o600,
+) -> bool:
+    """Atomically write bytes or copy a file into `dest_path` via temp file + `os.replace`."""
+    if not dest_path:
+        return False
+    dest_abs = os.path.abspath(dest_path)
+    parent = os.path.dirname(dest_abs)
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix='.cache_', dir=parent)
+    try:
+        if isinstance(src_path_or_bytes, (bytes, bytearray)):
+            with os.fdopen(fd, 'wb') as out_f:
+                out_f.write(src_path_or_bytes)
+        else:
+            with os.fdopen(fd, 'wb') as out_f, open(src_path_or_bytes, 'rb') as in_f:
+                shutil.copyfileobj(in_f, out_f)
+        try:
+            os.chmod(tmp_path, mode)
+        except OSError:
+            pass
+        os.replace(tmp_path, dest_abs)
+        return True
+    except Exception:
+        return False
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _store_in_audio_cache(audio_path: str, cpath: str, validate_header: bool = True) -> bool:
+    """Atomically store `audio_path` (and optional `.words.json` sidecar) into `cpath`."""
+    if not audio_path or not cpath or not os.path.isfile(audio_path):
+        return False
+    try:
+        if os.path.getsize(audio_path) < 128:
+            return False
+        if validate_header:
+            with open(audio_path, 'rb') as vf:
+                hdr = vf.read(4)
+            is_valid_audio = (
+                hdr.startswith(b'ID3')
+                or hdr.startswith(b'RIFF')
+                or (len(hdr) >= 2 and hdr[0] == 0xFF and (hdr[1] & 0xE0) == 0xE0)
+            )
+            if not is_valid_audio:
+                return False
+        if read_bool_config('encrypt_audio_cache', False):
+            with open(audio_path, 'rb') as src_f:
+                enc_audio = encrypt_audio_data(src_f.read())
+            ok = _atomic_cache_write(enc_audio, cpath)
+        else:
+            ok = _atomic_cache_write(audio_path, cpath)
+        if ok:
+            words_path = os.path.splitext(audio_path)[0] + '.words.json'
+            if os.path.isfile(words_path):
+                _atomic_cache_write(words_path, os.path.splitext(cpath)[0] + '.words.json')
+        return ok
+    except Exception:
+        return False
+
+
+def generate_estimated_word_timings(text: str, duration_sec: float) -> List[Dict[str, Any]]:
+    """
+    Estimate word-level karaoke timings by distributing `duration_sec` proportionally
+    across words weighted by character/syllable length plus punctuation pause weights.
+    """
+    if not text or duration_sec is None or float(duration_sec) <= 0.0:
+        return []
+    clean = re.sub(r'<[^>]+>', ' ', text)
+    tokens = [tok for tok in clean.split() if tok]
+    if not tokens:
+        return []
+
+    total_dur = float(duration_sec)
+    weights: List[float] = []
+    for tok in tokens:
+        core = re.sub(r'[^\w]', '', tok, flags=re.UNICODE)
+        char_len = max(1, len(core))
+        syllables = max(1, len(re.findall(r'[aeiouyäöü]+', core.lower())))
+        w = (0.65 * char_len) + (0.35 * syllables)
+        if tok.endswith(('.', '!', '?', '…', '؟')):
+            w += 2.2
+        elif tok.endswith((',', ';', ':', '،', '؛')):
+            w += 1.1
+        weights.append(max(0.5, w))
+
+    weight_sum = sum(weights) or float(len(tokens))
+    timings: List[Dict[str, Any]] = []
+    cursor = 0.0
+    last_idx = len(tokens) - 1
+    for i, (tok, w) in enumerate(zip(tokens, weights)):
+        start = round(cursor, 3)
+        if i == last_idx:
+            end = round(total_dur, 3)
+        else:
+            cursor += total_dur * (w / weight_sum)
+            end = round(min(total_dur, cursor), 3)
+        if end < start:
+            end = start
+        timings.append({'word': tok, 'start': start, 'end': end})
+    return timings
+
+
+def _ensure_offline_word_timings(text: str, audio_path: str) -> int:
+    """
+    Ensure a `.words.json` sidecar exists for an offline-synthesized audio file by
+    measuring its duration via `measure_audio_duration()` and writing estimated timings atomically.
+    """
+    if not text or not audio_path or not os.path.isfile(audio_path):
+        return 0
+    words_path = os.path.splitext(audio_path)[0] + '.words.json'
+    if os.path.isfile(words_path) and os.path.getsize(words_path) > 2:
+        try:
+            with open(words_path, 'r', encoding='utf-8') as wf:
+                existing = json.load(wf)
+            if isinstance(existing, list) and existing:
+                return len(existing)
+        except Exception:
+            pass
+    try:
+        dur = measure_audio_duration(audio_path)
+        if dur is None or dur <= 0.0:
+            tokens = re.sub(r'<[^>]+>', ' ', text).split()
+            if not tokens:
+                return 0
+            dur = round(max(0.3, len(tokens) * 0.32), 3)
+        timings = generate_estimated_word_timings(text, float(dur))
+        if timings:
+            atomic_write_json(words_path, timings, mode=0o600)
+            return len(timings)
+    except Exception:
+        pass
+    return 0
+
+
+def _load_engine_settings() -> Dict[str, str]:
+    """Load engine selection and voice settings safely from TTSSettingsStore."""
+    try:
+        st = TTSSettingsStore().load()
+        return {
+            'en_engine': str(st.get('en_engine', 'auto') or 'auto').strip().lower(),
+            'kokoro_voice': str(st.get('kokoro_voice', 'af_heart') or 'af_heart').strip(),
+            'kokoro_model_path': str(st.get('kokoro_model_path', '') or '').strip(),
+            'supertonic_voice': str(st.get('supertonic_voice', 'F1') or 'F1').strip(),
+        }
+    except Exception:
+        return {
+            'en_engine': 'auto',
+            'kokoro_voice': 'af_heart',
+            'kokoro_model_path': '',
+            'supertonic_voice': 'F1',
+        }
+
+
+def _compute_cache_voice_key(
+    norm_lang: str,
+    norm_voice: str,
+    en_engine: str,
+    kokoro_voice: str,
+    supertonic_voice: str,
+) -> str:
+    """Compute canonical cache voice key matching the selected synthesis engine."""
+    if norm_lang == 'en' and en_engine == 'kokoro':
+        return f'kokoro:{kokoro_voice}'
+    if en_engine == 'supertonic':
+        return f'supertonic:{supertonic_voice}:{norm_lang}'
+    return norm_voice
+
+
+def is_supertonic_available() -> bool:
+    """Return True if the `supertonic` offline multilingual TTS package is importable."""
+    return importlib.util.find_spec('supertonic') is not None
+
+
+_SUPERTONIC_INSTANCE: Any = None
+
+
+def _synthesize_supertonic(
+    text: str,
+    output_path: str,
+    lang: str = 'en',
+    voice: str = 'F1',
+    speed: float = 1.0,
+) -> bool:
+    """
+    Synthesize text offline (EN / DE / AR) using Supertonic 3 (`supertonic.TTS`).
+    Writes a clean 16-bit PCM WAV file atomically to `output_path`.
+    """
+    global _SUPERTONIC_INSTANCE
+    if not text or not text.strip() or not is_supertonic_available():
+        return False
+    norm_lang = (lang or 'en').strip().lower()[:2]
+    if norm_lang not in ('en', 'de', 'ar'):
+        norm_lang = 'en'
+    clamped_speed = max(0.5, min(2.0, float(speed or 1.0)))
+    voice_name = (voice or 'F1').strip() or 'F1'
+
+    parent = os.path.dirname(os.path.abspath(output_path))
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    fd_tmp, tmp_wav = tempfile.mkstemp(prefix='.supertonic_', suffix='.wav', dir=parent)
+    os.close(fd_tmp)
+    try:
+        from supertonic import TTS  # type: ignore
+        import wave
+
+        if _SUPERTONIC_INSTANCE is None:
+            _SUPERTONIC_INSTANCE = TTS()
+
+        tts = _SUPERTONIC_INSTANCE
+        voice_style = None
+        if hasattr(tts, 'get_voice_style'):
+            try:
+                voice_style = tts.get_voice_style(voice_name=voice_name)
+            except TypeError:
+                try:
+                    voice_style = tts.get_voice_style(voice_name)
+                except Exception:
+                    voice_style = None
+
+        synth_fn = getattr(tts, 'synthesize', None) or getattr(tts, 'create', None)
+        if synth_fn is None:
+            return False
+
+        kwargs: Dict[str, Any] = {}
+        try:
+            sig = inspect.signature(synth_fn)
+            params = sig.parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            if 'voice_style' in params and voice_style is not None:
+                kwargs['voice_style'] = voice_style
+            elif 'voice' in params or has_var_kw:
+                kwargs['voice'] = voice_name
+            if 'lang' in params or has_var_kw:
+                kwargs['lang'] = norm_lang
+            elif 'language' in params:
+                kwargs['language'] = norm_lang
+            if 'speed' in params or has_var_kw:
+                kwargs['speed'] = clamped_speed
+        except (TypeError, ValueError):
+            kwargs = {'lang': norm_lang, 'voice': voice_name, 'speed': clamped_speed}
+
+        result = synth_fn(text, **kwargs)
+        sample_rate = int(getattr(tts, 'sample_rate', 24000) or 24000)
+        if isinstance(result, tuple) and len(result) >= 2:
+            samples, second = result[0], result[1]
+            if isinstance(second, (int, float)) and second >= 8000:
+                sample_rate = int(second)
+        else:
+            samples = result
+
+        if isinstance(samples, (bytes, bytearray)):
+            raw_bytes = bytes(samples)
+            if raw_bytes.startswith(b'RIFF'):
+                with open(tmp_wav, 'wb') as wf_raw:
+                    wf_raw.write(raw_bytes)
+            else:
+                with wave.open(tmp_wav, 'wb') as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(sample_rate)
+                    wf.writeframes(raw_bytes)
+        else:
+            import numpy as np  # type: ignore
+            arr = np.asarray(samples, dtype=np.float32).reshape(-1)
+            if arr.size == 0:
+                return False
+            pcm = np.clip(arr, -1.0, 1.0)
+            pcm16 = (pcm * 32767.0).astype(np.int16).tobytes()
+            with wave.open(tmp_wav, 'wb') as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sample_rate)
+                wf.writeframes(pcm16)
+
+        os.replace(tmp_wav, output_path)
+        return os.path.isfile(output_path) and os.path.getsize(output_path) > 128
+    except Exception:
+        return False
+    finally:
+        if os.path.exists(tmp_wav):
+            try:
+                os.unlink(tmp_wav)
+            except OSError:
+                pass
+
+
 def is_kokoro_available(explicit_path: str = '') -> bool:
     """Return True if `kokoro_onnx` is importable and Kokoro-82M model files exist."""
-    import importlib.util
     if importlib.util.find_spec('kokoro_onnx') is None:
         return False
     return find_kokoro_model_files(explicit_path) is not None
@@ -587,9 +907,19 @@ async def synthesize_segment_async(
     parent = os.path.dirname(os.path.abspath(output_path))
     os.makedirs(parent, mode=0o700, exist_ok=True)
 
+    # Load engine settings BEFORE SHA256 cache lookup so cache key matches the selected engine
+    eng_cfg = _load_engine_settings()
+    en_engine = eng_cfg['en_engine']
+    kokoro_voice = eng_cfg['kokoro_voice']
+    kokoro_model_path = eng_cfg['kokoro_model_path']
+    supertonic_voice = eng_cfg['supertonic_voice']
+    cache_voice_key = _compute_cache_voice_key(
+        norm_lang, norm_voice, en_engine, kokoro_voice, supertonic_voice
+    )
+
     # 1. Fast Cache Lookup (SHA256 Content-Addressed LRU Cache)
     if use_cache:
-        cpath = get_audio_cache_path(text, norm_voice, norm_rate, norm_pitch)
+        cpath = get_audio_cache_path(text, cache_voice_key, norm_rate, norm_pitch)
         if os.path.isfile(cpath) and os.path.getsize(cpath) > 128:
             try:
                 with open(cpath, 'rb') as cf:
@@ -605,7 +935,7 @@ async def synthesize_segment_async(
                 words_cnt = 0
                 if os.path.isfile(cwords):
                     owords = os.path.splitext(output_path)[0] + '.words.json'
-                    shutil.copyfile(cwords, owords)
+                    _atomic_cache_write(cwords, owords)
                     try:
                         with open(cwords, 'r', encoding='utf-8') as wf:
                             words_cnt = len(json.load(wf))
@@ -626,14 +956,6 @@ async def synthesize_segment_async(
     is_offline = (net_state == 'offline')
 
     # Item #18: First-class Kokoro-82M offline English engine (explicitly selected or offline auto-priority)
-    try:
-        _st = TTSSettingsStore().load()
-        en_engine = _st.get('en_engine', 'auto').lower()
-        kokoro_voice = _st.get('kokoro_voice', 'af_heart')
-        kokoro_model_path = _st.get('kokoro_model_path', '')
-    except Exception:
-        en_engine, kokoro_voice, kokoro_model_path = 'auto', 'af_heart', ''
-
     if norm_lang == 'en' and (en_engine == 'kokoro' or (is_offline and en_engine == 'auto')):
         if is_kokoro_available(kokoro_model_path):
             loop = asyncio.get_running_loop()
@@ -647,17 +969,51 @@ async def synthesize_segment_async(
                 kokoro_model_path,
             )
             if ok_kokoro:
+                words_cnt = _ensure_offline_word_timings(text, output_path)
                 if use_cache:
-                    try:
-                        cpath = get_audio_cache_path(text, f'kokoro:{kokoro_voice}', norm_rate, norm_pitch)
-                        shutil.copyfile(output_path, cpath)
-                    except Exception:
-                        pass
+                    cpath = get_audio_cache_path(
+                        text,
+                        cache_voice_key if en_engine == 'kokoro' else f'kokoro:{kokoro_voice}',
+                        norm_rate,
+                        norm_pitch,
+                    )
+                    _store_in_audio_cache(output_path, cpath)
                 return {
                     'ok': True,
                     'engine': 'kokoro',
                     'bytes': os.path.getsize(output_path),
-                    'words': 0,
+                    'words': words_cnt,
+                    'cached': False,
+                }
+
+    # Supertonic 3 offline multilingual engine (EN / DE / AR): explicitly selected or offline auto-priority
+    if norm_lang in ('en', 'de', 'ar') and (en_engine == 'supertonic' or (is_offline and en_engine == 'auto')):
+        if is_supertonic_available():
+            loop = asyncio.get_running_loop()
+            ok_supertonic = await loop.run_in_executor(
+                None,
+                _synthesize_supertonic,
+                text,
+                output_path,
+                norm_lang,
+                supertonic_voice,
+                speed_multiplier,
+            )
+            if ok_supertonic:
+                words_cnt = _ensure_offline_word_timings(text, output_path)
+                if use_cache:
+                    cpath = get_audio_cache_path(
+                        text,
+                        cache_voice_key if en_engine == 'supertonic' else f'supertonic:{supertonic_voice}:{norm_lang}',
+                        norm_rate,
+                        norm_pitch,
+                    )
+                    _store_in_audio_cache(output_path, cpath)
+                return {
+                    'ok': True,
+                    'engine': 'supertonic',
+                    'bytes': os.path.getsize(output_path),
+                    'words': words_cnt,
                     'cached': False,
                 }
 
@@ -706,31 +1062,10 @@ async def synthesize_segment_async(
                         except Exception:
                             pass
 
-                    # Store in SHA256 Audio Cache (with header checksum validation)
+                    # Store in SHA256 Audio Cache atomically (with header checksum validation)
                     if use_cache and os.path.isfile(output_path) and os.path.getsize(output_path) >= 256:
-                        try:
-                            with open(output_path, 'rb') as vf:
-                                hdr = vf.read(4)
-                            is_valid_audio = (
-                                hdr.startswith(b'ID3')
-                                or hdr.startswith(b'RIFF')
-                                or (len(hdr) >= 2 and hdr[0] == 0xFF and (hdr[1] & 0xE0) == 0xE0)
-                            )
-                            if is_valid_audio:
-                                cpath = get_audio_cache_path(text, norm_voice, norm_rate, norm_pitch)
-                                if read_bool_config('encrypt_audio_cache', False):
-                                    with open(output_path, 'rb') as src_f:
-                                        raw_audio = src_f.read()
-                                    enc_audio = encrypt_audio_data(raw_audio)
-                                    with open(cpath, 'wb') as dst_f:
-                                        dst_f.write(enc_audio)
-                                else:
-                                    shutil.copyfile(output_path, cpath)
-                                words_path = os.path.splitext(output_path)[0] + '.words.json'
-                                if os.path.isfile(words_path):
-                                    shutil.copyfile(words_path, os.path.splitext(cpath)[0] + '.words.json')
-                        except Exception:
-                            pass
+                        cpath = get_audio_cache_path(text, cache_voice_key, norm_rate, norm_pitch)
+                        _store_in_audio_cache(output_path, cpath, validate_header=True)
 
                     return {
                         'ok': True,
@@ -767,23 +1102,12 @@ async def synthesize_segment_async(
         piper_model,
     )
     if piper_ok and os.path.isfile(output_path) and os.path.getsize(output_path) > 128:
-        words_path = os.path.splitext(output_path)[0] + '.words.json'
-        try:
-            tokens = text.split()
-            if tokens:
-                step = 0.32
-                piper_words = [
-                    {'word': tok, 'start': round(i * step, 3), 'end': round((i + 1) * step, 3)}
-                    for i, tok in enumerate(tokens)
-                ]
-                from tts_text_processor import atomic_write_json
-                atomic_write_json(words_path, piper_words, mode=0o600)
-        except Exception:
-            pass
+        words_cnt = _ensure_offline_word_timings(text, output_path)
         return {
             'ok': True,
             'engine': 'piper',
             'bytes': os.path.getsize(output_path),
+            'words': words_cnt,
         }
 
     return {'ok': False, 'error': last_err or 'synthesis_failed'}
@@ -834,6 +1158,14 @@ class AsyncSynthServer:
         self._last_synth_time: float = time.time()
         self._keepalive_task: Optional[asyncio.Task] = None
 
+    @property
+    def _stream_token(self) -> str:
+        return self._stream_nonce
+
+    @_stream_token.setter
+    def _stream_token(self, value: str) -> None:
+        self._stream_nonce = str(value)
+
     async def _send_http_error(self, writer: asyncio.StreamWriter, status: str, msg: str) -> None:
         body = msg.encode('utf-8')
         hdr = (
@@ -845,54 +1177,201 @@ class AsyncSynthServer:
         writer.write(hdr + body)
         await writer.drain()
 
+    async def _handle_openai_speech(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: Dict[str, str],
+        qs: Dict[str, List[str]],
+    ) -> None:
+        """
+        Local OpenAI-compatible `POST /v1/audio/speech` endpoint (bound strictly to 127.0.0.1).
+        Accepts JSON `{"model": "...", "input": "text", "voice": "...", "speed": 1.0, "response_format": "mp3"}`
+        authenticated via `Authorization: Bearer <token>` or `token` query parameter.
+        """
+        auth_hdr = headers.get('authorization', '').strip()
+        req_auth = ''
+        if auth_hdr.lower().startswith('bearer '):
+            req_auth = auth_hdr[7:].strip()
+        if not req_auth:
+            req_auth = (qs.get('token') or [''])[0]
+        if not req_auth or not hmac.compare_digest(req_auth, self._stream_token):
+            await self._send_http_error(writer, '401 Unauthorized', 'Invalid bearer auth')
+            return
+
+        cl_raw = headers.get('content-length', '').strip()
+        if not cl_raw.isdigit():
+            await self._send_http_error(writer, '400 Bad Request', 'Missing or invalid Content-Length')
+            return
+        content_length = int(cl_raw)
+        if content_length <= 0 or content_length > self.MAX_MESSAGE_BYTES:
+            await self._send_http_error(writer, '413 Payload Too Large', 'Invalid request body size')
+            return
+
+        try:
+            raw_body = await asyncio.wait_for(reader.readexactly(content_length), timeout=5.0)
+            payload = json.loads(raw_body.decode('utf-8'))
+        except Exception:
+            await self._send_http_error(writer, '400 Bad Request', 'Invalid JSON body')
+            return
+
+        if not isinstance(payload, dict):
+            await self._send_http_error(writer, '400 Bad Request', 'JSON object required')
+            return
+
+        input_text = str(payload.get('input') or '').strip()
+        if not input_text:
+            await self._send_http_error(writer, '400 Bad Request', 'Missing input text')
+            return
+
+        openai_voice_map = {
+            'alloy': 'en-US-AriaNeural',
+            'echo': 'en-US-GuyNeural',
+            'fable': 'en-GB-SoniaNeural',
+            'onyx': 'en-US-ChristopherNeural',
+            'nova': 'en-US-JennyNeural',
+            'shimmer': 'en-US-MichelleNeural',
+        }
+        voice_in = str(payload.get('voice') or 'onyx').strip()
+        resolved_voice = openai_voice_map.get(voice_in.lower(), voice_in or 'en-US-ChristopherNeural')
+
+        try:
+            speed = float(payload.get('speed', 1.0) or 1.0)
+        except (TypeError, ValueError):
+            speed = 1.0
+        speed = max(0.25, min(4.0, speed))
+        rate_pct = int(round((speed - 1.0) * 100))
+        rate_str = _format_rate_str(f'{rate_pct:+d}%')
+
+        response_format = str(payload.get('response_format') or 'mp3').strip().lower()
+        lang_hint = str(payload.get('lang') or '').strip().lower()
+        if lang_hint in ('en', 'de', 'ar'):
+            lang = lang_hint
+        elif resolved_voice.lower().startswith('ar-'):
+            lang = 'ar'
+        elif resolved_voice.lower().startswith('de-'):
+            lang = 'de'
+        else:
+            lang = 'en'
+
+        tmp_dir = get_runtime_dir()
+        os.makedirs(tmp_dir, mode=0o700, exist_ok=True)
+        suffix = '.wav' if response_format == 'wav' else '.mp3'
+        fd_tmp, tmp_out = tempfile.mkstemp(prefix='.openai_tts_', suffix=suffix, dir=tmp_dir)
+        os.close(fd_tmp)
+        try:
+            res = await synthesize_segment_async(
+                text=input_text,
+                voice=resolved_voice,
+                rate=rate_str,
+                pitch='+0Hz',
+                output_path=tmp_out,
+                lang=lang,
+                use_cache=True,
+                speed_multiplier=speed,
+            )
+            if not res.get('ok') or not os.path.isfile(tmp_out) or os.path.getsize(tmp_out) <= 128:
+                await self._send_http_error(writer, '502 Bad Gateway', str(res.get('error', 'Synthesis failed')))
+                return
+            with open(tmp_out, 'rb') as af:
+                audio_bytes = af.read()
+            ctype = 'audio/wav' if response_format == 'wav' else 'audio/mpeg'
+            hdr = (
+                f'HTTP/1.1 200 OK\r\n'
+                f'Content-Type: {ctype}\r\n'
+                f'Content-Length: {len(audio_bytes)}\r\n'
+                f'Cache-Control: no-store\r\n'
+                f'Connection: close\r\n\r\n'
+            ).encode('ascii')
+            writer.write(hdr + audio_bytes)
+            await writer.drain()
+            self._last_synth_time = time.time()
+        finally:
+            for p in (tmp_out, os.path.splitext(tmp_out)[0] + '.words.json'):
+                if os.path.exists(p):
+                    try:
+                        os.unlink(p)
+                    except OSError:
+                        pass
+
     async def _handle_http_stream(
         self,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
         """
-        Authenticated localhost HTTP/1.1 chunked audio streaming endpoint for mpv.
-        GET /stream?auth=<nonce>&workdir=<path>&idx=<N>&pitch=<+0Hz>
-        Pipes Edge TTS audio frames straight into mpv as they arrive (~120ms first sound)
-        while simultaneously teeing bytes to seg_XXX.mp3 and SHA256 cache on disk.
+        Authenticated localhost HTTP/1.1 chunked audio streaming endpoint for mpv
+        and OpenAI-compatible `POST /v1/audio/speech` endpoint.
+        GET /stream?<auth>&workdir=<path>&idx=<N>&pitch=<+0Hz>
+        Pipes Edge TTS or local neural audio frames straight into mpv while
+        simultaneously teeing bytes to seg_XXX.mp3 and SHA256 cache on disk.
         """
         try:
             req_line = await asyncio.wait_for(reader.readline(), timeout=3.0)
             if not req_line:
                 return
             parts = req_line.decode('ascii', errors='ignore').strip().split(' ')
-            if len(parts) < 2 or parts[0] != 'GET':
-                await self._send_http_error(writer, '405 Method Not Allowed', 'Only GET supported')
+            if len(parts) < 2:
+                await self._send_http_error(writer, '400 Bad Request', 'Malformed request line')
                 return
 
-            # Drain remaining request headers cleanly
+            method = parts[0].upper()
+            parsed = urllib.parse.urlparse(parts[1])
+            qs = urllib.parse.parse_qs(parsed.query)
+
+            # Read request headers cleanly
+            headers: Dict[str, str] = {}
             for _ in range(64):
                 hline = await asyncio.wait_for(reader.readline(), timeout=2.0)
                 if not hline or hline in (b'\r\n', b'\n'):
                     break
+                decoded = hline.decode('latin-1', errors='ignore').strip()
+                if ':' in decoded:
+                    hk, hv = decoded.split(':', 1)
+                    headers[hk.strip().lower()] = hv.strip()
 
-            parsed = urllib.parse.urlparse(parts[1])
+            # Route 1: OpenAI-compatible POST /v1/audio/speech
+            if parsed.path == '/v1/audio/speech':
+                if method != 'POST':
+                    await self._send_http_error(writer, '405 Method Not Allowed', 'Only POST supported')
+                    return
+                await self._handle_openai_speech(reader, writer, headers, qs)
+                return
+
+            if method != 'GET':
+                await self._send_http_error(writer, '405 Method Not Allowed', 'Only GET supported')
+                return
+
             if parsed.path != '/stream':
                 await self._send_http_error(writer, '404 Not Found', 'Not found')
                 return
 
-            qs = urllib.parse.parse_qs(parsed.query)
             req_nonce = (qs.get('token') or [''])[0]
             if not req_nonce or not hmac.compare_digest(req_nonce, self._stream_nonce):
                 await self._send_http_error(writer, '403 Forbidden', 'Invalid stream token')
                 return
 
-            workdir = os.path.realpath((qs.get('workdir') or [''])[0])
+            workdir_raw = (qs.get('workdir') or [''])[0]
+            workdir = os.path.realpath(workdir_raw) if workdir_raw else ''
             idx_raw = (qs.get('idx') or ['0'])[0]
             pitch_raw = (qs.get('pitch') or ['+0Hz'])[0]
             if not idx_raw.isdigit() or not workdir or not os.path.isdir(workdir):
                 await self._send_http_error(writer, '400 Bad Request', 'Invalid workdir or idx')
                 return
 
-            # Restrict allowed workdir roots to runtime dir or /tmp to prevent arbitrary reads
+            # Restrict allowed workdir roots to runtime dir or /tmp using os.path.commonpath
+            workdir_real = os.path.realpath(workdir)
             rdir_real = os.path.realpath(get_runtime_dir())
             tmp_real = os.path.realpath(tempfile.gettempdir())
-            if not (workdir.startswith(rdir_real) or workdir.startswith(tmp_real)):
+            allowed_workdir = False
+            for allowed_root in (rdir_real, tmp_real):
+                try:
+                    if os.path.commonpath([workdir_real, allowed_root]) == allowed_root:
+                        allowed_workdir = True
+                        break
+                except ValueError:
+                    continue
+            if not allowed_workdir:
                 await self._send_http_error(writer, '403 Forbidden', 'Disallowed workdir')
                 return
 
@@ -912,13 +1391,24 @@ class AsyncSynthServer:
                     return default
 
             seg_text = _rd('txt', '')
-            lang = _rd('lang', 'en') or 'en'
+            lang = (_rd('lang', 'en') or 'en').strip().lower()
+            if lang not in ('en', 'de', 'ar'):
+                lang = 'en'
             default_voice = {'ar': 'ar-SA-HamedNeural', 'de': 'de-DE-ConradNeural'}.get(lang, 'en-US-ChristopherNeural')
             voice = _rd('voice', default_voice) or default_voice
             rate = _format_rate_str(_rd('rate', '+0%') or '+0%')
             pitch = format_pitch_str(pitch_raw)
             audio_path = os.path.join(workdir, f'seg_{pad}.mp3')
             status_path = os.path.join(workdir, f'seg_{pad}.status')
+
+            eng_cfg = _load_engine_settings()
+            en_engine = eng_cfg['en_engine']
+            kokoro_voice = eng_cfg['kokoro_voice']
+            kokoro_model_path = eng_cfg['kokoro_model_path']
+            supertonic_voice = eng_cfg['supertonic_voice']
+            cache_voice_key = _compute_cache_voice_key(
+                lang, voice, en_engine, kokoro_voice, supertonic_voice
+            )
 
             # Fast path 1: Already synthesized on disk
             if os.path.isfile(audio_path) and os.path.getsize(audio_path) > 128:
@@ -935,7 +1425,7 @@ class AsyncSynthServer:
                 return
 
             # Fast path 2: SHA256 Audio Cache hit
-            cpath = get_audio_cache_path(seg_text, voice, rate, pitch)
+            cpath = get_audio_cache_path(seg_text, cache_voice_key, rate, pitch)
             if os.path.isfile(cpath) and os.path.getsize(cpath) > 128:
                 try:
                     with open(cpath, 'rb') as cf:
@@ -950,7 +1440,7 @@ class AsyncSynthServer:
                     write_segment_duration(audio_path)
                     cwords = os.path.splitext(cpath)[0] + '.words.json'
                     if os.path.isfile(cwords):
-                        shutil.copyfile(cwords, os.path.splitext(audio_path)[0] + '.words.json')
+                        _atomic_cache_write(cwords, os.path.splitext(audio_path)[0] + '.words.json')
                     _atomic_write_status(status_path, 'completed')
                     hdr = (
                         f'HTTP/1.1 200 OK\r\n'
@@ -964,15 +1454,56 @@ class AsyncSynthServer:
                 except Exception:
                     pass
 
-            # Live chunked streaming path: stream Edge TTS bytes straight into mpv while teeing to disk
+            # Live synthesis path: honor explicitly selected local neural engines before Edge TTS
             _atomic_write_status(status_path, 'processing')
             streamed_ok = False
             headers_sent = False
             fd_tmp, tmp_out = tempfile.mkstemp(prefix=f'.http_{pad}_', suffix='.mp3', dir=workdir)
             os.close(fd_tmp)
             try:
+                use_local_kokoro = (
+                    lang == 'en'
+                    and en_engine == 'kokoro'
+                    and is_kokoro_available(kokoro_model_path)
+                )
+                use_local_supertonic = (
+                    en_engine == 'supertonic'
+                    and lang in ('en', 'de', 'ar')
+                    and is_supertonic_available()
+                )
+                if use_local_kokoro or use_local_supertonic:
+                    loop = asyncio.get_running_loop()
+                    if use_local_kokoro:
+                        local_ok = await loop.run_in_executor(
+                            None, _synthesize_kokoro, seg_text, tmp_out, kokoro_voice, 1.0, kokoro_model_path
+                        )
+                    else:
+                        local_ok = await loop.run_in_executor(
+                            None, _synthesize_supertonic, seg_text, tmp_out, lang, supertonic_voice, 1.0
+                        )
+                    if local_ok and os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 128:
+                        os.replace(tmp_out, audio_path)
+                        write_segment_duration(audio_path)
+                        _ensure_offline_word_timings(seg_text, audio_path)
+                        _store_in_audio_cache(audio_path, cpath, validate_header=True)
+                        _atomic_write_status(status_path, 'completed')
+                        with open(audio_path, 'rb') as af:
+                            local_bytes = af.read()
+                        ctype = 'audio/wav' if local_bytes.startswith(b'RIFF') else 'audio/mpeg'
+                        hdr = (
+                            f'HTTP/1.1 200 OK\r\n'
+                            f'Content-Type: {ctype}\r\n'
+                            f'Content-Length: {len(local_bytes)}\r\n'
+                            f'Cache-Control: no-store\r\n'
+                            f'Connection: close\r\n\r\n'
+                        ).encode('ascii')
+                        writer.write(hdr + local_bytes)
+                        await writer.drain()
+                        self._last_synth_time = time.time()
+                        streamed_ok = True
+
                 net_state = get_network_connectivity_state()
-                if net_state != 'offline' and _ensure_edge_tts_importable():
+                if not streamed_ok and net_state != 'offline' and _ensure_edge_tts_importable():
                     import edge_tts
                     clean_text = re.sub(r'<break[^>]*>', ', ', seg_text)
                     clean_text = re.sub(r'<[^>]+>', '', clean_text)
@@ -1032,25 +1563,13 @@ class AsyncSynthServer:
                                 atomic_write_json(os.path.splitext(audio_path)[0] + '.words.json', words, mode=0o600)
                             except Exception:
                                 pass
-                        # Store in SHA256 cache
-                        try:
-                            if read_bool_config('encrypt_audio_cache', False):
-                                with open(audio_path, 'rb') as sf:
-                                    enc = encrypt_audio_data(sf.read())
-                                with open(cpath, 'wb') as df:
-                                    df.write(enc)
-                            else:
-                                shutil.copyfile(audio_path, cpath)
-                            wpath = os.path.splitext(audio_path)[0] + '.words.json'
-                            if os.path.isfile(wpath):
-                                shutil.copyfile(wpath, os.path.splitext(cpath)[0] + '.words.json')
-                        except Exception:
-                            pass
+                        # Store in SHA256 cache atomically
+                        _store_in_audio_cache(audio_path, cpath, validate_header=True)
                         _atomic_write_status(status_path, 'completed')
                         self._last_synth_time = time.time()
                         streamed_ok = True
 
-                # Fallback to offline Piper / espeak-ng if Edge TTS stream failed before headers
+                # Fallback to offline Kokoro / Supertonic / Piper / espeak-ng if Edge TTS stream failed before headers
                 if not streamed_ok and not headers_sent:
                     res = await synthesize_segment_async(
                         text=seg_text,
@@ -1065,14 +1584,23 @@ class AsyncSynthServer:
                         loop = asyncio.get_running_loop()
                         await loop.run_in_executor(None, _synthesize_espeak_fallback, seg_text, tmp_out, lang)
                     if os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 128:
+                        tmp_words = os.path.splitext(tmp_out)[0] + '.words.json'
+                        dst_words = os.path.splitext(audio_path)[0] + '.words.json'
+                        if os.path.isfile(tmp_words):
+                            try:
+                                os.replace(tmp_words, dst_words)
+                            except OSError:
+                                pass
                         os.replace(tmp_out, audio_path)
                         write_segment_duration(audio_path)
+                        _ensure_offline_word_timings(seg_text, audio_path)
                         _atomic_write_status(status_path, 'completed')
                         with open(audio_path, 'rb') as af:
                             fb_bytes = af.read()
+                        ctype = 'audio/wav' if fb_bytes.startswith(b'RIFF') else 'audio/mpeg'
                         hdr = (
                             f'HTTP/1.1 200 OK\r\n'
-                            f'Content-Type: audio/mpeg\r\n'
+                            f'Content-Type: {ctype}\r\n'
                             f'Content-Length: {len(fb_bytes)}\r\n'
                             f'Connection: close\r\n\r\n'
                         ).encode('ascii')
@@ -1372,7 +1900,7 @@ def _synthesize_espeak_fallback(text: str, output_path: str, lang: str = 'en') -
     os.close(fd_mp3)
     try:
         proc = subprocess.run(
-            [espeak, '-v', lang or 'en', '-w', tmp_wav, text],
+            [espeak, '-v', lang or 'en', '-w', tmp_wav, '--', text],
             capture_output=True,
             timeout=15.0,
         )
@@ -1581,10 +2109,12 @@ async def stream_workdir_async(
                 err_msg = str(res.get('error', '')) if isinstance(res, dict) else ''
 
                 # Last-resort offline espeak-ng fallback
+                used_espeak = False
                 if (not ok or not os.path.isfile(tmp_audio) or os.path.getsize(tmp_audio) <= 128) and espeak_fallback and not _is_interrupted():
                     loop = asyncio.get_running_loop()
                     if await loop.run_in_executor(None, _synthesize_espeak_fallback, info['text'], tmp_audio, info['lang']):
                         ok = True
+                        used_espeak = True
                         err_msg = ''
 
             if ok and os.path.isfile(tmp_audio) and os.path.getsize(tmp_audio) > 128:
@@ -1597,6 +2127,8 @@ async def stream_workdir_async(
                         pass
                 os.replace(tmp_audio, audio_path)
                 write_segment_duration(audio_path)
+                if synth_fn is None and (used_espeak or not os.path.isfile(dst_words)):
+                    _ensure_offline_word_timings(info['text'], audio_path)
                 _atomic_write_status(status_path, 'completed')
                 completed.add(idx)
                 failed.discard(idx)
@@ -1631,12 +2163,20 @@ async def stream_workdir_async(
 
     # Phase 0: Instant materialization for any already-cached chunks (zero network cost)
     if use_cache and synth_fn is None:
+        eng_cfg = _load_engine_settings()
         for idx in list(pending):
             if _is_interrupted():
                 break
             info = _load_seg_info(idx)
             norm_rate = _format_rate_str(info['rate']) if info['rate'] else '+0%'
-            cpath = get_audio_cache_path(info['text'], info['voice'], norm_rate, norm_pitch)
+            cache_vk = _compute_cache_voice_key(
+                info['lang'],
+                info['voice'],
+                eng_cfg['en_engine'],
+                eng_cfg['kokoro_voice'],
+                eng_cfg['supertonic_voice'],
+            )
+            cpath = get_audio_cache_path(info['text'], cache_vk, norm_rate, norm_pitch)
             if os.path.isfile(cpath) and os.path.getsize(cpath) > 128:
                 try:
                     with open(cpath, 'rb') as cf:
@@ -1654,7 +2194,7 @@ async def stream_workdir_async(
                     write_segment_duration(info['audio'])
                     cwords = os.path.splitext(cpath)[0] + '.words.json'
                     if os.path.isfile(cwords):
-                        shutil.copyfile(cwords, os.path.splitext(info['audio'])[0] + '.words.json')
+                        _atomic_cache_write(cwords, os.path.splitext(info['audio'])[0] + '.words.json')
                     _atomic_write_status(info['status'], 'completed')
                     completed.add(idx)
                     pending.remove(idx)

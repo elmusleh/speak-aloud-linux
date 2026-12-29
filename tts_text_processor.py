@@ -12,6 +12,10 @@ Combines:
 
 import argparse
 import datetime
+try:
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None
 import glob
 import hashlib
 import json
@@ -367,24 +371,123 @@ def prune_runtime_dir(max_age_hours: int = 24) -> int:
     return pruned
 
 
-def load_queue() -> List[Dict[str, Any]]:
-    """Load playback queue items from $RUNTIME_DIR/queue.json."""
-    path = get_queue_path()
-    if os.path.exists(path):
+def _default_queue_state() -> Dict[str, Any]:
+    return {
+        'items': [],
+        'current_index': -1,
+        'is_playing': False,
+        'loop': False,
+    }
+
+
+def _normalize_queue_state(data: Any) -> Dict[str, Any]:
+    state = _default_queue_state()
+    if isinstance(data, list):
+        state['items'] = data
+        return state
+    if isinstance(data, dict):
+        items = data.get('items')
+        state['items'] = items if isinstance(items, list) else []
         try:
-            with open(path, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-            if isinstance(data, list):
-                return data
-        except Exception:
-            pass
-    return []
+            state['current_index'] = int(data.get('current_index', -1))
+        except (TypeError, ValueError):
+            state['current_index'] = -1
+        state['is_playing'] = bool(data.get('is_playing', False))
+        state['loop'] = bool(data.get('loop', False))
+    return state
+
+
+def _get_queue_lock_path() -> str:
+    return get_queue_path() + '.lock'
+
+
+def load_queue_state() -> Dict[str, Any]:
+    """Load full playback queue state dict from $RUNTIME_DIR/queue.json (supports legacy list schema)."""
+    path = get_queue_path()
+    lock_path = _get_queue_lock_path()
+    if not os.path.exists(path):
+        return _default_queue_state()
+    lock_f = None
+    try:
+        if fcntl is not None:
+            os.makedirs(os.path.dirname(lock_path), mode=0o700, exist_ok=True)
+            lock_f = open(lock_path, 'a+', encoding='utf-8')
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_SH)
+        with open(path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        return _normalize_queue_state(data)
+    except Exception:
+        return _default_queue_state()
+    finally:
+        if lock_f is not None:
+            try:
+                fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                lock_f.close()
+            except OSError:
+                pass
+
+
+def save_queue_state(state: Dict[str, Any]) -> None:
+    """Atomically persist full playback queue state dict to $RUNTIME_DIR/queue.json under flock."""
+    path = get_queue_path()
+    lock_path = _get_queue_lock_path()
+    payload = _normalize_queue_state(state)
+    lock_f = None
+    try:
+        if fcntl is not None:
+            os.makedirs(os.path.dirname(lock_path), mode=0o700, exist_ok=True)
+            lock_f = open(lock_path, 'a+', encoding='utf-8')
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        atomic_write_json(path, payload, mode=0o600)
+    finally:
+        if lock_f is not None:
+            try:
+                fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                lock_f.close()
+            except OSError:
+                pass
+
+
+def load_queue() -> List[Dict[str, Any]]:
+    """Load playback queue items from $RUNTIME_DIR/queue.json (supports dict & legacy list schemas)."""
+    return load_queue_state()['items']
 
 
 def save_queue(items: List[Dict[str, Any]]) -> None:
-    """Atomically persist playback queue items to $RUNTIME_DIR/queue.json."""
+    """Atomically persist playback queue items to $RUNTIME_DIR/queue.json while preserving dict metadata."""
     path = get_queue_path()
-    atomic_write_json(path, items, mode=0o600)
+    lock_path = _get_queue_lock_path()
+    lock_f = None
+    try:
+        if fcntl is not None:
+            os.makedirs(os.path.dirname(lock_path), mode=0o700, exist_ok=True)
+            lock_f = open(lock_path, 'a+', encoding='utf-8')
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        existing = _default_queue_state()
+        if os.path.exists(path):
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    existing = _normalize_queue_state(json.load(f))
+            except Exception:
+                existing = _default_queue_state()
+        existing['items'] = list(items) if isinstance(items, list) else []
+        atomic_write_json(path, existing, mode=0o600)
+    finally:
+        if lock_f is not None:
+            try:
+                fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                lock_f.close()
+            except OSError:
+                pass
 
 
 def get_keyring_api_key() -> Optional[str]:
@@ -968,9 +1071,14 @@ class TTSSettingsStore:
         'filter_markdown': 'yes',
         'filter_urls': 'yes',
         'skip_code': 'no',
+        'code_block_mode': 'read',
+        'skip_citations': 'no',
+        'skip_footnotes_captions': 'no',
+        'pdf_margin_crop_pct': '0',
         'replace_symbols': 'yes',
         'use_lexicon': 'yes',
         'pause_punctuation': 'no',
+        'pause_pacing': 'natural',
         'pause_delay': '150',
         'translate_enabled': 'no',
         'translate_to': 'en',
@@ -981,8 +1089,11 @@ class TTSSettingsStore:
         'piper_model_de': '',
         'piper_model_ar': '',
         'en_engine': 'auto',
+        'supertonic_voice': 'F1',
         'kokoro_voice': 'af_heart',
         'kokoro_model_path': '',
+        'openai_api_enabled': 'no',
+        'openai_api_port': '8880',
         'duck_background_audio': 'no',
         'duck_volume_percent': '40',
         'ui_theme': 'auto',
@@ -1104,9 +1215,22 @@ class TTSSettingsStore:
             'filter_markdown': _norm_yes_no(src.get('filter_markdown'), True),
             'filter_urls': _norm_yes_no(src.get('filter_urls'), True),
             'skip_code': _norm_yes_no(src.get('skip_code'), False),
+            'code_block_mode': (
+                _sanitize_str(src.get('code_block_mode'), 16, 'read').lower()
+                if _sanitize_str(src.get('code_block_mode'), 16, 'read').lower() in ('read', 'announce', 'skip')
+                else 'read'
+            ),
+            'skip_citations': _norm_yes_no(src.get('skip_citations'), False),
+            'skip_footnotes_captions': _norm_yes_no(src.get('skip_footnotes_captions'), False),
+            'pdf_margin_crop_pct': str(_parse_int_clamped(src.get('pdf_margin_crop_pct'), 0, 25, 0)),
             'replace_symbols': _norm_yes_no(src.get('replace_symbols'), True),
             'use_lexicon': _norm_yes_no(src.get('use_lexicon'), True),
             'pause_punctuation': _norm_yes_no(src.get('pause_punctuation'), False),
+            'pause_pacing': (
+                _sanitize_str(src.get('pause_pacing'), 16, 'natural').lower()
+                if _sanitize_str(src.get('pause_pacing'), 16, 'natural').lower() in ('tight', 'natural', 'relaxed')
+                else 'natural'
+            ),
             'pause_delay': str(_parse_int_clamped(src.get('pause_delay'), 0, 2000, 150)),
             'translate_enabled': _norm_yes_no(src.get('translate_enabled'), False),
             'translate_to': trans_to,
@@ -1118,11 +1242,14 @@ class TTSSettingsStore:
             'piper_model_ar': _sanitize_str(src.get('piper_model_ar'), 512, ''),
             'en_engine': (
                 _sanitize_str(src.get('en_engine'), 16, 'auto').lower()
-                if _sanitize_str(src.get('en_engine'), 16, 'auto').lower() in ('auto', 'edge', 'kokoro', 'piper')
+                if _sanitize_str(src.get('en_engine'), 16, 'auto').lower() in ('auto', 'edge', 'supertonic', 'kokoro', 'piper')
                 else 'auto'
             ),
+            'supertonic_voice': _sanitize_str(src.get('supertonic_voice'), 40, 'F1'),
             'kokoro_voice': _sanitize_str(src.get('kokoro_voice'), 40, 'af_heart'),
             'kokoro_model_path': _sanitize_str(src.get('kokoro_model_path'), 512, ''),
+            'openai_api_enabled': _norm_yes_no(src.get('openai_api_enabled'), False),
+            'openai_api_port': str(_parse_int_clamped(src.get('openai_api_port'), 1024, 65535, 8880)),
             'duck_background_audio': _norm_yes_no(src.get('duck_background_audio'), False),
             'duck_volume_percent': str(_parse_int_clamped(src.get('duck_volume_percent'), 5, 90, 40)),
             'ui_theme': ui_theme,
@@ -1185,7 +1312,7 @@ class TTSSettingsStore:
             'hud_view_mode': 'comfortable' if _sanitize_str(src.get('hud_view_mode'), 16, 'compact').lower() == 'comfortable' else 'compact',
             'subtitles_enabled': _norm_yes_no(src.get('subtitles_enabled'), False),
             'subtitles_position': _sanitize_str(src.get('subtitles_position'), 32, 'bottom_center').lower(),
-            'subtitles_font_size': str(_parse_int_clamped(src.get('subtitles_font_size'), 12, 32, 16)),
+            'subtitles_font_size': str(_parse_int_clamped(src.get('subtitles_font_size'), 10, 36, 16)),
             'subtitles_text_color': _sanitize_str(src.get('subtitles_text_color'), 16, '#FFFFFF'),
             'subtitles_bg_color': _sanitize_str(src.get('subtitles_bg_color'), 16, '#0A0C10'),
             'subtitles_bg_opacity': f"{_parse_float_clamped(src.get('subtitles_bg_opacity'), 0.10, 1.00, 0.85):.2f}",
@@ -1392,6 +1519,14 @@ def speakable_count(s: str) -> int:
     return sum(1 for ch in s if unicodedata.category(ch)[0] in ('L', 'N'))
 
 
+_TARGETED_MARKUP_TAG_RE = re.compile(
+    r'</?(?:break|speak|prosody|emphasis|say-as|phoneme|sub|voice|lang|mstts:[a-z-]+'
+    r'|p|br|div|span|a|img|h[1-6]|ul|ol|li|code|pre|strong|em|b|i|table|tr|td|th|script|style)'
+    r'(?:\s+[a-zA-Z_:][\w:.-]*(?:\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s"\'=<>`]+))?)*\s*/?>',
+    re.IGNORECASE,
+)
+
+
 def apply_adaptive_prosody(text: str) -> str:
     """
     Format parenthetical clauses and bracketed citations with natural punctuation boundaries
@@ -1401,8 +1536,8 @@ def apply_adaptive_prosody(text: str) -> str:
     if not text:
         return ''
 
-    # Clean any residual XML/SSML tags first so speech synthesis never reads markup aloud
-    clean = re.sub(r'<[^>]+>', ' ', text)
+    # Clean targeted HTML/SSML/XML tags while preserving code generics like List<String> or a<b && c>d
+    clean = _TARGETED_MARKUP_TAG_RE.sub(' ', text)
 
     def _wrap_parenthesis(m):
         content = m.group(1).strip()
@@ -1898,6 +2033,20 @@ def generate_system_diagnostics(config_dir: Optional[str] = None) -> str:
     return "\n".join(lines)
 
 
+_INLINE_NUM_CITATION_RE = re.compile(r'\s*\[\s*\d+(?:\s*[-–—,]\s*\d+)*\s*\]')
+_INLINE_AUTHOR_YEAR_CITATION_RE = re.compile(
+    r'\s*\(\s*[A-Z][A-Za-z\u00C0-\u024F\'-]+'
+    r'(?:\s+(?:et\s+al\.?|&|and)\s+[A-Z][A-Za-z\u00C0-\u024F\'-]+|\s+et\s+al\.?)?'
+    r'(?:,\s*|\s+)\d{4}[a-z]?'
+    r'(?:\s*;\s*[A-Z][A-Za-z\u00C0-\u024F\'-]+'
+    r'(?:\s+(?:et\s+al\.?|&|and)\s+[A-Z][A-Za-z\u00C0-\u024F\'-]+|\s+et\s+al\.?)?'
+    r'(?:,\s*|\s+)\d{4}[a-z]?)*\s*\)'
+)
+_FOOTNOTE_CAPTION_LINE_RE = re.compile(
+    r'(?im)^\s*(?:(?:Figure|Fig\.?|Table|Tab\.?)\s+\d+[a-zA-Z]?\s*[:.\-–—]?.*|Footnote(?:\s+\d+)?\s*[:.\-–—]?.*)$'
+)
+
+
 def clean_and_filter_text(
     text: str,
     filter_markdown: bool = True,
@@ -1909,6 +2058,9 @@ def clean_and_filter_text(
     max_chars: int = 20000,
     adaptive_prosody: bool = False,
     restore_ocr_punct: bool = False,
+    skip_citations: bool = False,
+    skip_footnotes_captions: bool = False,
+    code_block_mode: Optional[str] = None,
 ) -> str:
     """Clean control characters, markdown formatting, URLs, technical symbols, and lexicon aliases."""
     if not text:
@@ -1921,6 +2073,10 @@ def clean_and_filter_text(
     text = CTRL_CHARS_RE.sub('', text)
     text = text.translate(BIDI_TRANSLATE)
 
+    eff_code_mode = (code_block_mode or '').strip().lower()
+    if eff_code_mode not in ('read', 'announce', 'skip'):
+        eff_code_mode = 'skip' if filter_code else 'read'
+
     if filter_markdown:
         # Strip YAML frontmatter
         text = re.sub(r'^(?:---|\.\.\.)\n[\s\S]*?\n(?:---|\.\.\.)\n?', '', text)
@@ -1928,8 +2084,10 @@ def clean_and_filter_text(
         text = re.sub(r'<!--[\s\S]*?-->', ' ', text)
         text = re.sub(r'%%[\s\S]*?%%', ' ', text)
         # Fenced code blocks
-        if filter_code:
+        if eff_code_mode == 'skip':
             text = re.sub(r'```[\s\S]*?```', ' ', text)
+        elif eff_code_mode == 'announce':
+            text = re.sub(r'```[\s\S]*?```', '\nCode block.\n', text)
         else:
             text = re.sub(r'```[a-zA-Z0-9_-]*\n?', ' ', text)
         # Inline code backticks
@@ -1952,6 +2110,17 @@ def clean_and_filter_text(
         text = re.sub(r'(?m)^\s*>\s+', '', text)
         text = re.sub(r'(\*\*|__|~~)', '', text)
         text = re.sub(r'(?<!\w)\*([^\s*][^*]*?)\*(?!\w)', r'\1', text)
+    elif eff_code_mode == 'skip':
+        text = re.sub(r'```[\s\S]*?```', ' ', text)
+    elif eff_code_mode == 'announce':
+        text = re.sub(r'```[\s\S]*?```', '\nCode block.\n', text)
+
+    if skip_footnotes_captions:
+        text = _FOOTNOTE_CAPTION_LINE_RE.sub('', text)
+
+    if skip_citations:
+        text = _INLINE_NUM_CITATION_RE.sub('', text)
+        text = _INLINE_AUTHOR_YEAR_CITATION_RE.sub('', text)
 
     if filter_urls:
         text = re.sub(r'https?://\S+', ' ', text)
@@ -2220,13 +2389,21 @@ def classify_non_arabic_block(chunk: str):
     if not chunk:
         return []
 
-    sentences = [s.strip() for s in SENT_SPLIT_RE.split(chunk) if s.strip()]
-    if not sentences:
-        sentences = [chunk]
+    paragraphs = [p.strip() for p in re.split(r'\n{2,}', chunk) if p.strip()]
+    if not paragraphs:
+        paragraphs = [chunk]
+
+    sentences_with_para = []
+    for para_idx, para in enumerate(paragraphs):
+        para_sents = [s.strip() for s in SENT_SPLIT_RE.split(para) if s.strip()]
+        if not para_sents:
+            para_sents = [para]
+        for s in para_sents:
+            sentences_with_para.append((para_idx, s))
 
     # Pass 1: Score each sentence independently with confidence tags ('strong' vs 'weak')
     scored = []
-    for sent in sentences:
+    for para_idx, sent in sentences_with_para:
         # When evaluating host-sentence language, ignore multi-word quoted spans if enough
         # host text exists outside quotes so a long German quote doesn't flip the English host.
         eval_text = sent
@@ -2245,32 +2422,32 @@ def classify_non_arabic_block(chunk: str):
         if total == 0:
             # Keep pure digit/punctuation tokens separate so Pass 3 can attach
             # numbers (e.g. "2026.") directly to adjacent Arabic runs.
-            scored.append(('non_letter', 'en', sent))
+            scored.append(('non_letter', 'en', sent, para_idx))
             continue
 
         # Rule 1: Strong English lexical dominance (prevents 1-2 German words/names
         # like "Schrödinger", "München", "über", "Straße" from flipping an English sentence)
         if total >= 4 and en_hits >= 2 and en_hits >= (de_hits * 2) and (de_hits == 0 or en_hits >= de_hits + 2):
-            scored.append(('strong', 'en', sent))
+            scored.append(('strong', 'en', sent, para_idx))
             continue
 
         # Rule 2: Strong German lexical dominance (even if sentence contains English tech terms)
         if total >= 4 and de_hits >= 2 and de_hits >= (en_hits * 2) and (en_hits == 0 or de_hits >= en_hits + 2):
-            scored.append(('strong', 'de', sent))
+            scored.append(('strong', 'de', sent, para_idx))
             continue
 
         # Rule 3: Short sentences (< 4 words)
         if total < 4:
             if en_hits > 0 and de_hits == 0:
-                scored.append(('strong', 'en', sent))
+                scored.append(('strong', 'en', sent, para_idx))
             elif de_hits > 0 and en_hits == 0:
-                scored.append(('strong', 'de', sent))
+                scored.append(('strong', 'de', sent, para_idx))
             elif umlaut_w >= 1 and en_hits == 0:
                 # Single umlaut word with no English cues: weak DE if 1 word, strong DE if 2+ words/umlauts
                 conf = 'strong' if (umlaut_w >= 2 or (de_hits + weak_de) >= 1 or total >= 2) else 'weak'
-                scored.append((conf, 'de', sent))
+                scored.append((conf, 'de', sent, para_idx))
             else:
-                scored.append(('neutral', 'en', sent))
+                scored.append(('neutral', 'en', sent, para_idx))
             continue
 
         # Rule 4: Full sentence (>= 4 words) with mixed/subtle signals -> combine langdetect + lexical evidence
@@ -2284,7 +2461,7 @@ def classify_non_arabic_block(chunk: str):
             en_prob = next((p.prob for p in probs if p.lang == 'en'), 0.0)
         except Exception:
             fb = _fallback_detect(eval_text)
-            scored.append(('weak', fb, sent))
+            scored.append(('weak', fb, sent, para_idx))
             continue
 
         # Compute balanced German vs English composite score
@@ -2292,34 +2469,34 @@ def classify_non_arabic_block(chunk: str):
         # A single umlaut in a long English sentence is NOT German unless supported by DE grammar/langdetect
         has_de_grammar = (de_hits >= 1) or (de_hits == 0 and weak_de >= 2 and en_hits == 0)
         if en_hits >= 2 and en_hits > de_hits and de_prob < 0.85:
-            scored.append(('strong', 'en', sent))
+            scored.append(('strong', 'en', sent, para_idx))
         elif de_prob >= 0.75 and (has_de_grammar or umlaut_w >= 2) and en_hits <= de_hits:
-            scored.append(('strong', 'de', sent))
+            scored.append(('strong', 'de', sent, para_idx))
         elif de_prob >= 0.55 and de_hits >= 1 and umlaut_w >= 1 and en_hits == 0:
-            scored.append(('strong', 'de', sent))
+            scored.append(('strong', 'de', sent, para_idx))
         elif umlaut_ratio >= 0.35 and en_hits == 0 and en_prob < 0.50:
-            scored.append(('strong', 'de', sent))
+            scored.append(('strong', 'de', sent, para_idx))
         elif en_prob >= 0.65 and de_hits == 0:
-            scored.append(('strong', 'en', sent))
+            scored.append(('strong', 'en', sent, para_idx))
         else:
             # Ambiguous sentence -> lean on lexical balance
             if de_hits > en_hits and de_prob >= 0.45:
-                scored.append(('weak', 'de', sent))
+                scored.append(('weak', 'de', sent, para_idx))
             elif en_hits > de_hits:
-                scored.append(('weak', 'en', sent))
+                scored.append(('weak', 'en', sent, para_idx))
             else:
-                scored.append(('neutral', 'de' if (de_prob > en_prob and has_de_grammar) else 'en', sent))
+                scored.append(('neutral', 'de' if (de_prob > en_prob and has_de_grammar) else 'en', sent, para_idx))
 
     # Pass 2: Block-level context smoothing so neutral/single-word fragments
     # inherit the dominant language of surrounding sentences instead of flickering.
-    strong_en = sum(1 for c, l, _ in scored if c == 'strong' and l == 'en')
-    strong_de = sum(1 for c, l, _ in scored if c == 'strong' and l == 'de')
+    strong_en = sum(1 for c, l, _, _ in scored if c == 'strong' and l == 'en')
+    strong_de = sum(1 for c, l, _, _ in scored if c == 'strong' and l == 'de')
     dominant = 'de' if strong_de > strong_en else 'en'
 
     results = []
-    for idx, (conf, lang, sent) in enumerate(scored):
+    for idx, (conf, lang, sent, para_idx) in enumerate(scored):
         if conf == 'non_letter':
-            results.append(('__num__', sent))
+            results.append(('__num__', sent, para_idx))
             continue
         if conf == 'neutral':
             # Prefer immediate neighbor if strong, otherwise block dominant
@@ -2334,19 +2511,20 @@ def classify_non_arabic_block(chunk: str):
                 next_lang = scored[idx + 1][1] if (idx + 1 < len(scored) and scored[idx + 1][0] == 'strong') else dominant
                 if prev_lang == dominant and next_lang == dominant:
                     lang = dominant
-        results.append((lang, sent))
+        results.append((lang, sent, para_idx))
 
     merged = []
-    for lang, t in results:
+    for lang, t, para_idx in results:
         if lang == '__num__':
-            merged.append(('en', t))
+            merged.append(('en', t, para_idx))
             continue
         for sub_lang, sub_t in _split_inline_bilingual_quotes(lang, t):
             if merged and merged[-1][0] == sub_lang and not is_non_letter_chunk(merged[-1][1]):
-                merged[-1] = (sub_lang, merged[-1][1] + ' ' + sub_t)
+                sep = '\n\n' if para_idx != merged[-1][2] else ' '
+                merged[-1] = (sub_lang, merged[-1][1] + sep + sub_t, para_idx)
             else:
-                merged.append((sub_lang, sub_t))
-    return merged
+                merged.append((sub_lang, sub_t, para_idx))
+    return [(lang, t) for lang, t, _ in merged]
 
 
 def is_non_letter_chunk(s: str) -> bool:
@@ -2375,15 +2553,23 @@ def sanitize_for_voice(lang: str, text: str) -> str:
     )
 
 
+def _normalize_segment_whitespace(s: str) -> str:
+    """Collapse horizontal spaces while preserving \\n\\n paragraph breaks."""
+    s = re.sub(r'[ \t]+', ' ', s)
+    s = re.sub(r'[ \t]*\n{2,}[ \t]*', '\n\n', s)
+    s = re.sub(r'(?<!\n)\n(?!\n)', ' ', s)
+    return s.strip()
+
+
 def segment_by_language(text: str, source_lang: str = 'auto'):
     source_lang = (source_lang or 'auto').strip().lower()
     if source_lang not in ('en', 'ar', 'de'):
         source_lang = 'auto'
     if source_lang != 'auto':
-        cleaned = sanitize_for_voice(source_lang, text).strip()
+        cleaned = _normalize_segment_whitespace(sanitize_for_voice(source_lang, text))
         if speakable_count(cleaned) >= 2:
             return [(source_lang, cleaned)]
-        return [(source_lang, text.strip())] if speakable_count(text) >= 2 else []
+        return [(source_lang, _normalize_segment_whitespace(text))] if speakable_count(text) >= 2 else []
 
     # Pass 1: Arabic script runs
     raw_segs, last = [], 0
@@ -2450,14 +2636,14 @@ def segment_by_language(text: str, source_lang: str = 'auto'):
 
     sanitized = []
     for lang, chunk in merged:
-        cleaned = re.sub(r'\s+', ' ', sanitize_for_voice(lang, chunk)).strip()
+        cleaned = _normalize_segment_whitespace(sanitize_for_voice(lang, chunk))
         if cleaned and speakable_count(cleaned) >= 2:
             sanitized.append((lang, cleaned))
 
     if not sanitized and speakable_count(text) >= 2:
         try:
             from unidecode import unidecode
-            roman = re.sub(r'\s+', ' ', unidecode(text)).strip()
+            roman = _normalize_segment_whitespace(unidecode(text))
             if speakable_count(roman) >= 2:
                 sanitized = [('en', roman)]
         except Exception:
@@ -2524,7 +2710,12 @@ def _split_oversized_sentence(sent: str, max_len: int):
     return [p for p in pieces if speakable_count(p) >= 2]
 
 
-def compute_natural_pause_ms(chunk_text: str, is_paragraph_end: bool = False) -> int:
+def compute_natural_pause_ms(
+    chunk_text: str,
+    is_paragraph_end: bool = False,
+    pacing: str = 'natural',
+    speed: float = 1.0,
+) -> int:
     """
     Compute a natural human-like pause duration (in ms) after a speech chunk:
       - Paragraph boundary: 550ms
@@ -2532,20 +2723,34 @@ def compute_natural_pause_ms(chunk_text: str, is_paragraph_end: bool = False) ->
       - Exclamation mark (!): 350ms
       - Sentence period / colon (. / 。 / :): 280ms
       - Mid-sentence split (no terminal punctuation): 0ms (gapless continuation)
+    Applies pacing multiplier ('tight'=0.65, 'natural'=1.0, 'relaxed'=1.35)
+    and sub-linear speed scaling (1 / sqrt(speed)) when speed > 1.1.
     """
     txt = (chunk_text or '').strip().rstrip('"\')]}»”’')
     if not txt:
         return 0
     last = txt[-1]
     if is_paragraph_end:
-        return 550
-    if last in ('?', '؟'):
-        return 400
-    if last == '!':
-        return 350
-    if last in ('.', '。', ':', ';', '؛'):
-        return 280
-    return 0
+        base = 550
+    elif last in ('?', '؟'):
+        base = 400
+    elif last == '!':
+        base = 350
+    elif last in ('.', '。', ':', ';', '؛'):
+        base = 280
+    else:
+        return 0
+
+    pacing_key = (pacing or 'natural').strip().lower()
+    pacing_mult = {'tight': 0.65, 'natural': 1.0, 'relaxed': 1.35}.get(pacing_key, 1.0)
+    scaled = base * pacing_mult
+    try:
+        spd = float(speed)
+    except (TypeError, ValueError):
+        spd = 1.0
+    if spd > 1.1:
+        scaled = scaled / (spd ** 0.5)
+    return int(round(scaled))
 
 
 def split_into_chunks(
@@ -2657,9 +2862,28 @@ def process_and_write_segments(
     use_lexicon: bool = True,
     adaptive_prosody: bool = True,
     restore_ocr_punct: bool = False,
+    skip_citations: Optional[bool] = None,
+    skip_footnotes_captions: Optional[bool] = None,
+    code_block_mode: Optional[str] = None,
 ) -> int:
     os.makedirs(workdir, mode=0o700, exist_ok=True)
     ensure_runtime_symlinks()
+
+    settings_data = TTSSettingsStore().load()
+    eff_skip_citations = (
+        to_bool(settings_data.get('skip_citations', 'no'), False)
+        if skip_citations is None
+        else bool(skip_citations)
+    )
+    eff_skip_footnotes = (
+        to_bool(settings_data.get('skip_footnotes_captions', 'no'), False)
+        if skip_footnotes_captions is None
+        else bool(skip_footnotes_captions)
+    )
+    eff_code_mode = code_block_mode
+    if eff_code_mode is None:
+        cfg_mode = settings_data.get('code_block_mode', 'read')
+        eff_code_mode = 'skip' if (filter_code and cfg_mode == 'read') else cfg_mode
 
     cleaned_text = clean_and_filter_text(
         raw_text,
@@ -2670,6 +2894,9 @@ def process_and_write_segments(
         use_lexicon=use_lexicon,
         adaptive_prosody=adaptive_prosody,
         restore_ocr_punct=restore_ocr_punct,
+        skip_citations=eff_skip_citations,
+        skip_footnotes_captions=eff_skip_footnotes,
+        code_block_mode=eff_code_mode,
     )
 
     if speakable_count(cleaned_text) < 2:
@@ -2705,12 +2932,15 @@ def process_and_write_segments(
     para_tail_idx = 0
 
     manifest_chunks = []
-    settings_data = TTSSettingsStore().load()
+    pause_pacing = settings_data.get('pause_pacing', 'natural')
+    global_speed = _parse_float_clamped(settings_data.get('global_speed'), 0.5, 3.0, 1.0)
     for idx, (lang, chunk_text) in enumerate(chunks):
         pad = f'{idx:03d}'
         rate_key = f'rate_{lang}'
         seg_rate = settings_data.get(rate_key, settings_data.get('rate_en', '+0%'))
         rate_mult = parse_rate_multiplier(seg_rate)
+        lang_speed = _parse_float_clamped(settings_data.get(f'speed_{lang}'), 0.5, 3.0, 1.0)
+        eff_speed = max(0.5, global_speed * lang_speed * rate_mult)
 
         is_para_end = False
         if para_tail_idx < len(para_tails) and len(para_tails) > 1:
@@ -2718,7 +2948,16 @@ def process_and_write_segments(
             if tail and chunk_text.strip().endswith(tail):
                 is_para_end = True
                 para_tail_idx += 1
-        pause_ms = 0 if idx == len(chunks) - 1 else compute_natural_pause_ms(chunk_text, is_paragraph_end=is_para_end)
+        pause_ms = (
+            0
+            if idx == len(chunks) - 1
+            else compute_natural_pause_ms(
+                chunk_text,
+                is_paragraph_end=is_para_end,
+                pacing=pause_pacing,
+                speed=eff_speed,
+            )
+        )
 
         with open(os.path.join(workdir, f'seg_{pad}.txt'), 'w', encoding='utf-8') as f:
             f.write(chunk_text)
@@ -2987,6 +3226,7 @@ def assemble_full_mp3(
     work_dir: str,
     dest_path: str,
     expected_count: Optional[int] = None,
+    normalize_audio: bool = False,
 ) -> bool:
     """
     Assemble segment audio files in `work_dir` into a clean, seekable, normalized MP3 at `dest_path`.
@@ -3064,9 +3304,19 @@ def assemble_full_mp3(
                                         check=False,
                                     )
                                     if s_res.returncode == 0 and os.path.isfile(sil_tmp) and os.path.getsize(sil_tmp) > 64:
+                                        sil_cache_tmp = os.path.join(
+                                            cache_dir,
+                                            f'.silence_{p_ms}ms.tmp.{os.getpid()}.{time.time_ns()}.mp3',
+                                        )
                                         try:
-                                            shutil.copyfile(sil_tmp, sil_mp3)
+                                            shutil.copyfile(sil_tmp, sil_cache_tmp)
+                                            os.replace(sil_cache_tmp, sil_mp3)
                                         except OSError:
+                                            try:
+                                                if os.path.exists(sil_cache_tmp):
+                                                    os.unlink(sil_cache_tmp)
+                                            except OSError:
+                                                pass
                                             sil_mp3 = sil_tmp
                                 if os.path.isfile(sil_mp3) and os.path.getsize(sil_mp3) > 64:
                                     final_concat_inputs.append(sil_mp3)
@@ -3078,18 +3328,35 @@ def assemble_full_mp3(
                             lf.write(f"file '{escaped}'\n")
 
                     # Normalize & re-encode to a single clean Xing-headered MP3 stream
-                    res = subprocess.run(
-                        [
-                            ffmpeg_bin, '-y', '-v', 'error',
-                            '-f', 'concat', '-safe', '0', '-i', list_file,
-                            '-vn', '-c:a', 'libmp3lame', '-b:a', '64k', '-ar', '24000', '-ac', '1',
-                            '-write_xing', '1',
-                            tmp_out,
-                        ],
-                        capture_output=True,
-                        timeout=60.0,
-                        check=False,
-                    )
+                    res = None
+                    if normalize_audio:
+                        af_chain = 'silenceremove=start_periods=1:start_silence=0.05:start_threshold=-50dB,dynaudnorm=f=150:g=15'
+                        res = subprocess.run(
+                            [
+                                ffmpeg_bin, '-y', '-v', 'error',
+                                '-f', 'concat', '-safe', '0', '-i', list_file,
+                                '-vn', '-af', af_chain,
+                                '-c:a', 'libmp3lame', '-b:a', '64k', '-ar', '24000', '-ac', '1',
+                                '-write_xing', '1',
+                                tmp_out,
+                            ],
+                            capture_output=True,
+                            timeout=60.0,
+                            check=False,
+                        )
+                    if res is None or res.returncode != 0 or not os.path.isfile(tmp_out) or os.path.getsize(tmp_out) == 0:
+                        res = subprocess.run(
+                            [
+                                ffmpeg_bin, '-y', '-v', 'error',
+                                '-f', 'concat', '-safe', '0', '-i', list_file,
+                                '-vn', '-c:a', 'libmp3lame', '-b:a', '64k', '-ar', '24000', '-ac', '1',
+                                '-write_xing', '1',
+                                tmp_out,
+                            ],
+                            capture_output=True,
+                            timeout=60.0,
+                            check=False,
+                        )
                     if res.returncode != 0 or not os.path.isfile(tmp_out) or os.path.getsize(tmp_out) == 0:
                         # Fallback to stream-copy concat if libmp3lame is unavailable
                         if all_valid_mp3:
@@ -3134,6 +3401,178 @@ def assemble_full_mp3(
     return False
 
 
+def _escape_ffmetadata(val: str) -> str:
+    """Escape special characters for FFMETADATA1 values."""
+    s = str(val or '')
+    s = s.replace('\\', '\\\\').replace('=', '\\=').replace(';', '\\;').replace('#', '\\#').replace('\n', '\\\n')
+    return s
+
+
+def assemble_m4b_audiobook(
+    work_dir: str,
+    dest_path: str,
+    title: str = 'Audiobook',
+    chapters: Optional[List[dict]] = None,
+    cover_image: str = '',
+) -> bool:
+    """
+    Assemble segment audio files in `work_dir` into a chaptered `.m4b` audiobook
+    using `ffmpeg` AAC encoding, `FFMETADATA1` chapter markers, and optional cover art.
+    """
+    seg_files = _collect_segment_files(work_dir)
+    if not seg_files:
+        return False
+
+    ffmpeg_bin = shutil.which('ffmpeg')
+    if not ffmpeg_bin:
+        return False
+
+    dest_dir = os.path.dirname(os.path.abspath(dest_path)) or '.'
+    os.makedirs(dest_dir, exist_ok=True)
+    tmp_out = os.path.join(dest_dir, f'.{os.path.basename(dest_path)}.tmp.{os.getpid()}.m4b')
+
+    try:
+        with tempfile.TemporaryDirectory(prefix='speak-aloud-m4b-') as tmpdir:
+            concat_inputs: List[str] = []
+            seg_durations_ms: List[int] = []
+            for idx, sf in enumerate(seg_files):
+                dur = measure_audio_duration(sf)
+                dur_ms = max(100, int(round((dur or 0.5) * 1000.0)))
+                if _is_wav_file(sf) or not _is_mp3_file(sf):
+                    norm_mp3 = os.path.join(tmpdir, f'norm_{idx:04d}.mp3')
+                    conv = subprocess.run(
+                        [
+                            ffmpeg_bin, '-y', '-v', 'error',
+                            '-i', sf,
+                            '-vn', '-c:a', 'libmp3lame', '-b:a', '96k', '-ar', '24000', '-ac', '1',
+                            norm_mp3,
+                        ],
+                        capture_output=True,
+                        timeout=30.0,
+                        check=False,
+                    )
+                    if conv.returncode == 0 and os.path.isfile(norm_mp3) and os.path.getsize(norm_mp3) > 0:
+                        concat_inputs.append(norm_mp3)
+                        seg_durations_ms.append(dur_ms)
+                    else:
+                        return False
+                else:
+                    concat_inputs.append(sf)
+                    seg_durations_ms.append(dur_ms)
+
+            if not concat_inputs:
+                return False
+
+            list_file = os.path.join(tmpdir, 'concat_list.txt')
+            with open(list_file, 'w', encoding='utf-8') as lf:
+                for p in concat_inputs:
+                    escaped = p.replace("'", "'\\''")
+                    lf.write(f"file '{escaped}'\n")
+
+            # Build chapter list if caller did not supply explicit chapters
+            chapter_entries: List[Dict[str, Any]] = []
+            if chapters:
+                for idx, ch in enumerate(chapters):
+                    ch_title = str(ch.get('title') or f'Chapter {idx + 1}')
+                    if 'start_ms' in ch and 'end_ms' in ch:
+                        s_ms = max(0, int(ch['start_ms']))
+                        e_ms = max(s_ms + 1, int(ch['end_ms']))
+                    else:
+                        s_ms = max(0, int(round(float(ch.get('start_sec', 0.0)) * 1000.0)))
+                        e_ms = max(s_ms + 1, int(round(float(ch.get('end_sec', (s_ms + 1000) / 1000.0)) * 1000.0)))
+                    chapter_entries.append({'title': ch_title, 'start_ms': s_ms, 'end_ms': e_ms})
+            else:
+                cursor_ms = 0
+                manifest_chunks = []
+                manifest_path = os.path.join(work_dir, 'manifest.json')
+                if os.path.isfile(manifest_path):
+                    try:
+                        with open(manifest_path, 'r', encoding='utf-8') as mf:
+                            manifest_chunks = json.load(mf).get('chunks', []) or []
+                    except Exception:
+                        manifest_chunks = []
+                for idx, d_ms in enumerate(seg_durations_ms):
+                    ch_title = f'Section {idx + 1}'
+                    if idx < len(manifest_chunks) and isinstance(manifest_chunks[idx], dict):
+                        txt_snip = str(manifest_chunks[idx].get('text', '')).strip()
+                        if txt_snip:
+                            ch_title = derive_title(txt_snip, max_len=48)
+                    chapter_entries.append({
+                        'title': ch_title,
+                        'start_ms': cursor_ms,
+                        'end_ms': cursor_ms + d_ms,
+                    })
+                    cursor_ms += d_ms
+
+            meta_file = os.path.join(tmpdir, 'ffmetadata.txt')
+            with open(meta_file, 'w', encoding='utf-8') as mf:
+                mf.write(';FFMETADATA1\n')
+                mf.write(f'title={_escape_ffmetadata(title)}\n')
+                mf.write('artist=Speak a Loud Universal\n')
+                mf.write(f'album={_escape_ffmetadata(title)}\n\n')
+                for ch in chapter_entries:
+                    mf.write('[CHAPTER]\n')
+                    mf.write('TIMEBASE=1/1000\n')
+                    mf.write(f"START={ch['start_ms']}\n")
+                    mf.write(f"END={ch['end_ms']}\n")
+                    mf.write(f"title={_escape_ffmetadata(ch['title'])}\n\n")
+
+            has_cover = bool(cover_image and os.path.isfile(cover_image))
+            base_cmd = [
+                ffmpeg_bin, '-y', '-v', 'error',
+                '-f', 'concat', '-safe', '0', '-i', list_file,
+                '-i', meta_file,
+            ]
+            if has_cover:
+                base_cmd.extend(['-i', cover_image])
+
+            cmd = list(base_cmd)
+            if has_cover:
+                cmd.extend([
+                    '-map', '0:a', '-map', '2:v',
+                    '-map_metadata', '1', '-map_chapters', '1',
+                    '-c:a', 'aac', '-b:a', '96k', '-ar', '24000', '-ac', '1',
+                    '-c:v', 'mjpeg', '-disposition:v:0', 'attached_pic',
+                    '-movflags', '+faststart', '-f', 'ipod',
+                    tmp_out,
+                ])
+            else:
+                cmd.extend([
+                    '-map', '0:a',
+                    '-map_metadata', '1', '-map_chapters', '1',
+                    '-c:a', 'aac', '-b:a', '96k', '-ar', '24000', '-ac', '1',
+                    '-movflags', '+faststart', '-f', 'ipod',
+                    tmp_out,
+                ])
+
+            res = subprocess.run(cmd, capture_output=True, timeout=120.0, check=False)
+            if res.returncode != 0 or not os.path.isfile(tmp_out) or os.path.getsize(tmp_out) == 0:
+                # Fallback to mp4 container muxer without cover art if ipod/mjpeg failed
+                fb_cmd = [
+                    ffmpeg_bin, '-y', '-v', 'error',
+                    '-f', 'concat', '-safe', '0', '-i', list_file,
+                    '-i', meta_file,
+                    '-map', '0:a', '-map_metadata', '1', '-map_chapters', '1',
+                    '-c:a', 'aac', '-b:a', '96k', '-ar', '24000', '-ac', '1',
+                    '-movflags', '+faststart', '-f', 'mp4',
+                    tmp_out,
+                ]
+                res = subprocess.run(fb_cmd, capture_output=True, timeout=120.0, check=False)
+
+            if res.returncode == 0 and os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 0:
+                os.replace(tmp_out, dest_path)
+                return True
+    except Exception:
+        pass
+    finally:
+        if os.path.exists(tmp_out):
+            try:
+                os.unlink(tmp_out)
+            except OSError:
+                pass
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser(description='Process and segment text for TTS.')
     parser.add_argument('--workdir', default='', help='Work directory for segment files')
@@ -3142,6 +3581,9 @@ def main():
     parser.add_argument('--doctor', action='store_true', help='Run health, socket, and permission audit')
     parser.add_argument('--fix', action='store_true', help='Auto-repair safe issues during --doctor')
     parser.add_argument('--assemble-mp3', nargs=2, metavar=('WORKDIR', 'DEST'), help='Assemble clean full MP3 from segment files')
+    parser.add_argument('--assemble-m4b', nargs=2, metavar=('WORKDIR', 'DEST'), help='Assemble chaptered M4B audiobook from segment files')
+    parser.add_argument('--title', default='Audiobook', help='Title for --assemble-m4b')
+    parser.add_argument('--cover', default='', help='Optional cover image path for --assemble-m4b')
     parser.add_argument('--seg-count', type=int, default=0, help='Expected segment count for --assemble-mp3')
     parser.add_argument('--source-lang', default='auto', help='Source language code or auto')
     parser.add_argument('--pause-punctuation', default='no', help='yes/no')
@@ -3175,6 +3617,11 @@ def main():
     if args.assemble_mp3:
         wdir, dest = args.assemble_mp3
         ok = assemble_full_mp3(wdir, dest, expected_count=(args.seg_count or None))
+        sys.exit(0 if ok else 1)
+
+    if args.assemble_m4b:
+        wdir, dest = args.assemble_m4b
+        ok = assemble_m4b_audiobook(wdir, dest, title=args.title, cover_image=args.cover)
         sys.exit(0 if ok else 1)
 
     workdir = args.workdir or get_work_dir()

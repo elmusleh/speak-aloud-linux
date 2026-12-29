@@ -213,7 +213,7 @@ if PYQT_DBUS_AVAILABLE:
             if ctrl:
                 cur = getattr(ctrl, 'current_time', 0.0)
                 target = max(0.0, cur + offset_sec)
-                ctrl.seek_to(target)
+                ctrl.seek_global(target)
                 self.Seeked.emit(int(target * 1_000_000))
 
         @pyqtSlot(str, int)
@@ -222,7 +222,7 @@ if PYQT_DBUS_AVAILABLE:
             logger.info('MPRIS: SetPosition(%s, %0.2fs) received', track_id, pos_sec)
             ctrl = getattr(self._server.daemon, 'controller', None)
             if ctrl:
-                ctrl.seek_to(pos_sec)
+                ctrl.seek_global(pos_sec)
                 self.Seeked.emit(int(pos_sec * 1_000_000))
 
         @pyqtSlot(str)
