@@ -110,6 +110,10 @@ def get_queue_state_path() -> str:
     return os.path.join(get_runtime_dir(), 'queue_state.json')
 
 
+def get_queue_mode_path() -> str:
+    return os.path.join(get_runtime_dir(), 'queue_mode')
+
+
 def read_bool_config(filename: str, default: bool = True) -> bool:
     """Read a boolean value ('yes'/'no', 'true'/'false') from a config file in CONFIG_DIR."""
     try:
@@ -976,6 +980,9 @@ class TTSSettingsStore:
         'piper_model_en': '',
         'piper_model_de': '',
         'piper_model_ar': '',
+        'en_engine': 'auto',
+        'kokoro_voice': 'af_heart',
+        'kokoro_model_path': '',
         'duck_background_audio': 'no',
         'duck_volume_percent': '40',
         'ui_theme': 'auto',
@@ -1109,6 +1116,13 @@ class TTSSettingsStore:
             'piper_model_en': _sanitize_str(src.get('piper_model_en'), 512, ''),
             'piper_model_de': _sanitize_str(src.get('piper_model_de'), 512, ''),
             'piper_model_ar': _sanitize_str(src.get('piper_model_ar'), 512, ''),
+            'en_engine': (
+                _sanitize_str(src.get('en_engine'), 16, 'auto').lower()
+                if _sanitize_str(src.get('en_engine'), 16, 'auto').lower() in ('auto', 'edge', 'kokoro', 'piper')
+                else 'auto'
+            ),
+            'kokoro_voice': _sanitize_str(src.get('kokoro_voice'), 40, 'af_heart'),
+            'kokoro_model_path': _sanitize_str(src.get('kokoro_model_path'), 512, ''),
             'duck_background_audio': _norm_yes_no(src.get('duck_background_audio'), False),
             'duck_volume_percent': str(_parse_int_clamped(src.get('duck_volume_percent'), 5, 90, 40)),
             'ui_theme': ui_theme,

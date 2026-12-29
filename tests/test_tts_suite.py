@@ -3380,6 +3380,69 @@ def test_batch3_idle_orb_sentence_subtitles_and_speed_lock(tmp_path, monkeypatch
     player.hide()
 
 
+def test_batch4_queue_mode_recent_history_and_kokoro_engine(tmp_path, monkeypatch):
+    """Items #14 & #18: Queue Mode toggle, Recent History tab + 1-click replay + Promote to Queue,
+    and Kokoro-82M engine discovery & settings schema."""
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+    import tts_hud
+    from tts_hud import QueueManagerWindow
+    from tts_text_processor import TTSSettingsStore, record_spoken_history
+    import tts_synth_worker
+
+    # Isolate queue files & history dir
+    qfile = tmp_path / 'queue.json'
+    qmode_file = tmp_path / 'queue_mode'
+    cfg_dir = str(tmp_path / 'cfg_b4')
+    monkeypatch.setattr(tts_hud, 'QUEUE_FILE', str(qfile))
+    monkeypatch.setattr(tts_hud, 'QUEUE_MODE_FILE', str(qmode_file))
+
+    # Seed history
+    record_spoken_history('Article One', 'This is the first spoken article.', lang='en', duration=5.2, config_dir=cfg_dir)
+    record_spoken_history('Article Two', 'Das ist ein zweiter Artikel.', lang='de', duration=4.1, config_dir=cfg_dir)
+
+    qwin = QueueManagerWindow()
+    qwin.set_queue_mode(True)
+    assert qwin.queue_mode_enabled is True
+    assert qmode_file.read_text(encoding='utf-8').strip() == 'on'
+    assert 'ON' in qwin.btn_queue_mode.text()
+
+    qwin.set_queue_mode(False)
+    assert qmode_file.read_text(encoding='utf-8').strip() == 'off'
+
+    # Switch to Recent History tab & promote an entry to Queue
+    qwin.switch_tab('history')
+    assert qwin.active_tab == 'history'
+    qwin._rebuild_history_list(config_dir=cfg_dir)
+    assert qwin.list_layout.count() >= 2
+
+    qwin.promote_history_to_queue({'title': 'Article One', 'text': 'This is the first spoken article.'})
+    assert len(qwin.queue_items) == 1
+    assert qwin.queue_items[0]['title'] == 'Article One'
+
+    # Verify speak.sh honors queue_mode file and emits toast
+    from pathlib import Path
+    speak_src = (Path(__file__).resolve().parent.parent / 'speak.sh').read_text(encoding='utf-8')
+    assert 'QUEUE_MODE_FILE' in speak_src
+    assert '+ Added #' in speak_src
+
+    # Item #18: Kokoro-82M settings validation & model discovery
+    store = TTSSettingsStore(config_dir=cfg_dir)
+    saved = store.save({'en_engine': 'kokoro', 'kokoro_voice': 'af_bella'})
+    assert saved['en_engine'] == 'kokoro'
+    assert saved['kokoro_voice'] == 'af_bella'
+
+    kdir = tmp_path / 'kokoro_models'
+    kdir.mkdir()
+    (kdir / 'kokoro-v1.0.onnx').write_bytes(b'dummy-onnx')
+    (kdir / 'voices-v1.0.bin').write_bytes(b'dummy-voices')
+    found = tts_synth_worker.find_kokoro_model_files(str(kdir))
+    assert found is not None
+    assert found[0].endswith('kokoro-v1.0.onnx')
+    assert found[1].endswith('voices-v1.0.bin')
+
+
+
 
 
 

@@ -36,6 +36,7 @@ if SCRIPT_DIR not in sys.path:
 
 from tts_text_processor import (
     CONFIG_DIR,
+    TTSSettingsStore,
     _format_rate_str,
     atomic_write_json,
     decrypt_audio_data,
@@ -468,6 +469,88 @@ def prewarm_piper_models(langs: Optional[list] = None) -> list:
     return warmed
 
 
+def find_kokoro_model_files(explicit_path: str = '') -> Optional[tuple]:
+    """
+    Item #18: Locate Kokoro-82M ONNX model (`kokoro-v1.0.onnx`) and voices (`voices-v1.0.bin`).
+    Returns `(model_onnx_path, voices_bin_path)` if both exist, else None.
+    """
+    candidates = []
+    if explicit_path:
+        if os.path.isfile(explicit_path):
+            candidates.append(os.path.dirname(explicit_path))
+        elif os.path.isdir(explicit_path):
+            candidates.append(explicit_path)
+    candidates.extend([
+        os.path.expanduser('~/.local/share/kokoro'),
+        os.path.expanduser('~/.local/share/speak-aloud/kokoro'),
+        '/usr/local/share/kokoro',
+    ])
+    for d in candidates:
+        if not d or not os.path.isdir(d):
+            continue
+        model_p = explicit_path if (explicit_path and os.path.isfile(explicit_path)) else os.path.join(d, 'kokoro-v1.0.onnx')
+        voices_p = os.path.join(d, 'voices-v1.0.bin')
+        if os.path.isfile(model_p) and os.path.isfile(voices_p):
+            return (model_p, voices_p)
+    return None
+
+
+def is_kokoro_available(explicit_path: str = '') -> bool:
+    """Return True if `kokoro_onnx` is importable and Kokoro-82M model files exist."""
+    import importlib.util
+    if importlib.util.find_spec('kokoro_onnx') is None:
+        return False
+    return find_kokoro_model_files(explicit_path) is not None
+
+
+_KOKORO_INSTANCE: Any = None
+_KOKORO_KEY: Optional[tuple] = None
+
+
+def _synthesize_kokoro(
+    text: str,
+    output_path: str,
+    voice: str = 'af_heart',
+    speed: float = 1.0,
+    model_path: str = '',
+) -> bool:
+    """
+    Item #18: Synthesize English text offline using Kokoro-82M (`kokoro_onnx`).
+    Writes a clean 16-bit PCM WAV file atomically to `output_path`.
+    """
+    global _KOKORO_INSTANCE, _KOKORO_KEY
+    files = find_kokoro_model_files(model_path)
+    if not files:
+        return False
+    try:
+        from kokoro_onnx import Kokoro  # type: ignore
+        import numpy as np  # type: ignore
+        import wave
+
+        if _KOKORO_INSTANCE is None or _KOKORO_KEY != files:
+            _KOKORO_INSTANCE = Kokoro(files[0], files[1])
+            _KOKORO_KEY = files
+
+        samples, sample_rate = _KOKORO_INSTANCE.create(
+            text,
+            voice=voice or 'af_heart',
+            speed=max(0.5, min(2.0, float(speed or 1.0))),
+            lang='en-us',
+        )
+        pcm = np.clip(samples, -1.0, 1.0)
+        pcm16 = (pcm * 32767.0).astype(np.int16).tobytes()
+        tmp_wav = f'{output_path}.kokoro.{os.getpid()}.wav'
+        with wave.open(tmp_wav, 'wb') as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(int(sample_rate))
+            wf.writeframes(pcm16)
+        os.replace(tmp_wav, output_path)
+        return os.path.isfile(output_path) and os.path.getsize(output_path) > 128
+    except Exception:
+        return False
+
+
 async def synthesize_segment_async(
     text: str,
     voice: str,
@@ -541,6 +624,42 @@ async def synthesize_segment_async(
     last_err = ''
     net_state = get_network_connectivity_state()
     is_offline = (net_state == 'offline')
+
+    # Item #18: First-class Kokoro-82M offline English engine (explicitly selected or offline auto-priority)
+    try:
+        _st = TTSSettingsStore().load()
+        en_engine = _st.get('en_engine', 'auto').lower()
+        kokoro_voice = _st.get('kokoro_voice', 'af_heart')
+        kokoro_model_path = _st.get('kokoro_model_path', '')
+    except Exception:
+        en_engine, kokoro_voice, kokoro_model_path = 'auto', 'af_heart', ''
+
+    if norm_lang == 'en' and (en_engine == 'kokoro' or (is_offline and en_engine == 'auto')):
+        if is_kokoro_available(kokoro_model_path):
+            loop = asyncio.get_running_loop()
+            ok_kokoro = await loop.run_in_executor(
+                None,
+                _synthesize_kokoro,
+                text,
+                output_path,
+                kokoro_voice,
+                speed_multiplier,
+                kokoro_model_path,
+            )
+            if ok_kokoro:
+                if use_cache:
+                    try:
+                        cpath = get_audio_cache_path(text, f'kokoro:{kokoro_voice}', norm_rate, norm_pitch)
+                        shutil.copyfile(output_path, cpath)
+                    except Exception:
+                        pass
+                return {
+                    'ok': True,
+                    'engine': 'kokoro',
+                    'bytes': os.path.getsize(output_path),
+                    'words': 0,
+                    'cached': False,
+                }
 
     if not is_offline and _ensure_edge_tts_importable():
         import edge_tts

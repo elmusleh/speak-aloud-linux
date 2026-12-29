@@ -308,16 +308,23 @@ acquire_input_text() {
     printf '%s' "$text"
 }
 
+# ── Item #14: Queue Mode auto-append when enabled and playback is active ──────
+QUEUE_MODE_FILE="$RUNTIME_DIR/queue_mode"
+if [ "$TTS_MODE" = "play" ] && [ -f "$QUEUE_MODE_FILE" ]; then
+    QM_VAL=$(tr -d '[:space:]' < "$QUEUE_MODE_FILE" 2>/dev/null || echo "off")
+    CUR_ST=$(tr -d '[:space:]' < "$TTS_STATUS_FILE" 2>/dev/null || echo "IDLE")
+    if [ "${QM_VAL,,}" = "on" ] && { [ "$CUR_ST" = "PLAYING" ] || [ "$CUR_ST" = "GENERATING" ] || [ "$CUR_ST" = "PAUSED" ]; }; then
+        TTS_MODE="queue"
+    fi
+fi
+
 # ── Handle --queue mode without interrupting active playback ──────────────────
 if [ "$TTS_MODE" = "queue" ]; then
     RAW_QUEUE_TEXT=$(acquire_input_text)
     [ -z "$RAW_QUEUE_TEXT" ] && exit 0
-    python3 - "$QUEUE_FILE" "$RAW_QUEUE_TEXT" << 'PYEOF'
+    QUEUE_COUNT=$(python3 - "$QUEUE_FILE" "$RAW_QUEUE_TEXT" << 'PYEOF'
 import json, os, sys, time
-from sys import path
 queue_file, raw_text = sys.argv[1], sys.argv[2]
-script_dir = os.path.dirname(os.path.abspath(queue_file))
-# Derive title
 first_line = ' '.join(raw_text.strip().splitlines()[0].split())[:45] if raw_text.strip() else 'Queued Text'
 try:
     with open(queue_file, 'r', encoding='utf-8') as f:
@@ -338,7 +345,13 @@ tmp = queue_file + '.tmp'
 with open(tmp, 'w', encoding='utf-8') as f:
     json.dump(data, f, ensure_ascii=False, indent=2)
 os.replace(tmp, queue_file)
+print(len(data['items']))
 PYEOF
+)
+    if command -v notify-send >/dev/null 2>&1; then
+        command notify-send -t 2500 -a "Speak a Loud" -i "audio-x-generic" \
+            "Playback Queue" "+ Added #${QUEUE_COUNT:-1} to Queue" 2>/dev/null || true
+    fi
     exit 0
 fi
 

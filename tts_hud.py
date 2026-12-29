@@ -79,12 +79,14 @@ from tts_text_processor import (
     get_mpv_owner_path,
     get_mpv_socket_path,
     get_pid_path,
+    get_queue_mode_path,
     get_queue_path,
     get_sanitized_env,
     get_status_path,
     get_work_dir,
     group_chunks_into_sentences,
     invalidate_theme_cache,
+    load_spoken_history,
     measure_audio_duration,
     parse_rate_multiplier,
     read_float_config,
@@ -100,6 +102,7 @@ MPV_OWNER_FILE = get_mpv_owner_path()
 PID_FILE = get_pid_path()
 STATUS_FILE = get_status_path()
 QUEUE_FILE = get_queue_path()
+QUEUE_MODE_FILE = get_queue_mode_path()
 POSITIONS_FILE = os.path.join(CONFIG_DIR, 'ui_positions.json')
 
 # ── Lucide SVG Paths (matching obsidian-edge-tts icons) ───────────────────────
@@ -2491,10 +2494,13 @@ class ClickJumpSlider(QSlider):
 
 class QueueManagerWindow(QWidget):
     """
-    Draggable floating Playback Queue manager matching obsidian-edge-tts's QueueManagerUI.
+    Draggable floating Playback Queue & Recent History manager (Item #14).
+    Supports Queue Mode toggle (auto-append selections while playing),
+    1-click Recent History replay (reusing cached audio), and Promote-to-Queue.
     """
     playItemRequested = pyqtSignal(int)
     playQueueRequested = pyqtSignal()
+    replayTextRequested = pyqtSignal(str)
 
     def __init__(self):
         super().__init__(None)
@@ -2506,13 +2512,15 @@ class QueueManagerWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setFixedWidth(368)
-        self.setMinimumHeight(230)
-        self.setMaximumHeight(420)
+        self.setMinimumHeight(250)
+        self.setMaximumHeight(460)
 
         self._dragging = False
         self._drag_offset = QPoint(0, 0)
         self.auto_scroll = True
         self.loop_enabled = False
+        self.queue_mode_enabled: bool = self._read_queue_mode()
+        self.active_tab: str = 'queue'  # 'queue' | 'history'
         self.queue_items: List[dict] = []
         self.current_index: int = -1
         self.is_playing_from_queue: bool = False
@@ -2522,6 +2530,46 @@ class QueueManagerWindow(QWidget):
 
         self._build_ui()
         self._restore_position()
+
+    @staticmethod
+    def _read_queue_mode() -> bool:
+        try:
+            if os.path.isfile(QUEUE_MODE_FILE):
+                with open(QUEUE_MODE_FILE, 'r', encoding='utf-8') as f:
+                    return f.read().strip().lower() == 'on'
+        except OSError:
+            pass
+        return False
+
+    def set_queue_mode(self, enabled: bool) -> None:
+        """Item #14: Toggle Queue Mode (when ON, Super+S appends to queue instead of interrupting)."""
+        self.queue_mode_enabled = bool(enabled)
+        try:
+            atomic_write_text(QUEUE_MODE_FILE, 'on\n' if self.queue_mode_enabled else 'off\n', mode=0o600)
+        except Exception:
+            try:
+                with open(QUEUE_MODE_FILE, 'w', encoding='utf-8') as f:
+                    f.write('on\n' if self.queue_mode_enabled else 'off\n')
+            except OSError:
+                pass
+        if hasattr(self, 'btn_queue_mode'):
+            self.btn_queue_mode.setChecked(self.queue_mode_enabled)
+            self.btn_queue_mode.setText('Queue Mode: ON' if self.queue_mode_enabled else 'Queue Mode: OFF')
+
+    def promote_history_to_queue(self, entry: dict) -> None:
+        """Item #14: Add a Recent History entry into the active Playback Queue."""
+        txt = str(entry.get('text', '')).strip()
+        if not txt:
+            return
+        title = str(entry.get('title') or txt[:45]).strip()
+        self.queue_items.append({
+            'id': f'{int(time.time() * 1000)}',
+            'title': title,
+            'text': txt,
+            'added_at': time.time(),
+        })
+        self.save_to_disk()
+        self._rebuild_list()
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
@@ -2584,6 +2632,42 @@ class QueueManagerWindow(QWidget):
 
         card_layout.addWidget(self.header)
 
+        # Item #14: Sub-bar with Queue / Recent History tabs + Queue Mode toggle
+        tab_bar = QFrame(self.card)
+        tab_bar.setObjectName('queueTabBar')
+        tb_layout = QHBoxLayout(tab_bar)
+        tb_layout.setContentsMargins(10, 4, 10, 4)
+        tb_layout.setSpacing(6)
+
+        self.btn_tab_queue = QPushButton('Queue')
+        self.btn_tab_queue.setCheckable(True)
+        self.btn_tab_queue.setChecked(True)
+        self.btn_tab_queue.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_tab_queue.setStyleSheet('QPushButton { font-size: 11px; padding: 3px 8px; border-radius: 5px; } QPushButton:checked { background-color: #4F46E5; color: #FFFFFF; font-weight: 600; }')
+        self.btn_tab_queue.clicked.connect(lambda: self.switch_tab('queue'))
+        tb_layout.addWidget(self.btn_tab_queue)
+
+        self.btn_tab_history = QPushButton('Recent History')
+        self.btn_tab_history.setCheckable(True)
+        self.btn_tab_history.setChecked(False)
+        self.btn_tab_history.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_tab_history.setStyleSheet('QPushButton { font-size: 11px; padding: 3px 8px; border-radius: 5px; } QPushButton:checked { background-color: #4F46E5; color: #FFFFFF; font-weight: 600; }')
+        self.btn_tab_history.clicked.connect(lambda: self.switch_tab('history'))
+        tb_layout.addWidget(self.btn_tab_history)
+
+        tb_layout.addStretch(1)
+
+        self.btn_queue_mode = QPushButton('Queue Mode: ON' if self.queue_mode_enabled else 'Queue Mode: OFF')
+        self.btn_queue_mode.setCheckable(True)
+        self.btn_queue_mode.setChecked(self.queue_mode_enabled)
+        self.btn_queue_mode.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_queue_mode.setToolTip('When ON, Super+S appends new selections to the queue instead of interrupting current speech')
+        self.btn_queue_mode.setStyleSheet('QPushButton { font-size: 10px; padding: 3px 7px; border-radius: 5px; border: 1px solid #4B5563; } QPushButton:checked { background-color: #059669; color: #FFFFFF; border-color: #10B981; font-weight: 600; }')
+        self.btn_queue_mode.clicked.connect(lambda checked: self.set_queue_mode(checked))
+        tb_layout.addWidget(self.btn_queue_mode)
+
+        card_layout.addWidget(tab_bar)
+
         # Scrollable Content Area
         self.scroll = QScrollArea(self.card)
         self.scroll.setObjectName('queueScroll')
@@ -2602,6 +2686,61 @@ class QueueManagerWindow(QWidget):
 
         self.apply_theme()
         self.load_from_disk(force=True)
+
+    def switch_tab(self, tab: str) -> None:
+        self.active_tab = 'history' if tab == 'history' else 'queue'
+        if hasattr(self, 'btn_tab_queue'):
+            self.btn_tab_queue.setChecked(self.active_tab == 'queue')
+        if hasattr(self, 'btn_tab_history'):
+            self.btn_tab_history.setChecked(self.active_tab == 'history')
+        if self.active_tab == 'history':
+            self._rebuild_history_list()
+        else:
+            self._rebuild_list()
+
+    def _rebuild_history_list(self, config_dir: Optional[str] = None) -> None:
+        """Render Recent History entries with 1-click Replay and Promote-to-Queue buttons."""
+        while self.list_layout.count():
+            child = self.list_layout.takeAt(0)
+            if child.widget():
+                child.widget().deleteLater()
+        records = list(reversed(load_spoken_history(limit=30, config_dir=config_dir)))
+        if not records:
+            empty = QLabel('No recent spoken history yet.')
+            empty.setObjectName('queueEmptyLabel')
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.list_layout.addWidget(empty)
+            self.list_layout.addStretch(1)
+            return
+
+        for rec in records:
+            row = QFrame()
+            row.setProperty('class', 'queueItem')
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(8, 6, 8, 6)
+            rl.setSpacing(6)
+
+            txt = str(rec.get('text', '')).strip()
+            title = str(rec.get('title') or txt[:42]).strip()
+            lang = str(rec.get('lang', 'en')).upper()
+            ts = str(rec.get('timestamp', '')).replace('T', ' ')[-8:]
+            dur_est = float(rec.get('duration_est', 0.0) or 0.0)
+            lbl = QLabel(f'<b>{html.escape(title[:36])}</b><br><span style="font-size:10px;color:#9CA3AF;">[{lang}] {format_time(dur_est)} · {ts}</span>')
+            lbl.setTextFormat(Qt.TextFormat.RichText)
+            lbl.setWordWrap(True)
+            lbl.setToolTip(txt[:300])
+            rl.addWidget(lbl, 1)
+
+            btn_play = self._make_mini_btn('play', 'Replay immediately (uses audio cache)', accent=True)
+            btn_play.clicked.connect(lambda _=False, t=txt: self.replayTextRequested.emit(t))
+            rl.addWidget(btn_play)
+
+            btn_prom = self._make_mini_btn('plus', 'Promote to Playback Queue')
+            btn_prom.clicked.connect(lambda _=False, r=rec: self.promote_history_to_queue(r))
+            rl.addWidget(btn_prom)
+
+            self.list_layout.addWidget(row)
+        self.list_layout.addStretch(1)
 
     def apply_theme(self, theme: Optional[str] = None):
         target = theme or get_effective_theme(QApplication.instance())
@@ -3636,9 +3775,10 @@ class FloatingPlayerWindow(QWidget):
         self._build_ui()
         self._restore_position()
 
-        # Connect Queue signals
+        # Connect Queue & History signals
         self.queue_window.playItemRequested.connect(self._play_queue_item)
         self.queue_window.playQueueRequested.connect(lambda: self._play_queue_item(0))
+        self.queue_window.replayTextRequested.connect(self._on_replay_history_text)
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
@@ -5086,6 +5226,17 @@ class FloatingPlayerWindow(QWidget):
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
+
+    def _on_replay_history_text(self, text: str):
+        """Item #14: 1-click replay of a Recent History passage (reuses SHA256 audio cache)."""
+        if not text or not text.strip():
+            return
+        self.user_dismissed_session = ''
+        subprocess.Popen(
+            ['bash', os.path.join(SCRIPT_DIR, 'speak.sh'), '--text', text.strip()],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
     def _on_save_mp3(self):
         safe_name = ''.join(c if c.isalnum() or c in ' -_' else '_' for c in self.controller.title).strip() or 'speech'

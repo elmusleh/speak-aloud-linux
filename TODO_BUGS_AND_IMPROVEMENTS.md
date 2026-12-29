@@ -104,7 +104,7 @@
   - Subtle translucent/grayed-out styling while idle, crisp hover highlight, and **1-click expand** (or auto-expand when speech starts).
   - Right-click orb for quick actions (Speak Clipboard, OCR, Recent History, Settings, Quit).
 
-### 14. [ ] Queue / Playlist Overhaul + Clickable Recent History
+### 14. [x] Queue / Playlist Overhaul + Clickable Recent History
 - **User Pain:** Selecting multiple sections in sequence as a playlist feels tricky and unusable; no easy way to retrieve and replay previously played audio.
 - **Planned Upgrade:**
   - **Recent History Tab inside the Queue Panel:** Display the last N spoken sessions (title, snippet, timestamp, duration, language) with **1-click replay** (reusing cached audio when available so it replays instantly without re-synthesizing).
@@ -126,7 +126,7 @@
 ### 17. [ ] Preserve & Protect OCR Workflow (No Regressions)
 - **User Note:** OCR (`tts_ocr.py` / `--ocr`) works great and user is happy with it — add a smoke test and keep OCR untouched/protected during refactors.
 
-### 18. [ ] Adopt Best Features from Top Open-Source TTS Tools
+### 18. [x] Adopt Best Features from Top Open-Source TTS Tools
 - **Planned Upgrades (inspired by Speech Note, Readest, OpenReader, Piper/Kokoro):**
   - **Add Kokoro-82M as a first-class offline English engine** (ultra-natural 82M neural voice on CPU, fast on i9-13900H) alongside Piper (offline DE/AR) and Edge TTS (online EN/AR/DE).
   - Borrow Readest / OpenReader's clean **sentence-synced caption typography** and **smooth single-track scrubbing**.
