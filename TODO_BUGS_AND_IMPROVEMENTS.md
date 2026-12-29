@@ -63,7 +63,7 @@
 - **Symptom:** Voice sounds noticeably different (loses EQ / `--audio-stream-silence=yes`) after pressing Replay or resuming from end.
 - **Planned Fix:** Share a single `build_mpv_cmd()` helper so initial launch and relaunch use identical flags and audio filters.
 
-### 9. [ ] Speed flicker & silent speed overwrites on language/session changes
+### 9. [x] Speed flicker & silent speed overwrites on language/session changes
 - **Location:** `tts_hud.py:1388` and `tts_hud.py:1600-1616`
 - **Symptom:** Speed briefly resets to `1.0x` on new sessions, or manual speed adjustments get overwritten when a bilingual passage switches language.
 - **Planned Fix:** Initialize `self.speed` from persisted config (not hardcoded `1.0`), and lock manual user speed overrides for the current session unless the user explicitly toggles per-language auto-speed.
@@ -72,13 +72,13 @@
 
 ## P2 — GUI Consistency, Stability & Responsiveness Bugs
 
-### 10. [ ] Blocking `mpv` IPC calls and `time.sleep()` on the Qt Main UI Thread
+### 10. [x] Blocking `mpv` IPC calls and `time.sleep()` on the Qt Main UI Thread
 - **Location:** `tts_hud.py:1357-1378` (`mpv_command`), `1448-1495` (`refresh`), `1710-1735` (`seek_global`), `1814` (`replay`)
 - **Symptom:** Sluggish button clicks, dropped clicks during scrubbing, and momentary HUD freezes when `mpv` is busy or buffering.
 - **Root Cause:** `refresh()` performs 6–10 synchronous blocking Unix socket round-trips (each up to 80ms timeout) directly on the Qt GUI thread, and `seek_global`/`replay` call `time.sleep(0.03)` on the GUI thread.
 - **Planned Fix:** Move `mpv` IPC polling to a persistent non-blocking socket / background `QThread` using `mpv` `observe_property` events instead of polling every tick.
 
-### 11. [ ] Unexpected HUD resizing, jumping, and layout shifts
+### 11. [x] Unexpected HUD resizing, jumping, and layout shifts
 - **Location:** `tts_hud.py:3569-3608` (`_relayout_window`)
 - **Symptom:** The HUD window shifts position, resizes unexpectedly, or changes shape when switching states (loading, playing, drawer open/close, settings reload, countdown toggle).
 - **Root Cause:** `_relayout_window()` repeatedly mutates `minimumWidth`/`maximumWidth`, calls `resize()` from dynamic `sizeHint()`, and re-clamps `move()`, while dynamic text labels (duration, countdown, speed pill) trigger layout recalculations.
@@ -97,7 +97,7 @@
 
 ## P3 — Major UX Upgrades & Feature Overhaul (User Feedback)
 
-### 13. [ ] Idle Floating Corner Orb (OpenWhisper-style)
+### 13. [x] Idle Floating Corner Orb (OpenWhisper-style)
 - **User Pain:** When idle, the full grayed-out player bar is sometimes annoying and sometimes hard to find.
 - **Planned Upgrade:**
   - Add an **Idle Floating Orb** mode: when playback is idle/finished (after a configurable delay), the HUD smoothly shrinks into a compact circular orb/ball (`~36–44px`) pinned to a user-chosen corner (**Bottom-Left, Bottom-Right, Top-Left, Top-Right** — configurable in Settings, default Bottom-Left like OpenWhisper).
@@ -112,7 +112,7 @@
     1. Dedicated **Queue Mode toggle** on the HUD (or global hotkey `Super+Q` / `Alt+Super+S` → `speak.sh --queue`): when **Queue Mode** is ON, every normal `Super+S` selection appends to the playlist instead of interrupting current speech, with a crisp non-blocking toast (`+ Added #3 to Queue`).
     2. Clear visual playlist list with drag-to-reorder, active track highlight, auto-advance, loop, and "Promote from History to Queue".
 
-### 15. [ ] Movie-Style Resizable Subtitle Bar & Smart Sentence Transcript
+### 15. [x] Movie-Style Resizable Subtitle Bar & Smart Sentence Transcript
 - **User Pain:** Transcript has to be manually triggered every time, has a narrow fixed width that clips text, and splits mechanically by raw synthesis chunk size rather than natural sentences.
 - **Planned Upgrade:**
   - **Movie-Style Floating Subtitle Bar:** A sleek, translucent, always-on-top caption strip (bottom-center or top-center, user-resizable width & font size, auto-shows during playback and auto-hides when idle) displaying **1–2 complete natural sentences** with live word highlighting — decoupled from synthesis chunk size!

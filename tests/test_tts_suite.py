@@ -3302,6 +3302,85 @@ def test_batch2_single_file_full_mp3_and_eq_and_state_machine(tmp_path, monkeypa
     exit_evt.set()
 
 
+def test_batch3_idle_orb_sentence_subtitles_and_speed_lock(tmp_path, monkeypatch):
+    """Items #9, #10, #11, #13, #15: Speed lock prevents silent overwrite, IdleCornerOrb
+    pins to all 4 corners & expands on click, group_chunks_into_sentences groups fragments
+    into natural sentences, and LiveTranscriptWindow is user-resizable."""
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+    import tts_hud
+    from tts_hud import FloatingPlayerWindow, IdleCornerOrb, LiveTranscriptWindow, MPVTimelineController, QueueManagerWindow
+    from tts_text_processor import TTSSettingsStore, group_chunks_into_sentences
+
+    # Item #15: Smart sentence grouping merges mid-sentence chunks into natural sentences
+    chunks = [
+        {'id': 0, 'lang': 'en', 'text': 'This is the first half'},
+        {'id': 1, 'lang': 'en', 'text': 'of a complete sentence.'},
+        {'id': 2, 'lang': 'de', 'text': 'Das ist ein deutscher Satz.'},
+    ]
+    groups = group_chunks_into_sentences(chunks)
+    assert len(groups) == 2
+    assert groups[0]['text'] == 'This is the first half of a complete sentence.'
+    assert groups[0]['start_chunk'] == 0 and groups[0]['end_chunk'] == 1
+    assert groups[1]['lang'] == 'de' and groups[1]['start_chunk'] == 2
+
+    # Item #13: IdleCornerOrb geometry & corner pinning
+    orb = IdleCornerOrb(corner='bottom_left')
+    assert orb.width() == 42 and orb.height() == 42
+    p_bl = orb.pin_to_corner('bottom_left')
+    p_br = orb.pin_to_corner('bottom_right')
+    p_tl = orb.pin_to_corner('top_left')
+    p_tr = orb.pin_to_corner('top_right')
+    assert p_bl.x() < p_br.x()
+    assert p_tl.y() < p_bl.y()
+    assert p_tr.x() == p_br.x() and p_tr.y() == p_tl.y()
+
+    expanded = []
+    orb.expandRequested.connect(lambda: expanded.append(True))
+    orb.expandRequested.emit()
+    assert expanded == [True]
+
+    # Item #13: Settings schema supports idle_orb workflow mode & corner + subtitles_auto_show
+    cfg_dir = str(tmp_path / 'cfg_b3')
+    store = TTSSettingsStore(config_dir=cfg_dir)
+    saved = store.save({
+        'hud_workflow_mode': 'idle_orb',
+        'hud_idle_orb_enabled': 'yes',
+        'hud_idle_orb_corner': 'bottom_right',
+        'subtitles_auto_show': 'yes',
+    })
+    assert saved['hud_workflow_mode'] == 'idle_orb'
+    assert saved['hud_idle_orb_corner'] == 'bottom_right'
+    assert saved['subtitles_auto_show'] == 'yes'
+
+    # Item #15: LiveTranscriptWindow is resizable (not fixed width) and groups sentences
+    ctrl = MPVTimelineController()
+    t_win = LiveTranscriptWindow(ctrl, config_dir=cfg_dir)
+    assert t_win.minimumWidth() <= 320 and t_win.maximumWidth() >= 800
+    assert hasattr(t_win, 'size_grip')
+    t_win._sync_transcript('s-b3', chunks, 0)
+    assert len(t_win._transcript_rows) == 2
+
+    # Item #9: Manual speed override locks speed for the active session
+    monkeypatch.setattr(tts_hud, 'CONFIG_DIR', cfg_dir)
+    ctrl.session_id = 'sess-lock'
+    ctrl.set_speed(1.65, lang='en')
+    assert ctrl._manual_speed_locked_session == 'sess-lock'
+    assert ctrl.speed == 1.65
+
+    # Item #13: FloatingPlayerWindow shrinks to orb and expands back cleanly
+    qwin = QueueManagerWindow()
+    player = FloatingPlayerWindow(ctrl, qwin, config_dir=cfg_dir)
+    player._shrink_to_orb()
+    assert player._in_idle_orb is True
+    assert player.idle_orb.isVisible() is True
+    player._expand_from_orb()
+    assert player._in_idle_orb is False
+    assert player.idle_orb.isVisible() is False
+    player.hide()
+
+
+
 
 
 

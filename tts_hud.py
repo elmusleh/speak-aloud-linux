@@ -53,6 +53,7 @@ from PyQt6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
+    QSizeGrip,
     QSizePolicy,
     QSlider,
     QStyle,
@@ -82,9 +83,11 @@ from tts_text_processor import (
     get_sanitized_env,
     get_status_path,
     get_work_dir,
+    group_chunks_into_sentences,
     invalidate_theme_cache,
     measure_audio_duration,
     parse_rate_multiplier,
+    read_float_config,
     read_str_config,
     write_segment_duration,
 )
@@ -1355,7 +1358,13 @@ class MPVTimelineController:
         self.is_buffering: bool = False
         self.is_at_end: bool = False
         self.transport_state: str = 'IDLE'  # IDLE | LOADING | PLAYING | PAUSED | BUFFERING | ENDED
-        self.speed: float = 1.0
+        # Item #9: Initialize speed from persisted config instead of hardcoded 1.0 to avoid flicker
+        try:
+            _init_spd = float(read_float_config('global_speed', 1.0))
+            self.speed: float = round(max(0.5, min(2.5, _init_spd)), 2)
+        except Exception:
+            self.speed = 1.0
+        self._manual_speed_locked_session: str = ''
         self.had_active_session: bool = False
         self.active_lang: str = 'en'
         self._last_applied_speed_lang: Optional[str] = None
@@ -1365,21 +1374,41 @@ class MPVTimelineController:
         self.downloaded_ratio: float = 0.0
         self._pending_seek_target: Optional[Tuple[int, float]] = None
         self._measured_durations: Dict[Tuple[str, int, int], float] = {}
+        self._ipc_sock: Optional[socket.socket] = None
+        self._ipc_sock_path: str = ''
 
-    def mpv_command(self, cmd: list, timeout: float = 0.08) -> Optional[dict]:
+    def _close_ipc_socket(self) -> None:
+        if self._ipc_sock is not None:
+            try:
+                self._ipc_sock.close()
+            except OSError:
+                pass
+            self._ipc_sock = None
+            self._ipc_sock_path = ''
+
+    def mpv_command(self, cmd: list, timeout: float = 0.05) -> Optional[dict]:
+        """Item #10: Reuse persistent Unix IPC socket with tight timeout and auto-reconnect."""
         if not os.path.exists(MPV_SOCKET):
+            self._close_ipc_socket()
             return None
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-                s.settimeout(timeout)
-                s.connect(MPV_SOCKET)
-                payload = json.dumps({'command': cmd}) + '\n'
-                s.sendall(payload.encode('utf-8'))
+        payload = (json.dumps({'command': cmd}) + '\n').encode('utf-8')
+        for attempt in range(2):
+            try:
+                if self._ipc_sock is None or self._ipc_sock_path != MPV_SOCKET:
+                    self._close_ipc_socket()
+                    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    s.settimeout(timeout)
+                    s.connect(MPV_SOCKET)
+                    self._ipc_sock = s
+                    self._ipc_sock_path = MPV_SOCKET
+                else:
+                    self._ipc_sock.settimeout(timeout)
+                self._ipc_sock.sendall(payload)
                 buf = b''
                 while b'\n' not in buf:
-                    chunk = s.recv(4096)
+                    chunk = self._ipc_sock.recv(4096)
                     if not chunk:
-                        break
+                        raise ConnectionResetError('mpv ipc closed')
                     buf += chunk
                 for line in buf.decode('utf-8', errors='ignore').splitlines():
                     line = line.strip()
@@ -1387,8 +1416,11 @@ class MPVTimelineController:
                         msg = json.loads(line)
                         if 'error' in msg:
                             return msg
-        except Exception:
-            return None
+                return None
+            except Exception:
+                self._close_ipc_socket()
+                if attempt == 1:
+                    return None
         return None
 
     def mpv_get(self, prop: str, default=None):
@@ -1421,8 +1453,8 @@ class MPVTimelineController:
                     self.is_buffering = False
                     self._pending_seek_target = None
                     self._measured_durations.clear()
+                    self._manual_speed_locked_session = ''
                     self.had_active_session = True
-                    self.speed = 1.0
             except Exception:
                 pass
 
@@ -1675,7 +1707,9 @@ class MPVTimelineController:
         prev_lang = getattr(self, '_last_applied_speed_lang', None)
         curr_sid = getattr(self, 'session_id', '')
         prev_sid = getattr(self, '_last_speed_session_id', None)
-        if (curr_lang != prev_lang or curr_sid != prev_sid) and curr_sid:
+        # Item #9: Do not silently overwrite a user's manual speed override during the same session
+        manual_locked = bool(curr_sid and getattr(self, '_manual_speed_locked_session', '') == curr_sid)
+        if (curr_lang != prev_lang or curr_sid != prev_sid) and curr_sid and not manual_locked:
             self._last_applied_speed_lang = curr_lang
             self._last_speed_session_id = curr_sid
             try:
@@ -2165,6 +2199,8 @@ class MPVTimelineController:
         self.speed = round(max(0.5, min(2.5, new_speed)), 2)
         target_lang = (lang or getattr(self, 'active_lang', 'en') or 'en').lower()
         self._last_applied_speed_lang = target_lang
+        if self.session_id:
+            self._manual_speed_locked_session = self.session_id
         write_config('global_speed', f'{self.speed}')
         if target_lang in ('en', 'ar', 'de'):
             write_config(f'speed_{target_lang}', f'{self.speed}')
@@ -2868,6 +2904,9 @@ class SubtitlesWindow(QWidget):
         self._last_word_idx: int = -2
         self.position_mode: str = 'bottom_center'
         self.karaoke_enabled: bool = True
+        self.auto_show: bool = False
+        self.font_size: int = 16
+        self._sentence_groups: List[dict] = []
 
         self._build_ui()
         self.load_settings()
@@ -2903,10 +2942,12 @@ class SubtitlesWindow(QWidget):
 
         self.position_mode = st.get('subtitles_position', 'bottom_center').lower()
         self.karaoke_enabled = st.get('subtitles_karaoke', 'yes') == 'yes'
+        self.auto_show = st.get('subtitles_auto_show', 'no') == 'yes'
         try:
             font_size = int(st.get('subtitles_font_size', '16'))
         except Exception:
             font_size = 16
+        self.font_size = max(10, min(36, font_size))
         text_color = st.get('subtitles_text_color', '#FFFFFF')
         bg_color = st.get('subtitles_bg_color', '#0A0C10')
         try:
@@ -2928,8 +2969,25 @@ class SubtitlesWindow(QWidget):
         else:
             bg_rgba = f"rgba(10, 12, 16, {bg_opacity:.2f})"
 
-        self.setStyleSheet(get_subtitles_stylesheet(bg_rgba=bg_rgba, text_color=text_color, font_size_pt=font_size))
+        self.setStyleSheet(get_subtitles_stylesheet(bg_rgba=bg_rgba, text_color=text_color, font_size_pt=self.font_size))
         self.reposition()
+
+    def wheelEvent(self, event):
+        """Item #15: Ctrl+Scroll resizes subtitle font live and persists it."""
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            delta = event.angleDelta().y()
+            if delta != 0:
+                new_sz = max(10, min(36, self.font_size + (1 if delta > 0 else -1)))
+                if new_sz != self.font_size:
+                    self.font_size = new_sz
+                    try:
+                        TTSSettingsStore(self.config_dir).save({'subtitles_font_size': str(new_sz)})
+                    except Exception:
+                        pass
+                    self.load_settings()
+                event.accept()
+                return
+        super().wheelEvent(event)
 
     def reposition(self):
         screen = QGuiApplication.primaryScreen()
@@ -2980,8 +3038,8 @@ class SubtitlesWindow(QWidget):
             return
         if session_id != self._current_session_id:
             self._current_session_id = session_id
-            if not self._segment_words:
-                self._segment_words.clear()
+            self._segment_words.clear()
+            self._sentence_groups = group_chunks_into_sentences(chunks_meta)
             self._active_idx = -1
             self._active_text = ''
             self._last_word_idx = -2
@@ -2991,7 +3049,13 @@ class SubtitlesWindow(QWidget):
             self.hide()
             return
 
+        # Item #15: Display full natural sentence group instead of raw synthesis chunk fragment
         raw_text = str(chunks_meta[active_idx].get('text', '')).strip()
+        if self._sentence_groups:
+            for grp in self._sentence_groups:
+                if grp['start_chunk'] <= active_idx <= grp['end_chunk']:
+                    raw_text = grp['text']
+                    break
 
         # Check words json for karaoke
         if active_idx not in self._segment_words:
@@ -3081,9 +3145,12 @@ class LiveTranscriptWindow(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setFixedWidth(380)
-        self.setMinimumHeight(240)
-        self.setMaximumHeight(440)
+        # Item #15: Resizable width & height for Live Transcript drawer
+        self.setMinimumWidth(300)
+        self.setMaximumWidth(900)
+        self.setMinimumHeight(200)
+        self.setMaximumHeight(900)
+        self.resize(400, 320)
 
         self._dragging = False
         self._drag_offset = QPoint(0, 0)
@@ -3091,6 +3158,7 @@ class LiveTranscriptWindow(QWidget):
         self._transcript_session_id: str = ''
         self._transcript_active_idx: int = -1
         self._transcript_rows: List[QFrame] = []
+        self._sentence_groups: List[dict] = []
         self._segment_words: Dict[int, List[Dict[str, Any]]] = {}
         self._search_query: str = ''
 
@@ -3158,6 +3226,16 @@ class LiveTranscriptWindow(QWidget):
         self.transcript_scroll.setWidget(self.transcript_list_widget)
 
         card_layout.addWidget(self.transcript_scroll)
+
+        # Item #15: Bottom-right resize grip for smooth width/height resizing
+        grip_row = QHBoxLayout()
+        grip_row.setContentsMargins(0, 0, 4, 2)
+        grip_row.addStretch(1)
+        self.size_grip = QSizeGrip(self.card)
+        self.size_grip.setFixedSize(14, 14)
+        grip_row.addWidget(self.size_grip)
+        card_layout.addLayout(grip_row)
+
         outer.addWidget(self.card)
         self.apply_theme()
 
@@ -3202,18 +3280,20 @@ class LiveTranscriptWindow(QWidget):
                 row.setVisible(self._search_query in t if self._search_query else True)
 
     def _sync_transcript(self, session_id: str, chunks_meta: List[dict], active_idx: int):
-        if session_id != self._transcript_session_id or len(self._transcript_rows) != len(chunks_meta):
+        groups = group_chunks_into_sentences(chunks_meta) if chunks_meta else []
+        if session_id != self._transcript_session_id or len(self._transcript_rows) != len(groups):
             self._transcript_session_id = session_id
             self._transcript_active_idx = -1
             self._transcript_rows.clear()
+            self._sentence_groups = groups
             self._segment_words.clear()
             while self.transcript_list_layout.count():
                 child = self.transcript_list_layout.takeAt(0)
                 if child.widget():
                     child.widget().deleteLater()
 
-            self.count_badge.setText(str(len(chunks_meta)))
-            for idx, cmeta in enumerate(chunks_meta):
+            self.count_badge.setText(str(len(groups)))
+            for g_idx, grp in enumerate(groups):
                 row = QFrame()
                 row.setProperty('class', 'transcriptRow')
                 row.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
@@ -3221,17 +3301,18 @@ class LiveTranscriptWindow(QWidget):
                 rl.setContentsMargins(8, 6, 8, 6)
                 rl.setSpacing(6)
 
-                lang_tag = str(cmeta.get('lang', 'en')).upper()
-                txt = str(cmeta.get('text', '')).strip()
-                snippet = txt if len(txt) <= 95 else txt[:92].rstrip() + '…'
-                lbl = QLabel(f'{idx + 1}. [{lang_tag}] {snippet}')
-                lbl.setObjectName(f'transcriptLbl_{idx}')
+                lang_tag = str(grp.get('lang', 'en')).upper()
+                txt = str(grp.get('text', '')).strip()
+                snippet = txt if len(txt) <= 180 else txt[:177].rstrip() + '…'
+                lbl = QLabel(f'{g_idx + 1}. [{lang_tag}] {snippet}')
+                lbl.setObjectName(f'transcriptLbl_{g_idx}')
                 lbl.setProperty('class', 'transcriptText')
                 lbl.setWordWrap(True)
                 lbl.setToolTip(txt)
                 rl.addWidget(lbl, 1)
 
-                row.mousePressEvent = lambda e, i=idx: (
+                start_chunk = int(grp.get('start_chunk', g_idx))
+                row.mousePressEvent = lambda e, i=start_chunk: (
                     (play_haptic_click(), self.controller.jump_to_segment(i)) if e.button() == Qt.MouseButton.LeftButton else None
                 )
                 self.transcript_list_layout.addWidget(row)
@@ -3239,26 +3320,34 @@ class LiveTranscriptWindow(QWidget):
             self.transcript_list_layout.addStretch(1)
             self._filter_rows()
 
-        # Update row active state styling when segment index changes
-        if active_idx != self._transcript_active_idx and 0 <= active_idx < len(self._transcript_rows):
+        # Map active chunk index to sentence group index
+        active_group_idx = -1
+        for g_idx, grp in enumerate(self._sentence_groups):
+            if grp['start_chunk'] <= active_idx <= grp['end_chunk']:
+                active_group_idx = g_idx
+                break
+
+        # Update row active state styling when sentence group changes
+        if active_group_idx != self._transcript_active_idx and 0 <= active_group_idx < len(self._transcript_rows):
             prev_idx = self._transcript_active_idx
-            self._transcript_active_idx = active_idx
-            if 0 <= prev_idx < len(self._transcript_rows) and prev_idx < len(chunks_meta):
+            self._transcript_active_idx = active_group_idx
+            if 0 <= prev_idx < len(self._transcript_rows) and prev_idx < len(self._sentence_groups):
                 prev_row = self._transcript_rows[prev_idx]
                 prev_row.setProperty('class', 'transcriptRow')
                 prev_row.style().unpolish(prev_row)
                 prev_row.style().polish(prev_row)
                 prev_lbl = prev_row.findChild(QLabel)
                 if prev_lbl is not None:
-                    prev_lang = str(chunks_meta[prev_idx].get('lang', 'en')).upper()
-                    prev_txt = str(chunks_meta[prev_idx].get('text', '')).strip()
-                    prev_snip = prev_txt if len(prev_txt) <= 95 else prev_txt[:92].rstrip() + '…'
+                    prev_grp = self._sentence_groups[prev_idx]
+                    prev_lang = str(prev_grp.get('lang', 'en')).upper()
+                    prev_txt = str(prev_grp.get('text', '')).strip()
+                    prev_snip = prev_txt if len(prev_txt) <= 180 else prev_txt[:177].rstrip() + '…'
                     prev_lbl.setText(f'{prev_idx + 1}. [{prev_lang}] {prev_snip}')
                     prev_lbl.setProperty('class', 'transcriptText')
                     prev_lbl.style().unpolish(prev_lbl)
                     prev_lbl.style().polish(prev_lbl)
 
-            act_row = self._transcript_rows[active_idx]
+            act_row = self._transcript_rows[active_group_idx]
             act_row.setProperty('class', 'transcriptRowActive')
             act_row.style().unpolish(act_row)
             act_row.style().polish(act_row)
@@ -3267,7 +3356,7 @@ class LiveTranscriptWindow(QWidget):
                 act_lbl.setProperty('class', 'transcriptTextActive')
                 act_lbl.style().unpolish(act_lbl)
                 act_lbl.style().polish(act_lbl)
-            self.transcript_scroll.ensureWidgetVisible(self._transcript_rows[active_idx], 0, 24)
+            self.transcript_scroll.ensureWidgetVisible(act_row, 0, 24)
 
         # Dynamic word-level karaoke tracking within the active segment
         if 0 <= active_idx < len(self._transcript_rows) and active_idx < len(chunks_meta):
@@ -3335,6 +3424,145 @@ class LiveTranscriptWindow(QWidget):
             event.accept()
 
 
+# ── Idle Floating Corner Orb (OpenWhisper-style, Item #13) ────────────────────
+
+class IdleCornerOrb(QWidget):
+    """
+    Compact circular corner orb (~42px) shown when playback is idle/finished
+    in Idle Orb mode. Pinned to a user-chosen corner (default: bottom_left),
+    subtle translucent idle styling, crisp hover highlight, 1-click expand,
+    and right-click quick actions menu.
+    """
+    expandRequested = pyqtSignal()
+    speakClipboardRequested = pyqtSignal()
+    ocrRequested = pyqtSignal()
+    queueRequested = pyqtSignal()
+    settingsRequested = pyqtSignal()
+    cornerChanged = pyqtSignal(str)
+
+    VALID_CORNERS = ('bottom_left', 'bottom_right', 'top_left', 'top_right')
+
+    def __init__(self, corner: str = 'bottom_left', theme: str = 'dark'):
+        super().__init__(None)
+        self.corner: str = corner if corner in self.VALID_CORNERS else 'bottom_left'
+        self._theme: str = theme
+        self._hovered: bool = False
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setFixedSize(42, 42)
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setToolTip('Speak a Loud — Click to expand player (Right-click for quick actions)')
+        self.setWindowOpacity(0.45)
+
+    def pin_to_corner(self, corner: Optional[str] = None, margin: int = 18) -> QPoint:
+        if corner and corner in self.VALID_CORNERS:
+            self.corner = corner
+        screen = QGuiApplication.primaryScreen()
+        geo = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
+        w, h = self.width(), self.height()
+        if self.corner == 'bottom_right':
+            pos = QPoint(geo.right() - w - margin, geo.bottom() - h - margin)
+        elif self.corner == 'top_left':
+            pos = QPoint(geo.left() + margin, geo.top() + margin)
+        elif self.corner == 'top_right':
+            pos = QPoint(geo.right() - w - margin, geo.top() + margin)
+        else:  # bottom_left (OpenWhisper default)
+            pos = QPoint(geo.left() + margin, geo.bottom() - h - margin)
+        self.move(pos)
+        return pos
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(2.5, 2.5, self.width() - 5.0, self.height() - 5.0)
+        if self._hovered:
+            bg = QColor('#4F46E5')
+            border = QColor('#818CF8')
+            icon_col = '#FFFFFF'
+        elif self._theme == 'light':
+            bg = QColor(241, 245, 249, 230)
+            border = QColor(148, 163, 184, 200)
+            icon_col = '#334155'
+        else:
+            bg = QColor(24, 28, 38, 225)
+            border = QColor(100, 116, 139, 175)
+            icon_col = '#CBD5E1'
+        p.setBrush(bg)
+        p.setPen(QPen(border, 1.6))
+        p.drawEllipse(rect)
+        pm = lucide_pixmap('volume-2' if 'volume-2' in LUCIDE_SVGS else 'play', icon_col, 18)
+        ix = int((self.width() - pm.width()) / 2)
+        iy = int((self.height() - pm.height()) / 2)
+        p.drawPixmap(ix, iy, pm)
+        p.end()
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.setWindowOpacity(1.0)
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.setWindowOpacity(0.45)
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.expandRequested.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        act_expand = menu.addAction('Expand Player Bar')
+        act_clip = menu.addAction('Speak Clipboard')
+        act_ocr = menu.addAction('OCR Screen Region')
+        act_queue = menu.addAction('Queue & Recent History')
+        menu.addSeparator()
+        corner_menu = menu.addMenu('Orb Corner')
+        corner_actions = {}
+        labels = {
+            'bottom_left': 'Bottom-Left (Default)',
+            'bottom_right': 'Bottom-Right',
+            'top_left': 'Top-Left',
+            'top_right': 'Top-Right',
+        }
+        for key, label in labels.items():
+            a = corner_menu.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(self.corner == key)
+            corner_actions[a] = key
+        act_settings = menu.addAction('Settings Studio')
+        menu.addSeparator()
+        act_hide = menu.addAction('Hide Orb')
+
+        chosen = menu.exec(event.globalPos())
+        if chosen == act_expand:
+            self.expandRequested.emit()
+        elif chosen == act_clip:
+            self.speakClipboardRequested.emit()
+        elif chosen == act_ocr:
+            self.ocrRequested.emit()
+        elif chosen == act_queue:
+            self.queueRequested.emit()
+        elif chosen == act_settings:
+            self.settingsRequested.emit()
+        elif chosen == act_hide:
+            self.hide()
+        elif chosen in corner_actions:
+            new_corner = corner_actions[chosen]
+            self.pin_to_corner(new_corner)
+            self.cornerChanged.emit(new_corner)
+
+
 # ── Floating On-Screen Player HUD (FloatingPlayerUI + ChunkedProgressUI) ──────
 
 class FloatingPlayerWindow(QWidget):
@@ -3376,11 +3604,21 @@ class FloatingPlayerWindow(QWidget):
         self._pre_peek_pos: Optional[QPoint] = None
         self._manual_peek_locked: bool = False
         self._peek_restore_timer: Optional[QTimer] = None
+        self.hud_idle_orb_enabled: bool = False
+        self.hud_idle_orb_corner: str = 'bottom_left'
+        self._in_idle_orb: bool = False
 
         # Decoupled independent companion windows (preserves compact HUD height)
         self.transcript_window = LiveTranscriptWindow(self.controller, config_dir=self.config_dir)
         self.transcript_box = self.transcript_window  # Alias for backward compatibility
         self.subtitles_window = SubtitlesWindow(self.controller, config_dir=self.config_dir)
+        self.idle_orb = IdleCornerOrb(corner=self.hud_idle_orb_corner, theme='dark')
+        self.idle_orb.expandRequested.connect(self._expand_from_orb)
+        self.idle_orb.speakClipboardRequested.connect(self._on_orb_speak_clipboard)
+        self.idle_orb.ocrRequested.connect(self._on_ocr_clicked)
+        self.idle_orb.queueRequested.connect(self._toggle_queue_window)
+        self.idle_orb.settingsRequested.connect(self._on_open_settings)
+        self.idle_orb.cornerChanged.connect(self._set_idle_orb_corner)
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -3439,6 +3677,7 @@ class FloatingPlayerWindow(QWidget):
 
         self.lbl_current = QLabel('0:00')
         self.lbl_current.setObjectName('timeLabel')
+        self.lbl_current.setMinimumWidth(34)
         self.lbl_current.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         progress_row.addWidget(self.lbl_current)
 
@@ -3823,11 +4062,17 @@ class FloatingPlayerWindow(QWidget):
             self.hud_idle_timeout_sec = 5.0
         self.hud_idle_timeout_sec = max(1.0, min(60.0, self.hud_idle_timeout_sec))
 
-        # Non-intrusive HUD Workflow Mode ('standard' | 'unobtrusive' | 'edge_peek')
+        # Non-intrusive HUD Workflow Mode ('standard' | 'unobtrusive' | 'edge_peek' | 'idle_orb')
         wf_mode = str(st.get('hud_workflow_mode', getattr(self, 'hud_workflow_mode', 'standard'))).strip().lower()
-        if wf_mode not in ('standard', 'unobtrusive', 'edge_peek'):
+        if wf_mode not in ('standard', 'unobtrusive', 'edge_peek', 'idle_orb'):
             wf_mode = 'standard'
         self.hud_workflow_mode = wf_mode
+        self.hud_idle_orb_enabled = (st.get('hud_idle_orb_enabled', 'no') == 'yes') or (wf_mode == 'idle_orb')
+        orb_corner = str(st.get('hud_idle_orb_corner', 'bottom_left')).strip().lower()
+        if orb_corner in IdleCornerOrb.VALID_CORNERS:
+            self.hud_idle_orb_corner = orb_corner
+            if hasattr(self, 'idle_orb'):
+                self.idle_orb.corner = orb_corner
         if wf_mode != 'edge_peek' and self._edge_peeked and not self._manual_peek_locked:
             self._set_edge_peeked(False)
 
@@ -3901,6 +4146,8 @@ class FloatingPlayerWindow(QWidget):
         self.setMaximumHeight(16777215)
         if self.layout():
             self.layout().activate()
+        # Item #11: Preserve top-left anchor so expanding/collapsing drawer never shifts the bar under the cursor
+        orig_x, orig_y = self.x(), self.y()
         target_h = max(62, self.layout().sizeHint().height() if self.layout() else 72)
         self.resize(target_w, target_h)
 
@@ -3908,10 +4155,48 @@ class FloatingPlayerWindow(QWidget):
         screen = QApplication.screenAt(self.pos()) or QApplication.primaryScreen()
         if screen is not None:
             s_avail = screen.availableGeometry()
-            cx = max(int(s_avail.left()) + 6, min(self.x(), int(s_avail.right()) - self.width() - 6))
-            cy = max(int(s_avail.top()) + 6, min(self.y(), int(s_avail.bottom()) - self.height() - 6))
+            cx = max(int(s_avail.left()) + 6, min(orig_x, int(s_avail.right()) - self.width() - 6))
+            cy = max(int(s_avail.top()) + 6, min(orig_y, int(s_avail.bottom()) - self.height() - 6))
             if cx != self.x() or cy != self.y():
                 self.move(cx, cy)
+
+    def _shrink_to_orb(self):
+        """Item #13: Smoothly collapse idle HUD into the compact corner orb."""
+        if not hasattr(self, 'idle_orb') or self._in_idle_orb:
+            return
+        self._in_idle_orb = True
+        self.idle_orb._theme = getattr(self, '_current_theme', 'dark')
+        self.idle_orb.pin_to_corner(self.hud_idle_orb_corner)
+        self.hide()
+        self.idle_orb.show()
+        self.idle_orb.raise_()
+
+    def _expand_from_orb(self):
+        """Item #13: Expand from corner orb back to the full floating HUD player bar."""
+        self._in_idle_orb = False
+        self._last_active_time = time.time()
+        if hasattr(self, 'idle_orb') and self.idle_orb.isVisible():
+            self.idle_orb.hide()
+        self.manually_opened = True
+        self.show()
+        self.raise_()
+        self._ensure_stays_on_top(force=True)
+
+    def _on_orb_speak_clipboard(self):
+        self._expand_from_orb()
+        subprocess.Popen(
+            ['bash', os.path.join(SCRIPT_DIR, 'speak.sh')],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    def _set_idle_orb_corner(self, corner: str):
+        if corner in IdleCornerOrb.VALID_CORNERS:
+            self.hud_idle_orb_corner = corner
+            try:
+                TTSSettingsStore(getattr(self, 'config_dir', CONFIG_DIR)).save({'hud_idle_orb_corner': corner})
+            except Exception:
+                pass
 
     def _set_edge_peeked(self, peeked: bool, manual: bool = False):
         """Collapse the HUD into a sleek 14px screen-edge tab or expand it back out."""
@@ -4014,6 +4299,22 @@ class FloatingPlayerWindow(QWidget):
         idle_fading_on = getattr(self, 'hud_idle_fading_enabled', True)
         wf_mode = getattr(self, 'hud_workflow_mode', 'standard')
         hover_away_sec = now - getattr(self, '_last_hover_leave_time', now)
+
+        # Item #13: Idle Floating Corner Orb transition
+        orb_mode = getattr(self, 'hud_idle_orb_enabled', False) or (wf_mode == 'idle_orb')
+        if orb_mode:
+            if is_session_active:
+                self._last_active_time = now
+                if getattr(self, '_in_idle_orb', False):
+                    self._expand_from_orb()
+            elif (
+                not self.underMouse()
+                and not self._dragging
+                and not (hasattr(self, 'tools_box') and self.tools_box.isVisible())
+                and (now - getattr(self, '_last_active_time', now)) >= getattr(self, 'hud_idle_timeout_sec', 5.0)
+            ):
+                self._shrink_to_orb()
+                return
 
         # Edge-peek auto-tuck when mouse is away and tools drawer is closed
         if wf_mode == 'edge_peek' and not self.underMouse() and not self._dragging:
@@ -4558,13 +4859,14 @@ class FloatingPlayerWindow(QWidget):
         if hasattr(self, 'transcript_window') and self.transcript_window.isVisible():
             self.transcript_window._sync_transcript(sid, data.get('chunks_meta', []), data.get('active_segment_index', 0))
 
-        # Sync Subtitles Overlay if enabled/visible
+        # Sync Subtitles Overlay if enabled/auto-show/visible (Item #15)
         if hasattr(self, 'subtitles_window'):
+            auto_sub = getattr(self.subtitles_window, 'auto_show', False) or read_bool_config('subtitles_auto_show', False)
             if not is_active:
                 if self.subtitles_window.isVisible():
                     self.subtitles_window.lbl_text.setText('')
                     self.subtitles_window.hide()
-            elif read_bool_config('subtitles_enabled', False) and sid != self.user_dismissed_session:
+            elif (read_bool_config('subtitles_enabled', False) or auto_sub) and sid != self.user_dismissed_session:
                 if not self.subtitles_window.isVisible():
                     self.subtitles_window.show()
             if is_active and self.subtitles_window.isVisible():

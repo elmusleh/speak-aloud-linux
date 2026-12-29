@@ -752,6 +752,9 @@ class TTSSettingsWindow(QDialog):
         self.chk_subtitles_click_through = QCheckBox("Click-Through Mode (mouse clicks pass through subtitles to underlying windows)")
         layout.addWidget(self.chk_subtitles_click_through)
 
+        self.chk_subtitles_auto_show = QCheckBox("Auto-show Movie Subtitle Bar during playback and auto-hide when idle")
+        layout.addWidget(self.chk_subtitles_auto_show)
+
         # Section 2.5: Playback Jump Intervals
         sec_jump = QLabel("Playback Jump Intervals")
         sec_jump.setProperty("class", "sectionHeader")
@@ -792,7 +795,20 @@ class TTSSettingsWindow(QDialog):
         self.cb_workflow_mode.addItem("Standard — Solid while playing, fade when finished", "standard")
         self.cb_workflow_mode.addItem("Unobtrusive Ghost — Dim while playing so you can read through it", "unobtrusive")
         self.cb_workflow_mode.addItem("Auto Edge-Peek — Tuck into a 14px screen-edge tab until hovered", "edge_peek")
+        self.cb_workflow_mode.addItem("Idle Corner Orb — Shrink into a compact corner orb when idle", "idle_orb")
         wf_row.addWidget(self.cb_workflow_mode, 1)
+
+        orb_row = QHBoxLayout()
+        orb_lbl = QLabel("Idle Corner Orb Position:")
+        orb_lbl.setStyleSheet("font-size: 11px; color: #94A3B8;")
+        orb_row.addWidget(orb_lbl)
+        self.cb_idle_orb_corner = QComboBox()
+        self.cb_idle_orb_corner.addItem("Bottom-Left (Default)", "bottom_left")
+        self.cb_idle_orb_corner.addItem("Bottom-Right", "bottom_right")
+        self.cb_idle_orb_corner.addItem("Top-Left", "top_left")
+        self.cb_idle_orb_corner.addItem("Top-Right", "top_right")
+        orb_row.addWidget(self.cb_idle_orb_corner, 1)
+        layout.addLayout(orb_row)
         layout.addLayout(wf_row)
 
         unob_row = QHBoxLayout()
@@ -1317,6 +1333,7 @@ class TTSSettingsWindow(QDialog):
         self.ed_subtitles_bg_color.setText(read_cfg('subtitles_bg_color', '#0A0C10'))
         self.chk_subtitles_karaoke.setChecked(read_bool_cfg('subtitles_karaoke', True))
         self.chk_subtitles_click_through.setChecked(read_bool_cfg('subtitles_click_through', True))
+        self.chk_subtitles_auto_show.setChecked(read_bool_cfg('subtitles_auto_show', False))
         try:
             self.sl_subtitles_width.setValue(max(40, min(95, read_int_cfg('subtitles_width_percent', 80, strip_chars=''))))
         except Exception:
@@ -1330,6 +1347,9 @@ class TTSSettingsWindow(QDialog):
         wf_mode = read_cfg('hud_workflow_mode', 'standard').lower()
         idx_wf = self.cb_workflow_mode.findData(wf_mode)
         self.cb_workflow_mode.setCurrentIndex(idx_wf if idx_wf >= 0 else 0)
+        orb_corner = read_cfg('hud_idle_orb_corner', 'bottom_left').lower()
+        idx_orb = self.cb_idle_orb_corner.findData(orb_corner)
+        self.cb_idle_orb_corner.setCurrentIndex(idx_orb if idx_orb >= 0 else 0)
         try:
             unob_val = float(read_cfg('hud_unobtrusive_opacity', '0.30'))
             self.sl_unobtrusive_opacity.setValue(max(10, min(85, int(round(unob_val * 100)))))
@@ -1445,6 +1465,8 @@ class TTSSettingsWindow(QDialog):
         show_chunks = 'yes' if self.chk_show_chunks.isChecked() else 'no'
         show_chunk_strip = 'yes' if self.chk_show_chunk_strip.isChecked() else 'no'
         hud_workflow_mode = self.cb_workflow_mode.currentData() or 'standard'
+        hud_idle_orb_corner = self.cb_idle_orb_corner.currentData() or 'bottom_left'
+        hud_idle_orb_enabled = 'yes' if hud_workflow_mode == 'idle_orb' else 'no'
         hud_unobtrusive_opacity = f"{self.sl_unobtrusive_opacity.value() / 100.0:.2f}"
         btn_close = 'yes' if self.chk_btn_close.isChecked() else 'no'
         btn_more = 'yes' if self.chk_btn_more.isChecked() else 'no'
@@ -1467,6 +1489,7 @@ class TTSSettingsWindow(QDialog):
         sub_op = f"{self.sl_subtitles_opacity.value() / 100.0:.2f}"
         sub_kar = 'yes' if self.chk_subtitles_karaoke.isChecked() else 'no'
         sub_ct = 'yes' if self.chk_subtitles_click_through.isChecked() else 'no'
+        sub_auto = 'yes' if self.chk_subtitles_auto_show.isChecked() else 'no'
         sub_width = str(self.sl_subtitles_width.value())
         hud_opacity = f"{self.sl_opacity.value() / 100.0:.2f}"
         hud_idle_fading = 'yes' if self.chk_idle_fading.isChecked() else 'no'
@@ -1552,6 +1575,8 @@ class TTSSettingsWindow(QDialog):
             'hud_show_chunks': show_chunks,
             'hud_show_chunk_strip': show_chunk_strip,
             'hud_workflow_mode': hud_workflow_mode,
+            'hud_idle_orb_enabled': hud_idle_orb_enabled,
+            'hud_idle_orb_corner': hud_idle_orb_corner,
             'hud_unobtrusive_opacity': hud_unobtrusive_opacity,
             'hud_btn_close': btn_close,
             'hud_btn_more': btn_more,
@@ -1572,6 +1597,7 @@ class TTSSettingsWindow(QDialog):
             'subtitles_bg_opacity': sub_op,
             'subtitles_karaoke': sub_kar,
             'subtitles_click_through': sub_ct,
+            'subtitles_auto_show': sub_auto,
             'hud_opacity': hud_opacity,
             'hud_idle_fading_enabled': hud_idle_fading,
             'hud_idle_opacity': hud_idle_opacity,

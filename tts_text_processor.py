@@ -1008,6 +1008,11 @@ class TTSSettingsStore:
         'hud_show_chunk_strip': 'no',
         'hud_workflow_mode': 'standard',
         'hud_unobtrusive_opacity': '0.30',
+        'hud_idle_orb_enabled': 'no',
+        'hud_idle_orb_corner': 'bottom_left',
+        'subtitles_auto_show': 'no',
+        'transcript_remember_open': 'yes',
+        'transcript_last_open': 'no',
         'hud_btn_more': 'yes',
         'hud_btn_close': 'yes',
         'hud_btn_enqueue': 'yes',
@@ -1135,10 +1140,19 @@ class TTSSettingsStore:
             'hud_show_chunk_strip': _norm_yes_no(src.get('hud_show_chunk_strip'), False),
             'hud_workflow_mode': (
                 _sanitize_str(src.get('hud_workflow_mode'), 24, 'standard').lower()
-                if _sanitize_str(src.get('hud_workflow_mode'), 24, 'standard').lower() in ('standard', 'unobtrusive', 'edge_peek')
+                if _sanitize_str(src.get('hud_workflow_mode'), 24, 'standard').lower() in ('standard', 'unobtrusive', 'edge_peek', 'idle_orb')
                 else 'standard'
             ),
             'hud_unobtrusive_opacity': f"{_parse_float_clamped(src.get('hud_unobtrusive_opacity'), 0.10, 0.85, 0.30):.2f}",
+            'hud_idle_orb_enabled': _norm_yes_no(src.get('hud_idle_orb_enabled'), False),
+            'hud_idle_orb_corner': (
+                _sanitize_str(src.get('hud_idle_orb_corner'), 24, 'bottom_left').lower()
+                if _sanitize_str(src.get('hud_idle_orb_corner'), 24, 'bottom_left').lower() in ('bottom_left', 'bottom_right', 'top_left', 'top_right')
+                else 'bottom_left'
+            ),
+            'subtitles_auto_show': _norm_yes_no(src.get('subtitles_auto_show'), False),
+            'transcript_remember_open': _norm_yes_no(src.get('transcript_remember_open'), True),
+            'transcript_last_open': _norm_yes_no(src.get('transcript_last_open'), False),
             'hud_btn_more': _norm_yes_no(src.get('hud_btn_more'), True),
             'hud_btn_close': _norm_yes_no(src.get('hud_btn_close'), True),
             'hud_btn_enqueue': _norm_yes_no(src.get('hud_btn_enqueue'), True),
@@ -2699,6 +2713,51 @@ def build_mpv_cmd(
     if pause:
         cmd.append('--pause')
     return cmd
+
+
+def group_chunks_into_sentences(chunks_meta: List[dict]) -> List[dict]:
+    """
+    Item #15: Group raw TTS synthesis chunks into natural complete sentence blocks
+    so the Movie Subtitle Bar and Live Transcript Drawer display clean sentences
+    instead of mechanically chopped synthesis fragments.
+    """
+    if not chunks_meta:
+        return []
+    groups: List[dict] = []
+    buf_texts: List[str] = []
+    buf_indices: List[int] = []
+    buf_lang: str = str(chunks_meta[0].get('lang', 'en'))
+    sentence_end_re = re.compile(r'[.!?؟…]["\')\]]*$')
+
+    def _flush():
+        if not buf_texts:
+            return
+        groups.append({
+            'text': ' '.join(buf_texts).strip(),
+            'lang': buf_lang,
+            'start_chunk': buf_indices[0],
+            'end_chunk': buf_indices[-1],
+            'chunk_indices': list(buf_indices),
+        })
+        buf_texts.clear()
+        buf_indices.clear()
+
+    for idx, cm in enumerate(chunks_meta):
+        txt = str(cm.get('text', '')).strip()
+        lang = str(cm.get('lang', 'en'))
+        if not txt:
+            continue
+        if buf_texts and lang != buf_lang:
+            _flush()
+        if not buf_texts:
+            buf_lang = lang
+        buf_texts.append(txt)
+        buf_indices.append(idx)
+        if sentence_end_re.search(txt) or sum(len(t) for t in buf_texts) >= 220:
+            _flush()
+
+    _flush()
+    return groups
 
 
 def _is_wav_file(path: str) -> bool:
