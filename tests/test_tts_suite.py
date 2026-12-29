@@ -3484,6 +3484,55 @@ def test_batch5_ocr_workflow_protected_and_modular_facades():
     assert tts_hud_widgets.FloatingPlayerWindow.__name__ == 'FloatingPlayerWindow'
 
 
+def test_natural_prosody_punctuation_hygiene_and_paragraph_pauses(tmp_path):
+    """Verify punctuation hygiene eliminates stray ', .' / '. Item' / '..' artifacts and
+    preserves natural pauses for sentences (280ms), questions (400ms), and paragraphs (550ms)."""
+    from tts_text_processor import (
+        clean_and_filter_text,
+        compute_natural_pause_ms,
+        process_and_write_segments,
+        split_into_chunks,
+    )
+
+    # 1. Punctuation hygiene: parenthetical before colon/period must not leave ", :" or ", ."
+    cleaned_p = clean_and_filter_text(
+        'Claims (not verified by this transcript): check this.\n• Bullet item one\nThis is a soft wrapped\nline continuing naturally.',
+        adaptive_prosody=True,
+    )
+    assert ', :' not in cleaned_p
+    assert ', .' not in cleaned_p
+    assert '..' not in cleaned_p
+    assert not cleaned_p.startswith('.')
+    assert 'soft wrapped line continuing naturally.' in cleaned_p
+
+    # 2. Natural pause durations
+    assert compute_natural_pause_ms('This is a sentence.') == 280
+    assert compute_natural_pause_ms('Is this possible?') == 400
+    assert compute_natural_pause_ms('Watch out!') == 350
+    assert compute_natural_pause_ms('End of paragraph.', is_paragraph_end=True) == 550
+    assert compute_natural_pause_ms('Mid-sentence split without period') == 0
+
+    # 3. Paragraph breaks and questions flush cleanly into separate chunks with .pause sidecars
+    multi = (
+        "First paragraph has a sentence. Is this a question?\n\n"
+        "Second paragraph starts cleanly after a breath."
+    )
+    chunks = split_into_chunks([('en', multi)], first_chunk_max=140, max_segment_chars=280)
+    assert len(chunks) >= 2
+    assert 'First paragraph' in chunks[0][1]
+    assert 'Second paragraph' in chunks[-1][1]
+    assert 'Second paragraph' not in chunks[0][1]
+
+    work = tmp_path / 'prosody_work'
+    cnt = process_and_write_segments(multi, str(work))
+    assert cnt >= 2
+    p0 = int((work / 'seg_000.pause').read_text(encoding='utf-8').strip())
+    assert p0 >= 400  # paragraph end (550ms) or question beat (400ms)
+    p_last = int((work / f'seg_{cnt - 1:03d}.pause').read_text(encoding='utf-8').strip())
+    assert p_last == 0
+
+
+
 
 
 

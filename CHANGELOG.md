@@ -2,6 +2,12 @@
 
 ## 2026-12-29
 
+- **Natural Speech Flow: Punctuation Hygiene & Smart Sentence/Question/Paragraph Pauses (`tts_text_processor.py`, `speak.sh`, `tts_hud.py`, `tests/test_tts_suite.py`)**:
+  - **Eliminated Mispronounced Punctuation Artifacts (`clean_and_filter_text()`, `apply_adaptive_prosody()`)**: Fixed dangling `, .` / `, :` / `, ?` created after parentheticals, stopped replacing line-leading bullets with orphan periods (`. Item`), stopped appending fake periods to soft-wrapped mid-sentence lines or lines ending in closing quotes/brackets (`."`, `)`), and collapsed duplicate dots/whitespace before punctuation so neural TTS never glitches or speaks stray "dot"/"t"/"d" sounds.
+  - **Paragraph-Aware Chunking & Question-Mark Beats (`split_into_chunks()`, `compute_natural_pause_ms()`)**: Preserved `\n\n` paragraph breaks instead of gluing paragraphs together, flushed chunks cleanly at paragraph boundaries and question marks (`?` / `؟`), and wrote per-segment `seg_XXX.pause` metadata (`550ms` paragraph, `400ms` question, `350ms` exclamation, `280ms` sentence, `0ms` mid-sentence).
+  - **Live & Export Natural Pauses (`speak.sh`, `assemble_full_mp3()`, `tts_hud.py`)**: Interleaved cached `silence_${ms}ms.mp3` pauses between segments during live `mpv` playback and inside `full.mp3` assembly, while holding the HUD playhead smoothly during silence tracks.
+  - **Automated Verification**: Added `test_natural_prosody_punctuation_hygiene_and_paragraph_pauses` (**96/96 tests passing**, `py_compile` & `shellcheck` clean).
+
 - **Batch 5 — Modular Backend/Widgets Facades, OCR Regression Guard & 100% Green Test Suite (`tts_player_backend.py`, `tts_hud_widgets.py`, `tts_text_processor.py`, `tests/test_tts_suite.py`, `GUIDELINES.md`, `SUGGESTIONS.md`)**:
   - **Modular Architecture Facades (`#19`, `tts_player_backend.py`, `tts_hud_widgets.py`)**: Extracted clean playback-backend (`build_mpv_cmd`, `measure_audio_duration`, `assemble_full_mp3`, `group_chunks_into_sentences`, `get_timeline_controller_class`) and HUD-widgets (`IdleCornerOrb`, `ClickJumpSlider`, `SubtitlesWindow`, `LiveTranscriptWindow`, `QueueManagerWindow`, `FloatingPlayerWindow`) module facades with 100% backward compatibility.
   - **OCR Protection Smoke Test (`#17`, `tests/test_tts_suite.py`)**: Added `test_batch5_ocr_workflow_protected_and_modular_facades` guarding all `tts_ocr.py` entrypoints and `speak.sh --ocr` / `--ocr-image` CLI wiring.

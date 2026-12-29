@@ -1614,6 +1614,9 @@ class MPVTimelineController:
                     seg_idx, _ = self._target_segment_and_offset(global_t)
                     self.active_segment_index = seg_idx
                     self.current_time = global_t
+                elif isinstance(filename, str) and filename.startswith('silence_'):
+                    # Natural sentence/paragraph pause track — hold playhead smoothly without jumping
+                    pass
                 else:
                     seg_idx = self.active_segment_index
                     if isinstance(filename, str) and filename.startswith('seg_') and filename.endswith('.mp3'):

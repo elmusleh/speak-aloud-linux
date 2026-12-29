@@ -1421,8 +1421,11 @@ def apply_adaptive_prosody(text: str) -> str:
     res = re.sub(r'(?<!,)\s*\(([^()\n]{2,160})\)', _wrap_parenthesis, clean)
     res = re.sub(r'(?<!,)\s*\[([^\[\]\n]{2,160})\]', _wrap_bracket, res)
 
-    # Normalize double punctuation and spacing
+    # Normalize double punctuation, strip dangling commas before terminal punctuation
+    # (prevents ", ." / ", :" / ", ?" artifacts that neural TTS mispronounces)
     res = re.sub(r',\s*,+', ',', res)
+    res = re.sub(r',\s*([.!?:;؟])', r'\1', res)
+    res = re.sub(r'(^|[.!?:;؟]\s*),\s*', r'\1', res)
     res = re.sub(r'\s*;\s*', '; ', res)
     res = re.sub(r'[ \t]{2,}', ' ', res)
     return res.strip()
@@ -1972,22 +1975,45 @@ def clean_and_filter_text(
     if adaptive_prosody:
         text = apply_adaptive_prosody(text)
 
-    # Normalize bullets and list items into clean sentence breaks so bullet lists split naturally
-    text = re.sub(r'[•◦▪▸►●○]', '. ', text)
+    # Normalize bullets and list items cleanly without creating orphan leading periods (". Item")
+    text = re.sub(r'(?m)^\s*[•◦▪▸►●○]\s*', '', text)
+    text = re.sub(r'(?<=\w)\s*[•◦▪▸►●○]\s*', '. ', text)
+    text = re.sub(r'[•◦▪▸►●○]', ' ', text)
     text = re.sub(r'(?m)^\s*[-*+]\s+', '', text)
 
-    # Convert line breaks that don't end with punctuation into sentence boundaries
+    # Convert line breaks smartly:
+    # - Preserve blank lines as paragraph breaks (\n\n)
+    # - Join soft-wrapped mid-sentence lines (next line starts lowercase) with a space instead of fake '.'
+    # - Do NOT append '.' when line already ends with terminal punctuation before closing quote/bracket
+    raw_lines = text.splitlines()
     lines = []
-    for raw_line in text.splitlines():
+    for idx_l, raw_line in enumerate(raw_lines):
         line = raw_line.strip()
         if not line:
             lines.append('\n\n')
             continue
-        if line[-1] not in '.!?;:،؛؟。>':
-            line = line + '.'
+        stripped_end = line.rstrip('"\')]}»”’')
+        ends_with_punct = bool(stripped_end) and (stripped_end[-1] in '.!?;:،؛؟。>')
+        if not ends_with_punct:
+            # Peek next non-empty line to detect soft-wrapped continuation
+            next_is_continuation = False
+            if idx_l + 1 < len(raw_lines):
+                nxt = raw_lines[idx_l + 1].strip()
+                if nxt and nxt[0].islower():
+                    next_is_continuation = True
+            if not next_is_continuation:
+                line = line + '.'
         lines.append(line)
+
     text = ' '.join(lines)
     text = re.sub(r'\s*\n\s*\n\s*', '\n\n', text)
+
+    # Final punctuation hygiene: remove orphan periods / dangling commas / double dots that TTS glitches on
+    text = re.sub(r',\s*([.!?;:؟])', r'\1', text)
+    text = re.sub(r'(?<!\.)\.\.(?!\.)', '.', text)
+    text = re.sub(r'\s+([.,!?;:؟])', r'\1', text)
+    text = re.sub(r'(?m)^\s*\.\s+', '', text)
+    text = re.sub(r'([!?])\1+', r'\1', text)
     text = re.sub(r'[ \t]{2,}', ' ', text).strip()
 
     if len(text) > max_chars:
@@ -2498,6 +2524,30 @@ def _split_oversized_sentence(sent: str, max_len: int):
     return [p for p in pieces if speakable_count(p) >= 2]
 
 
+def compute_natural_pause_ms(chunk_text: str, is_paragraph_end: bool = False) -> int:
+    """
+    Compute a natural human-like pause duration (in ms) after a speech chunk:
+      - Paragraph boundary: 550ms
+      - Question mark (? / ؟): 400ms (lets rising intonation land naturally)
+      - Exclamation mark (!): 350ms
+      - Sentence period / colon (. / 。 / :): 280ms
+      - Mid-sentence split (no terminal punctuation): 0ms (gapless continuation)
+    """
+    txt = (chunk_text or '').strip().rstrip('"\')]}»”’')
+    if not txt:
+        return 0
+    last = txt[-1]
+    if is_paragraph_end:
+        return 550
+    if last in ('?', '؟'):
+        return 400
+    if last == '!':
+        return 350
+    if last in ('.', '。', ':', ';', '؛'):
+        return 280
+    return 0
+
+
 def split_into_chunks(
     lang_segments,
     first_chunk_max: int = 140,
@@ -2505,11 +2555,13 @@ def split_into_chunks(
     pause_punctuation: bool = False,
 ):
     """
-    Split language segments into speech chunks.
-    - Chunk 0 is capped at `first_chunk_max` (~220 chars) so initial audio starts in <0.8s.
-    - Subsequent chunks are capped at `max_segment_chars` (~480 chars) for natural prosody.
-    - When `pause_punctuation` is enabled, splits at major punctuation boundaries while
-      merging very short fragments (<40 chars) so we never spawn dozens of micro-requests.
+    Split language segments into speech chunks while preserving natural paragraph
+    boundaries and question-mark pauses.
+    - Chunk 0 is capped at `first_chunk_max` (~140 chars) so initial audio starts in <0.8s.
+    - Subsequent chunks are capped at `max_segment_chars` (~280 chars) for natural prosody.
+    - Paragraph breaks (`\\n\\n`) always flush the current chunk so separate paragraphs
+      never run together without a pause.
+    - Questions (`?` / `؟`) flush cleanly so rising intonation gets a natural beat.
     """
     final_chunks = []
 
@@ -2517,60 +2569,65 @@ def split_into_chunks(
         # Protect abbreviations
         masked = ABBREV_RE.sub(lambda m: m.group().replace('.', '\x00'), seg_text)
 
-        if pause_punctuation:
-            raw_parts = PUNCT_PAUSE_RE.split(masked)
-        else:
-            raw_parts = []
-            for para in masked.split('\n\n'):
-                para = para.strip()
-                if not para:
-                    continue
-                raw_parts.extend(SENT_SPLIT_RE.split(para))
+        paragraphs = [p.strip() for p in masked.split('\n\n') if p.strip()]
+        if not paragraphs and speakable_count(seg_text) >= 2:
+            paragraphs = [masked.strip()]
 
-        sentences = []
-        for p in raw_parts:
-            restored = p.replace('\x00', '.').strip()
-            if restored and speakable_count(restored) >= 2:
-                sentences.append(restored)
-
-        if not sentences and speakable_count(seg_text) >= 2:
-            sentences = [seg_text.strip()]
-
-        current = ''
-        for sent in sentences:
-            target_max = first_chunk_max if (len(final_chunks) == 0 and not current) else max_segment_chars
-
+        for para in paragraphs:
             if pause_punctuation:
-                # In punctuation-pause mode, flush once current reaches at least 45 chars
-                if current and len(current) >= 45:
-                    final_chunks.append((lang, current))
-                    current = ''
-                    target_max = max_segment_chars
-
-            if len(sent) > target_max:
-                if current:
-                    final_chunks.append((lang, current))
-                    current = ''
-                sub_parts = _split_oversized_sentence(
-                    sent,
-                    first_chunk_max if len(final_chunks) == 0 else max_segment_chars,
-                )
-                for sp in sub_parts[:-1]:
-                    final_chunks.append((lang, sp))
-                if sub_parts:
-                    current = sub_parts[-1]
+                raw_parts = PUNCT_PAUSE_RE.split(para)
             else:
-                cand = (current + ' ' + sent).strip() if current else sent
-                limit = first_chunk_max if len(final_chunks) == 0 else max_segment_chars
-                if len(cand) <= limit:
-                    current = cand
-                else:
+                raw_parts = SENT_SPLIT_RE.split(para)
+
+            sentences = []
+            for p in raw_parts:
+                restored = p.replace('\x00', '.').strip()
+                if restored and speakable_count(restored) >= 2:
+                    sentences.append(restored)
+
+            if not sentences and speakable_count(para) >= 2:
+                sentences = [para.replace('\x00', '.').strip()]
+
+            current = ''
+            for sent in sentences:
+                target_max = first_chunk_max if (len(final_chunks) == 0 and not current) else max_segment_chars
+
+                if pause_punctuation:
+                    if current and len(current) >= 45:
+                        final_chunks.append((lang, current))
+                        current = ''
+                        target_max = max_segment_chars
+
+                if len(sent) > target_max:
                     if current:
                         final_chunks.append((lang, current))
-                    current = sent
+                        current = ''
+                    sub_parts = _split_oversized_sentence(
+                        sent,
+                        first_chunk_max if len(final_chunks) == 0 else max_segment_chars,
+                    )
+                    for sp in sub_parts[:-1]:
+                        final_chunks.append((lang, sp))
+                    if sub_parts:
+                        current = sub_parts[-1]
+                else:
+                    cand = (current + ' ' + sent).strip() if current else sent
+                    limit = first_chunk_max if len(final_chunks) == 0 else max_segment_chars
+                    if len(cand) <= limit:
+                        current = cand
+                    else:
+                        if current:
+                            final_chunks.append((lang, current))
+                        current = sent
 
-        if current and speakable_count(current) >= 2:
-            final_chunks.append((lang, current))
+                # Flush cleanly after a question so rising intonation gets a natural conversational beat
+                if current and current.rstrip('"\')]}»”’').endswith(('?', '؟')) and len(current) >= 20:
+                    final_chunks.append((lang, current))
+                    current = ''
+
+            # Always flush at paragraph boundary so paragraphs never merge breathlessly
+            if current and speakable_count(current) >= 2:
+                final_chunks.append((lang, current))
 
     return final_chunks
 
@@ -2643,6 +2700,10 @@ def process_and_write_segments(
             except OSError:
                 pass
 
+    # Compute paragraph-end tails from cleaned_text so chunks ending a paragraph get a 550ms natural pause
+    para_tails = [p.strip()[-24:] for p in cleaned_text.split('\n\n') if p.strip()]
+    para_tail_idx = 0
+
     manifest_chunks = []
     settings_data = TTSSettingsStore().load()
     for idx, (lang, chunk_text) in enumerate(chunks):
@@ -2651,16 +2712,26 @@ def process_and_write_segments(
         seg_rate = settings_data.get(rate_key, settings_data.get('rate_en', '+0%'))
         rate_mult = parse_rate_multiplier(seg_rate)
 
+        is_para_end = False
+        if para_tail_idx < len(para_tails) and len(para_tails) > 1:
+            tail = para_tails[para_tail_idx]
+            if tail and chunk_text.strip().endswith(tail):
+                is_para_end = True
+                para_tail_idx += 1
+        pause_ms = 0 if idx == len(chunks) - 1 else compute_natural_pause_ms(chunk_text, is_paragraph_end=is_para_end)
+
         with open(os.path.join(workdir, f'seg_{pad}.txt'), 'w', encoding='utf-8') as f:
             f.write(chunk_text)
         with open(os.path.join(workdir, f'seg_{pad}.lang'), 'w', encoding='utf-8') as f:
             f.write(lang)
         with open(os.path.join(workdir, f'seg_{pad}.rate'), 'w', encoding='utf-8') as f:
             f.write(seg_rate)
+        with open(os.path.join(workdir, f'seg_{pad}.pause'), 'w', encoding='utf-8') as f:
+            f.write(f'{pause_ms}\n')
         with open(os.path.join(workdir, f'seg_{pad}.status'), 'w', encoding='utf-8') as f:
             f.write('pending')
 
-        est_dur = round(max(1.2, (len(chunk_text) / 14.5) / max(0.5, rate_mult)), 2)
+        est_dur = round(max(1.2, (len(chunk_text) / 14.5) / max(0.5, rate_mult)) + (pause_ms / 1000.0), 2)
         manifest_chunks.append({
             'id': idx,
             'pad': pad,
@@ -2669,6 +2740,7 @@ def process_and_write_segments(
             'rate_multiplier': rate_mult,
             'text': chunk_text,
             'chars': len(chunk_text),
+            'pause_after_ms': pause_ms,
             'est_duration': est_dur,
         })
 
@@ -2960,9 +3032,48 @@ def assemble_full_mp3(
                         concat_inputs.append(sf)
 
                 if concat_inputs:
+                    # Interleave natural sentence/question/paragraph silence files when seg_XXX.pause > 0
+                    cache_dir = os.path.expanduser('~/.cache/speak-aloud')
+                    os.makedirs(cache_dir, exist_ok=True)
+                    final_concat_inputs: List[str] = []
+                    for c_idx, p in enumerate(concat_inputs):
+                        final_concat_inputs.append(p)
+                        if c_idx < len(concat_inputs) - 1:
+                            orig_sf = seg_files[c_idx]
+                            pause_path = os.path.splitext(orig_sf)[0] + '.pause'
+                            p_ms = 0
+                            if os.path.isfile(pause_path):
+                                try:
+                                    p_ms = int(open(pause_path, 'r', encoding='utf-8').read().strip() or '0')
+                                except Exception:
+                                    p_ms = 0
+                            if 50 <= p_ms <= 2000:
+                                sil_mp3 = os.path.join(cache_dir, f'silence_{p_ms}ms.mp3')
+                                if not (os.path.isfile(sil_mp3) and os.path.getsize(sil_mp3) > 64):
+                                    sil_tmp = os.path.join(tmpdir, f'sil_{p_ms}.mp3')
+                                    s_res = subprocess.run(
+                                        [
+                                            ffmpeg_bin, '-y', '-v', 'error',
+                                            '-f', 'lavfi', '-i', 'anullsrc=r=24000:cl=mono',
+                                            '-t', f'{p_ms / 1000.0:.3f}',
+                                            '-c:a', 'libmp3lame', '-b:a', '64k', '-ar', '24000', '-ac', '1',
+                                            sil_tmp,
+                                        ],
+                                        capture_output=True,
+                                        timeout=10.0,
+                                        check=False,
+                                    )
+                                    if s_res.returncode == 0 and os.path.isfile(sil_tmp) and os.path.getsize(sil_tmp) > 64:
+                                        try:
+                                            shutil.copyfile(sil_tmp, sil_mp3)
+                                        except OSError:
+                                            sil_mp3 = sil_tmp
+                                if os.path.isfile(sil_mp3) and os.path.getsize(sil_mp3) > 64:
+                                    final_concat_inputs.append(sil_mp3)
+
                     list_file = os.path.join(tmpdir, 'concat_list.txt')
                     with open(list_file, 'w', encoding='utf-8') as lf:
-                        for p in concat_inputs:
+                        for p in final_concat_inputs:
                             escaped = p.replace("'", "'\\''")
                             lf.write(f"file '{escaped}'\n")
 

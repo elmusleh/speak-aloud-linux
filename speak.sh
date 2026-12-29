@@ -1034,8 +1034,17 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
                         CURRENT_IDX=$NEXT_IDX
                         debug "Skipping already-queued seg_${NEXT_PAD}.mp3 (dedup)"
                     else
-                        if [ -n "$SILENCE_FILE" ]; then
-                            printf '{"command":["loadfile","%s","append"]}\n' "$SILENCE_FILE" \
+                        # Interleave natural sentence / question / paragraph pause from previous chunk's .pause file
+                        PREV_PAD=$(printf "%03d" "$CURRENT_IDX")
+                        SEG_PAUSE_MS=$(tr -dc '0-9' < "$WORK_DIR/seg_${PREV_PAD}.pause" 2>/dev/null || true)
+                        CHUNK_SILENCE=""
+                        if [ -n "$SEG_PAUSE_MS" ] && [ "$SEG_PAUSE_MS" -ge 50 ] 2>/dev/null; then
+                            CHUNK_SILENCE=$(silence_file_for_delay "$SEG_PAUSE_MS")
+                        elif [ -n "$SILENCE_FILE" ]; then
+                            CHUNK_SILENCE="$SILENCE_FILE"
+                        fi
+                        if [ -n "$CHUNK_SILENCE" ]; then
+                            printf '{"command":["loadfile","%s","append"]}\n' "$CHUNK_SILENCE" \
                                 | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null
                         fi
                         # Respect paused state: use "append" if paused so background downloads
