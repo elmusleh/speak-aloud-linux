@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-29
+
+- **Docs: Add Bug Audit & Stabilization Plan (`TODO_BUGS_AND_IMPROVEMENTS.md`)**:
+  - Drafted a prioritized 15-item bug audit and fix plan (`P0`–`P3`) covering verified root causes in `tts_hud.py` and `speak.sh`: global `--start=+X` skipping chunks on relaunch, one-shot HTTP stream replay failure on `seg_000`, `replay()`/`IDLE_COUNT`/socket cleanup race snapping playback to the end, duplicate playlist entries during streaming seeks, hardcoded `sz / 6000.0` duration drift, blocking main-thread `mpv` IPC, and HUD layout jumps.
+
 ## 2026-12-03
 
 - **Docs: Prune Completed Archive from `SUGGESTIONS.md` & Align `AGENTS.md` (`SUGGESTIONS.md`, `AGENTS.md`)**:
