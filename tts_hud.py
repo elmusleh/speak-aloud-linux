@@ -3655,6 +3655,70 @@ class SubtitlesWindow(QWidget):
         self._build_ui()
         self.load_settings()
 
+    def contextMenuEvent(self, event):
+        """Right-click menu for subtitle control: move, lock, close."""
+        menu = QMenu(self)
+
+        lock_text = 'Unlock' if getattr(self, '_edit_mode', False) else 'Lock'
+        lock_action = menu.addAction(lock_text)
+        lock_action.triggered.connect(self._toggle_edit_mode)
+
+        move_action = menu.addAction('Move')
+        move_action.triggered.connect(self._enter_move_mode)
+
+        close_action = menu.addAction('Close')
+        close_action.triggered.connect(self.hide)
+
+        menu.addSeparator()
+
+        click_through_action = menu.addAction('Toggle Click-Through')
+        click_through_action.setCheckable(True)
+        click_through_action.setChecked(not getattr(self, '_cfg_click_through', False))
+        click_through_action.triggered.connect(self._toggle_click_through)
+
+        menu.exec(event.globalPos())
+
+    def _toggle_edit_mode(self):
+        """Toggle edit mode for subtitle move/resize."""
+        from tts_text_processor import TTSSettingsStore
+        self._edit_mode = not getattr(self, '_edit_mode', False)
+        self._dragging_sub = False
+        self._resizing_sub_edges = Qt.Edge(0)
+        self.subtitles_window._edit_mode = self._edit_mode
+        if self._edit_mode:
+            self.subtitles_window.eb_hint.show()
+            self.subtitles_window.btn_lock_subs.setText('Unlock')
+        else:
+            self.subtitles_window.eb_hint.hide()
+            self.subtitles_window.btn_lock_subs.setText('Lock')
+            # Save position/size when locking
+            try:
+                TTSSettingsStore(CONFIG_DIR).save({
+                    'subtitles_cx': self.subtitles_window._anchor_pos.x() if self.subtitles_window._anchor_pos else 0,
+                    'subtitles_by': self.subtitles_window._anchor_pos.y() if self.subtitles_window._anchor_pos else 0,
+                    'subtitles_width_percent': self.subtitles_window.width_percent,
+                })
+            except Exception:
+                pass
+
+    def _enter_move_mode(self):
+        """Enter drag mode to move subtitles."""
+        self._dragging_sub = True
+        # Get offset relative to window center
+        self._drag_sub_offset = self.pos() - event.globalPos()
+
+    def _toggle_click_through(self):
+        """Toggle click-through mode for subtitles."""
+        self._cfg_click_through = not getattr(self, '_cfg_click_through', False)
+        # Apply the flag to window
+        flags = self.windowFlags()
+        if self._cfg_click_through:
+            flags |= Qt.WidgetAttribute.WA_TransparentForMouseEvents
+        else:
+            flags &= ~Qt.WidgetAttribute.WA_TransparentForMouseEvents
+        self.setWindowFlags(flags)
+        self.show()  # Required to apply window flag changes
+
     def _build_ui(self):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 4, 6, 4)
