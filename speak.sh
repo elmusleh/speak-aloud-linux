@@ -47,6 +47,7 @@ TTS_STATUS_FILE="$RUNTIME_DIR/status"           # polled by tts-daemon.py
 QUEUE_FILE="$RUNTIME_DIR/queue.json"            # shared playback queue
 LOCK_FILE="$RUNTIME_DIR/lock"
 MPV_SOCKET="$RUNTIME_DIR/mpv.sock"
+MPV_OWNER_FILE="$RUNTIME_DIR/mpv_owner"
 SYNTH_SOCKET="$RUNTIME_DIR/synth.sock"
 INTERRUPT_FLAG="$RUNTIME_DIR/interrupt"
 
@@ -364,13 +365,22 @@ if ! flock -n 200 2>/dev/null; then
     rm -f "$INTERRUPT_FLAG"
 else
     rm -f "$INTERRUPT_FLAG"
+    # Quit any lingering mpv from a previous --keep-open=yes session or HUD replay
+    if [ -S "$MPV_SOCKET" ]; then
+        echo '{"command":["quit"]}' | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null || true
+        sleep 0.05
+    fi
 fi
+MY_OWNER="speak:$$:$(date +%s%N 2>/dev/null || echo $$)"
 echo "$$" > "$RUNTIME_DIR/pid"
+printf '%s\n' "$MY_OWNER" > "$MPV_OWNER_FILE"
 
 # Temporary file management
 declare -a TEMP_FILES=()
 SYNTH_PID=""
 APPEND_PID=""
+MPV_PID=""
+KEEP_MPV_ALIVE=0
 cleanup_temp_files() {
     for temp_file in "${TEMP_FILES[@]}"; do
         rm -f "$temp_file" 2>/dev/null
@@ -381,17 +391,25 @@ cleanup_temp_files() {
     if [ -n "$APPEND_PID" ] && kill -0 "$APPEND_PID" 2>/dev/null; then
         kill -TERM "$APPEND_PID" 2>/dev/null || true
     fi
-    # Only touch shared runtime files if WE are still the active speak.sh owner
-    if [ -f "$RUNTIME_DIR/pid" ]; then
-        CUR_PID=$(cat "$RUNTIME_DIR/pid" 2>/dev/null)
-        if [ "$CUR_PID" = "$$" ]; then
-            rm -f "$MPV_SOCKET" 2>/dev/null || true
+    # Only touch shared runtime files if WE are still the active mpv owner
+    CUR_OWNER=""
+    if [ -f "$MPV_OWNER_FILE" ]; then
+        CUR_OWNER=$(cat "$MPV_OWNER_FILE" 2>/dev/null || true)
+    fi
+    if [ "$CUR_OWNER" = "$MY_OWNER" ]; then
+        if [ -f "$RUNTIME_DIR/pid" ] && [ "$(cat "$RUNTIME_DIR/pid" 2>/dev/null)" = "$$" ]; then
             rm -f "$RUNTIME_DIR/pid" 2>/dev/null || true
+        fi
+        # When exiting cleanly at EOF with --keep-open=yes, keep mpv & socket alive for instant Replay
+        if [ "$KEEP_MPV_ALIVE" -eq 1 ] && [ -n "$MPV_PID" ] && kill -0 "$MPV_PID" 2>/dev/null; then
+            echo "IDLE" > "$TTS_STATUS_FILE"
+        else
+            if [ -n "$MPV_PID" ] && kill -0 "$MPV_PID" 2>/dev/null; then
+                echo '{"command":["quit"]}' | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null || true
+            fi
+            rm -f "$MPV_SOCKET" 2>/dev/null || true
             echo "IDLE" > "$TTS_STATUS_FILE"
         fi
-    else
-        rm -f "$MPV_SOCKET" 2>/dev/null || true
-        echo "IDLE" > "$TTS_STATUS_FILE"
     fi
 }
 trap 'cleanup_temp_files' EXIT
@@ -945,7 +963,7 @@ if [ "$TTS_MODE" = "play" ]; then
     if [ "$VOICE_CLARITY_EQ" = "yes" ]; then
         MPV_AUDIO_FILTERS=(--af="highpass=f=100,equalizer=f=3000:width_type=h:width=1000:g=3.5,acompressor")
     fi
-    mpv "$FIRST_FILE" --no-terminal --idle --gapless-audio=yes --audio-stream-silence=yes --audio-buffer=0.25 --speed="$INITIAL_SPEED" "${MPV_AUDIO_FILTERS[@]}" --input-ipc-server="$MPV_SOCKET" 200>&- &
+    mpv "$FIRST_FILE" --no-terminal --idle=yes --keep-open=yes --gapless-audio=yes --audio-stream-silence=yes --audio-buffer=0.25 --speed="$INITIAL_SPEED" "${MPV_AUDIO_FILTERS[@]}" --input-ipc-server="$MPV_SOCKET" 200>&- &
     MPV_PID=$!
 
     # Record history entry in background (safe env-var passing, no shell injection)
@@ -1104,23 +1122,20 @@ if [ "$FAILED" -ne 0 ] && [ ! -f "$INTERRUPT_FLAG" ]; then
     notify-send "TTS Warning" "${ERR_MSG:-Some segments failed to generate.}"
 fi
 
-# Build combined full.mp3 in WORK_DIR for instant Replay / Save MP3 / seamless seeking
+# Build combined full.mp3 in WORK_DIR via clean ffmpeg concat/normalization (Item #16)
 mapfile -t SEG_MP3S < <(find "$WORK_DIR" -maxdepth 1 -name 'seg_*.mp3' | sort)
 if [ "${#SEG_MP3S[@]}" -gt 0 ]; then
-    cat "${SEG_MP3S[@]}" > "$WORK_DIR/full.mp3.tmp" 2>/dev/null && mv "$WORK_DIR/full.mp3.tmp" "$WORK_DIR/full.mp3"
+    if ! python3 "$SCRIPT_DIR/tts_text_processor.py" --assemble-mp3 "$WORK_DIR" "$WORK_DIR/full.mp3" --seg-count "$SEG_COUNT" 2>/dev/null; then
+        cat "${SEG_MP3S[@]}" > "$WORK_DIR/full.mp3.tmp" 2>/dev/null && mv "$WORK_DIR/full.mp3.tmp" "$WORK_DIR/full.mp3"
+    fi
 fi
 
 # Export to file if --output was requested
 if [ -n "$OUTPUT_FILE" ] && [ "${#SEG_MP3S[@]}" -gt 0 ]; then
-    if command -v ffmpeg &>/dev/null; then
-        LIST_FILE=$(mktemp)
-        for f in "${SEG_MP3S[@]}"; do
-            printf "file '%s'\n" "$f" >> "$LIST_FILE"
-        done
-        ffmpeg -y -f concat -safe 0 -i "$LIST_FILE" -c copy "$OUTPUT_FILE" 2>/dev/null
-        rm -f "$LIST_FILE"
-    else
-        cp "$WORK_DIR/full.mp3" "$OUTPUT_FILE" 2>/dev/null || cat "${SEG_MP3S[@]}" > "$OUTPUT_FILE"
+    if [ -s "$WORK_DIR/full.mp3" ]; then
+        cp "$WORK_DIR/full.mp3" "$OUTPUT_FILE" 2>/dev/null || true
+    elif ! python3 "$SCRIPT_DIR/tts_text_processor.py" --assemble-mp3 "$WORK_DIR" "$OUTPUT_FILE" --seg-count "$SEG_COUNT" 2>/dev/null; then
+        cat "${SEG_MP3S[@]}" > "$OUTPUT_FILE" 2>/dev/null || true
     fi
 fi
 
@@ -1135,27 +1150,36 @@ fi
 
 wait "$APPEND_PID" 2>/dev/null || true
 
-# Poll mpv until playback finishes
-IDLE_COUNT=0
+# Poll mpv until genuine end-of-playlist (eof-reached on final track) or ownership handoff.
+# Keeping mpv alive via --keep-open=yes avoids socket/status races during Replay and Seeking.
+EOF_TICKS=0
 while kill -0 "$MPV_PID" 2>/dev/null; do
+    if [ -f "$INTERRUPT_FLAG" ]; then
+        break
+    fi
+    # Stop polling without touching socket/status if HUD or a newer speak.sh took ownership
+    if [ -f "$MPV_OWNER_FILE" ] && [ "$(cat "$MPV_OWNER_FILE" 2>/dev/null || true)" != "$MY_OWNER" ]; then
+        exit 0
+    fi
     if [ -S "$MPV_SOCKET" ]; then
-        if echo '{"command":["get_property","core-idle"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
-            if echo '{"command":["get_property","pause"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
-                IDLE_COUNT=0
-            else
-                IDLE_COUNT=$((IDLE_COUNT + 1))
-                if [ "$IDLE_COUNT" -ge 2 ]; then
-                    echo '{"command":["quit"]}' | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null
-                    break
+        if echo '{"command":["get_property","eof-reached"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
+            PL_POS=$(echo '{"command":["get_property","playlist-pos"]}' | socat - "$MPV_SOCKET" 2>/dev/null | sed -n 's/.*"data":\([0-9-]*\).*/\1/p')
+            PL_CNT=$(echo '{"command":["get_property","playlist-count"]}' | socat - "$MPV_SOCKET" 2>/dev/null | sed -n 's/.*"data":\([0-9]*\).*/\1/p')
+            if [ -n "$PL_CNT" ] && [ "$PL_CNT" -gt 0 ] && [ -n "$PL_POS" ] && [ "$PL_POS" -ge $((PL_CNT - 1)) ]; then
+                EOF_TICKS=$((EOF_TICKS + 1))
+                if [ "$EOF_TICKS" -ge 2 ]; then
+                    # Genuine end-of-playlist: keep mpv alive paused at EOF for instant Replay/Seek
+                    KEEP_MPV_ALIVE=1
+                    exit 0
                 fi
+            else
+                EOF_TICKS=0
             fi
         else
-            IDLE_COUNT=0
+            EOF_TICKS=0
         fi
     fi
     sleep 0.25
 done
 
 wait "$MPV_PID" 2>/dev/null || true
-rm -f "$MPV_SOCKET"
-echo "IDLE" > "$TTS_STATUS_FILE"

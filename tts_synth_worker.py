@@ -49,6 +49,7 @@ from tts_text_processor import (
     get_synth_socket_path,
     has_ssml_tags,
     read_bool_config,
+    write_segment_duration,
 )
 
 # User-Agents representing modern Microsoft Edge releases across diverse desktop platforms
@@ -827,6 +828,7 @@ class AsyncSynthServer:
                     with open(tmp_c, 'wb') as out_f:
                         out_f.write(raw_bytes)
                     os.replace(tmp_c, audio_path)
+                    write_segment_duration(audio_path)
                     cwords = os.path.splitext(cpath)[0] + '.words.json'
                     if os.path.isfile(cwords):
                         shutil.copyfile(cwords, os.path.splitext(audio_path)[0] + '.words.json')
@@ -905,6 +907,7 @@ class AsyncSynthServer:
                             except Exception:
                                 pass
                         os.replace(tmp_out, audio_path)
+                        write_segment_duration(audio_path)
                         if words:
                             try:
                                 atomic_write_json(os.path.splitext(audio_path)[0] + '.words.json', words, mode=0o600)
@@ -944,6 +947,7 @@ class AsyncSynthServer:
                         await loop.run_in_executor(None, _synthesize_espeak_fallback, seg_text, tmp_out, lang)
                     if os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 128:
                         os.replace(tmp_out, audio_path)
+                        write_segment_duration(audio_path)
                         _atomic_write_status(status_path, 'completed')
                         with open(audio_path, 'rb') as af:
                             fb_bytes = af.read()
@@ -1473,6 +1477,7 @@ async def stream_workdir_async(
                     except OSError:
                         pass
                 os.replace(tmp_audio, audio_path)
+                write_segment_duration(audio_path)
                 _atomic_write_status(status_path, 'completed')
                 completed.add(idx)
                 failed.discard(idx)
@@ -1527,6 +1532,7 @@ async def stream_workdir_async(
                     with open(tmp_c, 'wb') as out_f:
                         out_f.write(raw_bytes)
                     os.replace(tmp_c, info['audio'])
+                    write_segment_duration(info['audio'])
                     cwords = os.path.splitext(cpath)[0] + '.words.json'
                     if os.path.isfile(cwords):
                         shutil.copyfile(cwords, os.path.splitext(info['audio'])[0] + '.words.json')

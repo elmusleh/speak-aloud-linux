@@ -2828,6 +2828,361 @@ def test_speed_adjusted_total_duration_display(tmp_path, monkeypatch):
     player.hide()
 
 
+def _make_wav_file(path, duration_sec: float = 1.0, sample_rate: int = 24000):
+    """Create a valid mono 16-bit PCM WAV file of exact duration `duration_sec`."""
+    import wave
+    nframes = int(round(duration_sec * sample_rate))
+    with wave.open(str(path), 'wb') as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(b'\x00\x00' * nframes)
+
+
+def test_batch1_relaunch_no_global_start_flag(tmp_path, monkeypatch):
+    """Item #1: _relaunch_from_workdir must NEVER pass global --start=+X to mpv."""
+    import threading
+    import tts_hud
+    from tts_hud import MPVTimelineController
+
+    work = tmp_path / 'work'
+    work.mkdir()
+    for i in range(3):
+        (work / f'seg_{i:03d}.mp3').write_bytes(b'ID3' + b'\x00' * 500)
+
+    sock_path = tmp_path / 'mpv.sock'
+    owner_path = tmp_path / 'mpv_owner'
+    status_path = tmp_path / 'status'
+
+    monkeypatch.setattr(tts_hud, 'WORK_DIR', str(work))
+    monkeypatch.setattr(tts_hud, 'MPV_SOCKET', str(sock_path))
+    monkeypatch.setattr(tts_hud, 'MPV_OWNER_FILE', str(owner_path))
+    monkeypatch.setattr(tts_hud, 'STATUS_FILE', str(status_path))
+
+    captured_cmds = []
+    ipc_calls = []
+    proc_done = threading.Event()
+
+    class _FakeProc:
+        def __init__(self, cmd, **kwargs):
+            captured_cmds.append(list(cmd))
+            # Create dummy socket file so watcher detects socket ready
+            sock_path.write_text('', encoding='utf-8')
+        def poll(self):
+            return None
+        def wait(self):
+            proc_done.wait(timeout=2.0)
+            return 0
+
+    monkeypatch.setattr(tts_hud.subprocess, 'Popen', _FakeProc)
+
+    ctrl = MPVTimelineController()
+    ctrl.total_chunks = 3
+    ctrl.speed = 1.25
+
+    def _fake_mpv_command(cmd, timeout=0.08):
+        ipc_calls.append(list(cmd))
+        if cmd == ['get_property', 'duration']:
+            return {'error': 'success', 'data': 10.0}
+        if cmd == ['get_property', 'time-pos']:
+            return {'error': 'success', 'data': 0.0}
+        if cmd == ['set_property', 'pause', False]:
+            proc_done.set()
+        return {'error': 'success', 'data': None}
+
+    monkeypatch.setattr(ctrl, 'mpv_command', _fake_mpv_command)
+
+    ctrl._relaunch_from_workdir(start_seg=1, start_offset=6.5)
+    assert proc_done.wait(timeout=2.0), 'Watcher did not issue initial seek + unpause'
+
+    assert len(captured_cmds) == 1
+    cmd = captured_cmds[0]
+    assert not any(arg.startswith('--start') for arg in cmd), f'Global --start must not be passed: {cmd}'
+    assert '--playlist-start=1' in cmd
+    assert '--pause' in cmd
+    assert '--keep-open=yes' in cmd
+    assert ['seek', 6.5, 'absolute'] in ipc_calls
+    assert ['set_property', 'pause', False] in ipc_calls
+
+
+def test_batch1_replay_replaces_http_seg0_and_handles_eof(tmp_path, monkeypatch):
+    """Items #2 & #3: replay() replaces one-shot HTTP playlist/0 with local seg_000.mp3 and refresh() detects eof-reached."""
+    import tts_hud
+    from tts_hud import MPVTimelineController
+
+    work = tmp_path / 'work'
+    work.mkdir()
+    seg0 = work / 'seg_000.mp3'
+    seg1 = work / 'seg_001.mp3'
+    seg0.write_bytes(b'ID3' + b'\x00' * 1024)
+    seg1.write_bytes(b'ID3' + b'\x00' * 1024)
+    (work / 'seg_000.status').write_text('completed\n', encoding='utf-8')
+    (work / 'seg_001.status').write_text('completed\n', encoding='utf-8')
+    (work / 'manifest.json').write_text(json.dumps({
+        'session_id': 'sess-http-replay',
+        'title': 'HTTP Replay Test',
+        'total_chunks': 2,
+        'chunks': [
+            {'index': 0, 'text': 'Hello', 'lang': 'en', 'est_duration': 2.0},
+            {'index': 1, 'text': 'World', 'lang': 'en', 'est_duration': 2.0},
+        ],
+    }), encoding='utf-8')
+
+    sock_path = tmp_path / 'mpv.sock'
+    sock_path.write_text('', encoding='utf-8')
+    status_path = tmp_path / 'status'
+    status_path.write_text('PLAYING', encoding='utf-8')
+
+    monkeypatch.setattr(tts_hud, 'WORK_DIR', str(work))
+    monkeypatch.setattr(tts_hud, 'MPV_SOCKET', str(sock_path))
+    monkeypatch.setattr(tts_hud, 'STATUS_FILE', str(status_path))
+
+    # Simulated mpv playlist starting with one-shot HTTP URL at index 0
+    playlist = [
+        'http://127.0.0.1:43210/stream?sid=abc&idx=0',
+        str(seg1),
+    ]
+    state = {
+        'pause': True,
+        'playlist-pos': 1,
+        'time-pos': 2.0,
+        'duration': 2.0,
+        'core-idle': True,
+        'eof-reached': True,
+        'speed': 1.0,
+    }
+    commands_seen = []
+
+    ctrl = MPVTimelineController()
+
+    def _fake_mpv_command(cmd, timeout=0.08):
+        commands_seen.append(list(cmd))
+        op = cmd[0]
+        if op == 'get_property':
+            prop = cmd[1]
+            if prop == 'playlist-count':
+                return {'error': 'success', 'data': len(playlist)}
+            if prop == 'filename':
+                pos = state['playlist-pos']
+                val = os.path.basename(playlist[pos]) if 0 <= pos < len(playlist) else ''
+                return {'error': 'success', 'data': val}
+            if prop.startswith('playlist/') and prop.endswith('/filename'):
+                idx = int(prop.split('/')[1])
+                val = playlist[idx] if 0 <= idx < len(playlist) else ''
+                return {'error': 'success', 'data': val}
+            return {'error': 'success', 'data': state.get(prop)}
+        if op == 'set_property':
+            prop, val = cmd[1], cmd[2]
+            state[prop] = val
+            if prop == 'playlist-pos':
+                state['eof-reached'] = False
+            return {'error': 'success', 'data': None}
+        if op == 'loadfile':
+            playlist.append(cmd[1])
+            return {'error': 'success', 'data': None}
+        if op == 'playlist-move':
+            src, dst = int(cmd[1]), int(cmd[2])
+            item = playlist.pop(src)
+            playlist.insert(dst, item)
+            return {'error': 'success', 'data': None}
+        if op == 'playlist-remove':
+            playlist.pop(int(cmd[1]))
+            return {'error': 'success', 'data': None}
+        if op == 'seek':
+            state['time-pos'] = float(cmd[1])
+            return {'error': 'success', 'data': None}
+        return {'error': 'success', 'data': None}
+
+    monkeypatch.setattr(ctrl, 'mpv_command', _fake_mpv_command)
+
+    # First verify refresh() detects eof-reached at final track with --keep-open=yes
+    snap = ctrl.refresh('PLAYING')
+    assert snap['is_at_end'] is True
+    assert snap['is_playing'] is False
+    assert status_path.read_text(encoding='utf-8').strip() == 'IDLE'
+
+    # Now click Replay: playlist/0 must be replaced with local seg_000.mp3 (not HTTP URL)
+    ctrl.replay()
+    assert playlist[0] == str(seg0)
+    assert len(playlist) == 2
+    assert not any(p.startswith('http://') for p in playlist)
+    assert state['playlist-pos'] == 0
+    assert state['time-pos'] == 0.0
+    assert state['pause'] is False
+    assert status_path.read_text(encoding='utf-8').strip() == 'PLAYING'
+
+
+def test_batch1_mpv_ownership_prevents_socket_clobber(tmp_path, monkeypatch):
+    """Item #3: Exiting old playback watcher must not unlink MPV_SOCKET or overwrite STATUS_FILE if a new owner took over."""
+    import threading
+    import time
+    import tts_hud
+    from tts_hud import MPVTimelineController
+
+    work = tmp_path / 'work'
+    work.mkdir()
+    (work / 'seg_000.mp3').write_bytes(b'ID3' + b'\x00' * 512)
+
+    sock_path = tmp_path / 'mpv.sock'
+    owner_path = tmp_path / 'mpv_owner'
+    status_path = tmp_path / 'status'
+
+    monkeypatch.setattr(tts_hud, 'WORK_DIR', str(work))
+    monkeypatch.setattr(tts_hud, 'MPV_SOCKET', str(sock_path))
+    monkeypatch.setattr(tts_hud, 'MPV_OWNER_FILE', str(owner_path))
+    monkeypatch.setattr(tts_hud, 'STATUS_FILE', str(status_path))
+
+    release_old = threading.Event()
+    old_exited = threading.Event()
+
+    class _SlowExitProc:
+        def __init__(self, cmd, **kwargs):
+            pass
+        def poll(self):
+            return None
+        def wait(self):
+            release_old.wait(timeout=2.0)
+            old_exited.set()
+            return 0
+
+    monkeypatch.setattr(tts_hud.subprocess, 'Popen', _SlowExitProc)
+
+    ctrl = MPVTimelineController()
+    ctrl.total_chunks = 1
+    ctrl._relaunch_from_workdir(start_seg=0, start_offset=0.0)
+
+    # Simulate a newer session taking ownership and creating a fresh live socket
+    new_owner = ctrl._claim_mpv_ownership()
+    assert ctrl._is_mpv_owner(new_owner) is True
+    sock_path.write_text('live-socket', encoding='utf-8')
+    status_path.write_text('PLAYING', encoding='utf-8')
+
+    # Let old watcher exit — it must NOT touch the new owner's socket or status
+    release_old.set()
+    assert old_exited.wait(timeout=2.0)
+    time.sleep(0.08)
+
+    assert sock_path.exists(), 'Old watcher clobbered live MPV_SOCKET!'
+    assert status_path.read_text(encoding='utf-8').strip() == 'PLAYING'
+
+    # Also verify speak.sh uses --keep-open=yes + MPV_OWNER_FILE + eof-reached (not IDLE_COUNT killer)
+    from pathlib import Path
+    speak_src = (Path(__file__).resolve().parent.parent / 'speak.sh').read_text(encoding='utf-8')
+    assert '--keep-open=yes' in speak_src
+    assert 'MPV_OWNER_FILE' in speak_src
+    assert 'eof-reached' in speak_src
+    assert 'IDLE_COUNT' not in speak_src
+
+
+def test_batch1_accurate_audio_duration_measurement(tmp_path, monkeypatch):
+    """Item #5: Measure real WAV & MP3 audio durations accurately instead of hardcoded filesize / 6000.0."""
+    import shutil
+    import tts_hud
+    from tts_hud import MPVTimelineController
+    from tts_text_processor import measure_audio_duration, write_segment_duration
+
+    work = tmp_path / 'work'
+    work.mkdir()
+
+    # 1.5s mono 24kHz 16-bit WAV = 72,044 bytes -> naive sz/6000.0 would give 12.0s (8x wrong!)
+    wav_seg = work / 'seg_000.mp3'
+    _make_wav_file(wav_seg, duration_sec=1.5, sample_rate=24000)
+
+    dur_wav = measure_audio_duration(str(wav_seg))
+    assert dur_wav is not None
+    assert abs(dur_wav - 1.5) < 0.05, f'Expected ~1.5s WAV duration, got {dur_wav}'
+
+    # Real 1.0s MP3 via ffmpeg (if available)
+    mp3_seg = work / 'seg_001.mp3'
+    ffmpeg_bin = shutil.which('ffmpeg')
+    if ffmpeg_bin:
+        tmp_wav = tmp_path / 'src.wav'
+        _make_wav_file(tmp_wav, duration_sec=1.0, sample_rate=24000)
+        res = subprocess.run(
+            [ffmpeg_bin, '-y', '-v', 'error', '-i', str(tmp_wav), '-c:a', 'libmp3lame', '-b:a', '128k', str(mp3_seg)],
+            capture_output=True,
+            check=False,
+        )
+        assert res.returncode == 0
+        dur_mp3 = measure_audio_duration(str(mp3_seg))
+        assert dur_mp3 is not None
+        # At 128kbps, 1.0s is ~16KB -> naive sz/6000.0 would be ~2.7s!
+        assert abs(dur_mp3 - 1.0) < 0.12, f'Expected ~1.0s MP3 duration, got {dur_mp3}'
+        expected_total = dur_wav + dur_mp3
+        chunks_count = 2
+    else:
+        expected_total = dur_wav
+        chunks_count = 1
+
+    # Verify write_segment_duration creates .dur sidecar
+    written = write_segment_duration(str(wav_seg))
+    assert written is not None and abs(written - 1.5) < 0.05
+    assert (work / 'seg_000.dur').is_file()
+
+    # Verify MPVTimelineController.refresh() uses accurate durations (not sz/6000.0)
+    (work / 'manifest.json').write_text(json.dumps({
+        'session_id': 'sess-dur-test',
+        'title': 'Duration Test',
+        'total_chunks': chunks_count,
+        'chunks': [{'index': i, 'text': f'Chunk {i}', 'lang': 'en', 'est_duration': 5.0} for i in range(chunks_count)],
+    }), encoding='utf-8')
+    monkeypatch.setattr(tts_hud, 'WORK_DIR', str(work))
+    monkeypatch.setattr(tts_hud, 'MPV_SOCKET', str(tmp_path / 'no.sock'))
+
+    ctrl = MPVTimelineController()
+    snap = ctrl.refresh('PLAYING')
+    assert abs(snap['duration'] - expected_total) < 0.15
+
+
+def test_batch1_ffmpeg_assemble_full_mp3_mixed_formats(tmp_path, monkeypatch):
+    """Item #16: assemble_full_mp3 and export_mp3 cleanly combine mixed MP3 + WAV segments via ffmpeg."""
+    import shutil
+    import tts_hud
+    from tts_hud import MPVTimelineController
+    from tts_text_processor import assemble_full_mp3, measure_audio_duration
+
+    ffmpeg_bin = shutil.which('ffmpeg')
+    if not ffmpeg_bin:
+        pytest.skip('ffmpeg not installed')
+
+    work = tmp_path / 'work'
+    work.mkdir()
+
+    # seg_000.mp3 = real MP3 (0.8s)
+    src0 = tmp_path / 's0.wav'
+    _make_wav_file(src0, duration_sec=0.8, sample_rate=24000)
+    seg0 = work / 'seg_000.mp3'
+    subprocess.run(
+        [ffmpeg_bin, '-y', '-v', 'error', '-i', str(src0), '-c:a', 'libmp3lame', '-b:a', '64k', str(seg0)],
+        check=True,
+    )
+
+    # seg_001.mp3 = real WAV RIFF header (0.7s, simulating Piper/eSpeak fallback)
+    seg1 = work / 'seg_001.mp3'
+    _make_wav_file(seg1, duration_sec=0.7, sample_rate=22050)
+
+    out_full = work / 'full.mp3'
+    assert assemble_full_mp3(str(work), str(out_full), expected_count=2) is True
+    assert out_full.is_file() and out_full.stat().st_size > 512
+
+    # Output must be valid MP3 (not RIFF) with combined duration ~1.5s
+    assert not out_full.read_bytes().startswith(b'RIFF')
+    full_dur = measure_audio_duration(str(out_full))
+    assert full_dur is not None
+    assert abs(full_dur - 1.5) < 0.18, f'Expected ~1.5s assembled MP3, got {full_dur}'
+
+    # Also test MPVTimelineController.export_mp3() when full.mp3 is absent
+    out_full.unlink()
+    monkeypatch.setattr(tts_hud, 'WORK_DIR', str(work))
+    ctrl = MPVTimelineController()
+    ctrl.total_chunks = 2
+    exported = tmp_path / 'exported.mp3'
+    assert ctrl.export_mp3(str(exported)) is True
+    exp_dur = measure_audio_duration(str(exported))
+    assert exp_dur is not None and abs(exp_dur - 1.5) < 0.18
+
+
+
 
 
 

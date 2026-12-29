@@ -7,19 +7,19 @@
 
 ## P0 — Critical Playback, Replay & Audio-Skipping Bugs
 
-### 1. [ ] `--start=+X` in `_relaunch_from_workdir()` skips the start of *every* subsequent chunk
+### 1. [x] `--start=+X` in `_relaunch_from_workdir()` skips the start of *every* subsequent chunk
 - **Location:** `tts_hud.py:1765-1778` (`_relaunch_from_workdir`)
 - **Symptom:** After pausing, seeking, or replaying, playback jumps forward and skips huge portions (or entire segments) of the remaining audio.
 - **Root Cause:** `mpv` is launched with `*seg_files`, `--playlist-start={start_seg}`, and global `--start=+{start_offset:.2f}`. In `mpv`, `--start=+X` applies to **every entry in the playlist**, not just `start_seg` — so if `start_offset` is e.g. `8.5s`, `mpv` skips the first `8.5s` of every subsequent 10–15s segment!
 - **Planned Fix:** Launch `mpv` without global `--start=+X` (or use `--pause`, wait for `file-loaded`, then issue one `seek <offset> absolute` on `start_seg` only, then unpause). Even better: when `full.mp3` exists, play/seek `full.mp3` as a single continuous track!
 
-### 2. [ ] Replaying chunk 0 fails or jumps to the end when `seg_000` was streamed via HTTP
+### 2. [x] Replaying chunk 0 fails or jumps to the end when `seg_000` was streamed via HTTP
 - **Location:** `speak.sh:845, 948` and `tts_hud.py:1809-1823` (`replay`)
 - **Symptom:** Clicking Replay / Restart either skips the beginning, fails silently, or immediately snaps to the end.
 - **Root Cause:** When live HTTP chunked streaming is active, `playlist/0` in `mpv` is the one-shot `http://127.0.0.1:...` stream URL rather than the local `seg_000.mp3` file. Setting `playlist-pos = 0` tries to re-read an exhausted HTTP stream and hits immediate EOF.
 - **Planned Fix:** On replay/seek to `seg_000`, explicitly check if `playlist/0` is an `http://` URL; if so, replace it with the on-disk `seg_000.mp3` (or switch to `full.mp3` once all segments are complete).
 
-### 3. [ ] `replay()` async race with `mpv` and `speak.sh`'s `IDLE_COUNT` killer
+### 3. [x] `replay()` async race with `mpv` and `speak.sh`'s `IDLE_COUNT` killer
 - **Location:** `tts_hud.py:1813-1816` (`replay`) and `speak.sh:1138-1158` (EOF poll loop)
 - **Symptom:** Pressing Replay or Restart causes audio to stop immediately and the HUD to jump straight to the end (`is_at_end = True`).
 - **Root Cause:**
@@ -41,7 +41,7 @@
 
 ## P1 — Seeking, Duration & State Synchronization Bugs
 
-### 5. [ ] Hardcoded `filesize / 6000.0` duration calculation causes inaccurate seeks and jumps
+### 5. [x] Hardcoded `filesize / 6000.0` duration calculation causes inaccurate seeks and jumps
 - **Location:** `tts_hud.py:1414` (`refresh`)
 - **Symptom:** Clicking the scrubber or pressing `-10s` / `+10s` lands in the wrong sentence or jumps unexpectedly, especially with Piper fallback or variable-bitrate MP3s.
 - **Root Cause:** `chunk_durations[i] = max(0.25, sz / 6000.0)` assumes every segment is strictly 48 kbps CBR MP3. Piper outputs WAV/different bitrates, and even Edge TTS has header/frame overhead.
@@ -118,7 +118,7 @@
   - **Movie-Style Floating Subtitle Bar:** A sleek, translucent, always-on-top caption strip (bottom-center or top-center, user-resizable width & font size, auto-shows during playback and auto-hides when idle) displaying **1–2 complete natural sentences** with live word highlighting — decoupled from synthesis chunk size!
   - **Smart Sentence-Grouped Transcript Drawer:** Make the full transcript drawer **resizable** (width & height) and group text by real sentence/paragraph boundaries instead of raw TTS chunk sizes, with an option to remember open/closed state across sessions.
 
-### 16. [ ] Reliable 1-Click Save MP3 / Audio Export
+### 16. [x] Reliable 1-Click Save MP3 / Audio Export
 - **User Pain:** Saving audio is tricky and inconsistent because of underlying chunk/audio assembly issues.
 - **Planned Upgrade:**
   - Fix `full.mp3` assembly using clean `ffmpeg -f concat` (re-encoding or normalizing headers when mixing Edge + Piper segments) instead of raw binary `cat`, verify all segments completed before export, and show a clear confirmation toast with "Open Folder" action.

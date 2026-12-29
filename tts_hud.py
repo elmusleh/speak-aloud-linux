@@ -69,24 +69,31 @@ if SCRIPT_DIR not in sys.path:
 from tts_text_processor import (
     CONFIG_DIR,
     TTSSettingsStore,
+    assemble_full_mp3,
     atomic_write_json,
     atomic_write_text,
     ensure_runtime_symlinks,
     get_effective_theme,
+    get_mpv_owner_path,
     get_mpv_socket_path,
+    get_pid_path,
     get_queue_path,
     get_sanitized_env,
     get_status_path,
     get_work_dir,
     invalidate_theme_cache,
+    measure_audio_duration,
     parse_rate_multiplier,
     read_str_config,
+    write_segment_duration,
 )
 
 ensure_runtime_symlinks()
 TEMP_DIR = os.environ.get('TMPDIR', '/tmp')
 WORK_DIR = get_work_dir()
 MPV_SOCKET = get_mpv_socket_path()
+MPV_OWNER_FILE = get_mpv_owner_path()
+PID_FILE = get_pid_path()
 STATUS_FILE = get_status_path()
 QUEUE_FILE = get_queue_path()
 POSITIONS_FILE = os.path.join(CONFIG_DIR, 'ui_positions.json')
@@ -1355,6 +1362,7 @@ class MPVTimelineController:
         self.buffered_ratio: float = 0.0
         self.downloaded_ratio: float = 0.0
         self._pending_seek_target: Optional[Tuple[int, float]] = None
+        self._measured_durations: Dict[Tuple[str, int, int], float] = {}
 
     def mpv_command(self, cmd: list, timeout: float = 0.08) -> Optional[dict]:
         if not os.path.exists(MPV_SOCKET):
@@ -1410,18 +1418,20 @@ class MPVTimelineController:
                     self.is_at_end = False
                     self.is_buffering = False
                     self._pending_seek_target = None
+                    self._measured_durations.clear()
                     self.had_active_session = True
                     self.speed = 1.0
             except Exception:
                 pass
 
-        # Update per-chunk status and exact MP3 durations (CBR 48kbps = 6000 bytes/s)
+        # Update per-chunk status and accurately measured audio durations (cached in memory + .dur)
         completed_count = 0
         failed_count = 0
         for i in range(self.total_chunks):
             pad = f'{i:03d}'
             st_file = os.path.join(WORK_DIR, f'seg_{pad}.status')
             mp3_file = os.path.join(WORK_DIR, f'seg_{pad}.mp3')
+            dur_file = os.path.join(WORK_DIR, f'seg_{pad}.dur')
             st = 'pending'
             if os.path.exists(st_file):
                 try:
@@ -1431,9 +1441,32 @@ class MPVTimelineController:
                     pass
             if os.path.exists(mp3_file):
                 try:
-                    sz = os.path.getsize(mp3_file)
+                    stat_res = os.stat(mp3_file)
+                    sz = stat_res.st_size
+                    mtime_ns = stat_res.st_mtime_ns
                     if sz > 256:
-                        self.chunk_durations[i] = max(0.25, sz / 6000.0)
+                        cache_key = (mp3_file, sz, mtime_ns)
+                        measured = self._measured_durations.get(cache_key)
+                        if measured is None and os.path.isfile(dur_file):
+                            try:
+                                with open(dur_file, 'r', encoding='utf-8') as df:
+                                    d_val = float(df.read().strip())
+                                if d_val > 0.0:
+                                    measured = d_val
+                                    self._measured_durations[cache_key] = measured
+                            except Exception:
+                                pass
+                        if measured is None:
+                            measured = measure_audio_duration(mp3_file)
+                            if measured is not None and measured > 0.0:
+                                self._measured_durations[cache_key] = measured
+                                if st == 'completed' or not os.path.isfile(dur_file):
+                                    write_segment_duration(mp3_file)
+                            else:
+                                # Fallback for synthetic/non-audio test fixtures only
+                                measured = max(0.25, sz / 6000.0)
+                                self._measured_durations[cache_key] = measured
+                        self.chunk_durations[i] = max(0.1, measured)
                         st = 'completed'
                 except Exception:
                     pass
@@ -1492,8 +1525,10 @@ class MPVTimelineController:
             self.is_at_end = False
 
             pl_pos = self.mpv_get('playlist-pos', 0)
+            pl_count = int(self.mpv_get('playlist-count', 0) or 0)
             t_pos = self.mpv_get('time-pos', None)
             core_idle = bool(self.mpv_get('core-idle', False))
+            eof_reached = bool(self.mpv_get('eof-reached', False))
             cur_speed = self.mpv_get('speed', None)
             if cur_speed is not None:
                 try:
@@ -1504,9 +1539,32 @@ class MPVTimelineController:
             # Note: if silence files are interleaved in mpv playlist, map playlist filename to seg_XXX
             filename = self.mpv_get('filename', '')
 
+            # With --keep-open=yes, mpv pauses at eof-reached=True on the final segment instead of quitting.
+            at_final_track = (
+                self.total_chunks > 0
+                and completed_count >= self.total_chunks
+                and (
+                    (pl_count > 0 and isinstance(pl_pos, int) and pl_pos >= pl_count - 1)
+                    or (isinstance(filename, str) and filename.endswith(f'seg_{self.total_chunks - 1:03d}.mp3'))
+                )
+            )
+            if eof_reached and at_final_track:
+                self.is_buffering = False
+                self.is_at_end = True
+                self.is_playing = False
+                self.is_paused = True
+                self.active_segment_index = max(0, self.total_chunks - 1)
+                if self.total_duration > 0:
+                    self.current_time = self.total_duration
+                if daemon_state == 'PLAYING':
+                    try:
+                        with open(STATUS_FILE, 'w', encoding='utf-8') as sf:
+                            sf.write('IDLE')
+                    except OSError:
+                        pass
             # If mpv hit core-idle waiting for the next downloading chunk (YouTube buffering state),
             # HOLD current_time and active_segment_index instead of snapping the playhead back to 0:00!
-            if core_idle and not self.is_paused and (not filename or t_pos is None) and completed_count < self.total_chunks:
+            elif core_idle and not self.is_paused and (not filename or t_pos is None) and completed_count < self.total_chunks:
                 self.is_buffering = True
             else:
                 self.is_buffering = False
@@ -1682,6 +1740,61 @@ class MPVTimelineController:
         except OSError:
             pass
 
+    def _claim_mpv_ownership(self) -> str:
+        """Atomically claim ownership of MPV_SOCKET and STATUS_FILE so exiting old processes cannot clobber them."""
+        owner_id = f'hud:{os.getpid()}:{time.time_ns()}'
+        try:
+            atomic_write_text(MPV_OWNER_FILE, owner_id + '\n', mode=0o600)
+        except Exception:
+            try:
+                with open(MPV_OWNER_FILE, 'w', encoding='utf-8') as f:
+                    f.write(owner_id + '\n')
+            except OSError:
+                pass
+        return owner_id
+
+    def _is_mpv_owner(self, owner_id: str) -> bool:
+        """Return True iff `owner_id` is still the active owner recorded in MPV_OWNER_FILE."""
+        try:
+            with open(MPV_OWNER_FILE, 'r', encoding='utf-8') as f:
+                return f.read().strip() == owner_id
+        except OSError:
+            return False
+
+    def _ensure_local_seg0_in_playlist(self) -> bool:
+        """
+        Item #2: If mpv playlist/0 is a one-shot localhost HTTP stream URL, replace it
+        with the local on-disk `seg_000.mp3` so Replay / seeking to chunk 0 works reliably.
+        """
+        pl0 = self.mpv_get('playlist/0/filename', '')
+        if not (isinstance(pl0, str) and (pl0.startswith('http://') or pl0.startswith('https://'))):
+            return False
+        seg0_path = os.path.join(WORK_DIR, 'seg_000.mp3')
+        if not (os.path.isfile(seg0_path) and os.path.getsize(seg0_path) > 128):
+            return False
+        pl_count = int(self.mpv_get('playlist-count', 0) or 0)
+        if pl_count <= 0:
+            return False
+        self.mpv_command(['loadfile', seg0_path, 'append'])
+        self.mpv_command(['playlist-move', pl_count, 0])
+        # Switch to index 0 before removing index 1 (the old HTTP URL) so mpv never hits EOF
+        self.mpv_set('playlist-pos', 0)
+        self.mpv_command(['playlist-remove', 1])
+        return True
+
+    def _wait_for_playlist_pos(self, target_pos: int, timeout: float = 0.45) -> bool:
+        """Wait briefly for mpv to finish switching to `target_pos` before issuing an absolute seek."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            cur_pos = self.mpv_get('playlist-pos', None)
+            if cur_pos == target_pos:
+                t_pos = self.mpv_get('time-pos', None)
+                dur = self.mpv_get('duration', None)
+                if t_pos is not None or (isinstance(dur, (int, float)) and dur > 0):
+                    return True
+            time.sleep(0.02)
+        return self.mpv_get('playlist-pos', None) == target_pos
+
     def seek_global(self, target_time: float) -> None:
         if self.total_duration <= 0:
             return
@@ -1708,6 +1821,8 @@ class MPVTimelineController:
         self._pending_seek_target = None
 
         if os.path.exists(MPV_SOCKET) and self.mpv_get('pause', None) is not None:
+            if target_seg == 0:
+                self._ensure_local_seg0_in_playlist()
             # Find playlist index matching seg_{target_seg:03d}.mp3
             pl_count = int(self.mpv_get('playlist-count', 0) or 0)
             target_pl_idx = None
@@ -1726,8 +1841,15 @@ class MPVTimelineController:
                 cur_pl = self.mpv_get('playlist-pos', 0)
                 if cur_pl != target_pl_idx:
                     self.mpv_set('playlist-pos', target_pl_idx)
-                    time.sleep(0.03)
+                    self._wait_for_playlist_pos(target_pl_idx, timeout=0.45)
                 self.mpv_command(['seek', round(local_offset, 2), 'absolute'])
+                if self.is_at_end:
+                    self.mpv_set('pause', False)
+                    try:
+                        with open(STATUS_FILE, 'w', encoding='utf-8') as f:
+                            f.write('PLAYING')
+                    except OSError:
+                        pass
                 self.current_time = target_time
                 self.active_segment_index = target_seg
                 self.is_at_end = False
@@ -1736,20 +1858,39 @@ class MPVTimelineController:
             self._relaunch_from_workdir(start_seg=target_seg, start_offset=local_offset)
 
     def _relaunch_from_workdir(self, start_seg: int = 0, start_offset: float = 0.0) -> None:
-        seg_files = sorted(
-            os.path.join(WORK_DIR, f)
-            for f in os.listdir(WORK_DIR)
-            if f.startswith('seg_') and f.endswith('.mp3')
-        ) if os.path.isdir(WORK_DIR) else []
+        if not os.path.isdir(WORK_DIR):
+            return
+        if self.total_chunks > 0:
+            seg_files = [
+                os.path.join(WORK_DIR, f'seg_{i:03d}.mp3')
+                for i in range(self.total_chunks)
+                if os.path.isfile(os.path.join(WORK_DIR, f'seg_{i:03d}.mp3'))
+                and os.path.getsize(os.path.join(WORK_DIR, f'seg_{i:03d}.mp3')) > 0
+            ]
+        else:
+            seg_files = sorted(
+                os.path.join(WORK_DIR, f)
+                for f in os.listdir(WORK_DIR)
+                if f.startswith('seg_') and f.endswith('.mp3')
+            )
         if not seg_files:
             return
 
         start_seg = max(0, min(start_seg, len(seg_files) - 1))
-        try:
-            if os.path.exists(MPV_SOCKET):
+        start_offset = max(0.0, float(start_offset or 0.0))
+
+        # Claim ownership BEFORE quitting old mpv / removing socket so exiting speak.sh cannot clobber us
+        owner_id = self._claim_mpv_ownership()
+
+        if os.path.exists(MPV_SOCKET):
+            try:
+                self.mpv_command(['quit'], timeout=0.05)
+            except Exception:
+                pass
+            try:
                 os.unlink(MPV_SOCKET)
-        except OSError:
-            pass
+            except OSError:
+                pass
 
         try:
             with open(STATUS_FILE, 'w', encoding='utf-8') as f:
@@ -1757,30 +1898,53 @@ class MPVTimelineController:
         except OSError:
             pass
 
+        # Item #1: NEVER pass global `--start=+X` to mpv (it applies to EVERY playlist entry!).
+        # Instead, when start_offset > 0.05, start paused, wait for start_seg to load, seek ONCE, then unpause.
+        need_initial_seek = start_offset > 0.05
         cmd = [
             'mpv',
             *seg_files,
             f'--playlist-start={start_seg}',
-            f'--start=+{start_offset:.2f}',
             '--no-terminal',
+            '--idle=yes',
+            '--keep-open=yes',
             '--gapless-audio=yes',
-            '--audio-buffer=0.2',
+            '--audio-stream-silence=yes',
+            '--audio-buffer=0.25',
             f'--speed={self.speed}',
             f'--input-ipc-server={MPV_SOCKET}',
         ]
+        if need_initial_seek:
+            cmd.append('--pause')
+
         env = os.environ.copy()
         env['PATH'] = f"{os.path.join(SCRIPT_DIR, 'bin')}:{env.get('PATH', '')}"
 
         def _watch():
             proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+            if need_initial_seek:
+                # Wait for IPC socket and loaded start_seg, then seek ONCE and unpause
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline and proc.poll() is None:
+                    if os.path.exists(MPV_SOCKET):
+                        dur = self.mpv_get('duration', None)
+                        t_pos = self.mpv_get('time-pos', None)
+                        if t_pos is not None or (isinstance(dur, (int, float)) and dur > 0):
+                            self.mpv_command(['seek', round(start_offset, 2), 'absolute'])
+                            self.mpv_set('pause', False)
+                            break
+                    time.sleep(0.025)
+                else:
+                    if proc.poll() is None and os.path.exists(MPV_SOCKET):
+                        self.mpv_set('pause', False)
             proc.wait()
-            try:
-                if os.path.exists(MPV_SOCKET):
-                    os.unlink(MPV_SOCKET)
-            except OSError:
-                pass
-            # Only set IDLE if speak.sh isn't running
-            if subprocess.run(['pgrep', '-f', 'speak.sh'], capture_output=True).returncode != 0:
+            # Only clean up shared socket/status if WE are still the active mpv owner
+            if self._is_mpv_owner(owner_id):
+                try:
+                    if os.path.exists(MPV_SOCKET):
+                        os.unlink(MPV_SOCKET)
+                except OSError:
+                    pass
                 try:
                     with open(STATUS_FILE, 'w', encoding='utf-8') as f:
                         f.write('IDLE')
@@ -1792,12 +1956,15 @@ class MPVTimelineController:
         self.is_at_end = False
         self.is_paused = False
         self.is_playing = True
+        self.active_segment_index = start_seg
 
     def toggle_pause(self) -> None:
         if self.is_at_end or not os.path.exists(MPV_SOCKET):
             # If paused/finished without active mpv, relaunch from current_time (or 0 if at end)
-            start_t = 0.0 if self.is_at_end else self.current_time
-            seg, off = self._target_segment_and_offset(start_t)
+            if self.is_at_end:
+                self.replay()
+                return
+            seg, off = self._target_segment_and_offset(self.current_time)
             self._relaunch_from_workdir(start_seg=seg, start_offset=off)
             return
         subprocess.Popen(
@@ -1808,12 +1975,23 @@ class MPVTimelineController:
 
     def replay(self) -> None:
         self.current_time = 0.0
+        self.active_segment_index = 0
         self.is_at_end = False
         if os.path.exists(MPV_SOCKET) and self.mpv_get('pause', None) is not None:
-            self.mpv_set('playlist-pos', 0)
-            time.sleep(0.03)
+            # Item #2: Replace one-shot HTTP stream URL at playlist/0 with local seg_000.mp3
+            self._ensure_local_seg0_in_playlist()
+            cur_pl = self.mpv_get('playlist-pos', None)
+            if cur_pl != 0:
+                self.mpv_set('playlist-pos', 0)
+                self._wait_for_playlist_pos(0, timeout=0.45)
             self.mpv_command(['seek', 0, 'absolute'])
             self.mpv_set('pause', False)
+            # Verify mpv survived the switch; if it exited, relaunch cleanly from disk
+            if self.mpv_get('pause', None) is None:
+                self._relaunch_from_workdir(start_seg=0, start_offset=0.0)
+                return
+            self.is_paused = False
+            self.is_playing = True
             try:
                 with open(STATUS_FILE, 'w', encoding='utf-8') as f:
                     f.write('PLAYING')
@@ -1897,22 +2075,46 @@ class MPVTimelineController:
             self.mpv_set('speed', self.speed)
 
     def export_mp3(self, dest_path: str) -> bool:
+        """
+        Item #16: Export a clean, normalized, seekable MP3.
+        Reuses `full.mp3` when present and up-to-date; otherwise assembles segments
+        cleanly via `assemble_full_mp3()` (ffmpeg concat + normalization).
+        """
         full_mp3 = os.path.join(WORK_DIR, 'full.mp3')
-        if os.path.exists(full_mp3) and os.path.getsize(full_mp3) > 0:
-            shutil.copyfile(full_mp3, dest_path)
-            return True
-        seg_files = sorted(
-            os.path.join(WORK_DIR, f)
-            for f in os.listdir(WORK_DIR)
-            if f.startswith('seg_') and f.endswith('.mp3')
-        ) if os.path.isdir(WORK_DIR) else []
-        if not seg_files:
-            return False
-        with open(dest_path, 'wb') as out_f:
-            for sf in seg_files:
-                with open(sf, 'rb') as in_f:
-                    shutil.copyfileobj(in_f, out_f)
-        return True
+        full_fresh = False
+        if os.path.isfile(full_mp3) and os.path.getsize(full_mp3) > 0:
+            try:
+                full_mtime = os.path.getmtime(full_mp3)
+                seg_mtimes = [
+                    os.path.getmtime(os.path.join(WORK_DIR, f))
+                    for f in os.listdir(WORK_DIR)
+                    if f.startswith('seg_') and f.endswith('.mp3')
+                ]
+                full_fresh = bool(seg_mtimes) and full_mtime >= max(seg_mtimes)
+            except OSError:
+                full_fresh = False
+
+        if full_fresh:
+            dest_dir = os.path.dirname(os.path.abspath(dest_path)) or '.'
+            os.makedirs(dest_dir, exist_ok=True)
+            tmp_dst = os.path.join(dest_dir, f'.{os.path.basename(dest_path)}.tmp.{os.getpid()}.mp3')
+            try:
+                shutil.copyfile(full_mp3, tmp_dst)
+                os.replace(tmp_dst, dest_path)
+                return True
+            except OSError:
+                if os.path.exists(tmp_dst):
+                    try:
+                        os.unlink(tmp_dst)
+                    except OSError:
+                        pass
+                return False
+
+        return assemble_full_mp3(
+            WORK_DIR,
+            dest_path,
+            expected_count=(self.total_chunks if self.total_chunks > 0 else None),
+        )
 
 
 # ── Custom Click-to-Seek Slider ───────────────────────────────────────────────
@@ -4488,7 +4690,33 @@ class FloatingPlayerWindow(QWidget):
         if dest:
             if not dest.lower().endswith('.mp3'):
                 dest += '.mp3'
-            self.controller.export_mp3(dest)
+            ok = self.controller.export_mp3(dest)
+            if shutil.which('notify-send'):
+                try:
+                    if ok:
+                        subprocess.Popen(
+                            [
+                                'notify-send', '-t', '4500', '-a', 'Speak a Loud',
+                                '-i', 'document-save',
+                                'Audio Saved',
+                                f'Saved MP3 to {os.path.basename(dest)}',
+                            ],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                    else:
+                        subprocess.Popen(
+                            [
+                                'notify-send', '-t', '4500', '-a', 'Speak a Loud',
+                                '-i', 'dialog-error',
+                                'Save MP3 Failed',
+                                'No completed audio segments available to export.',
+                            ],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                except OSError:
+                    pass
 
     def _animate_drawer(self, expand: bool):
         if not hasattr(self, '_drawer_anim') or self._drawer_anim is None:

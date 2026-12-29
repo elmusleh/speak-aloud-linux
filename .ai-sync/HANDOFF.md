@@ -1,19 +1,19 @@
 ---
 last_agent: Antigravity
-timestamp: 2026-12-03T14:34:00+01:00
+timestamp: 2026-12-29T14:00:00+01:00
 status: completed
-current_phase: "Phase 22: Duration Polish — H:MM:SS, Color Cue, Clickable Countdown, ETA & Queue Runtime"
-current_task: "Implemented all 5 duration follow-up upgrades: H:MM:SS formatting for >=1h passages, theme-aware faster/slower color cues, clickable remaining countdown toggle (-0:45), wall-clock finish ETA tooltip (Finishes at HH:MM), and speed-synced Playback Queue header runtime summary."
+current_phase: "Batch 1: Core Playback, Replay, Skipping, Duration & Save MP3 Reliability (#1, #2, #3, #5, #16)"
+current_task: "Completed Batch 1 fixes, added 5 regression tests, verified py_compile/shellcheck/pytest, and preserved OCR (#17)."
 stop_reason: completed
 ---
 ## What Was Completed
 
-1. **Auto `H:MM:SS` Formatting (`tts_hud.py`)**: `format_time()` formats durations ≥ 3600s as `H:MM:SS` (`1:10:00 (35:00)` at `2x`) while keeping `M:SS` under 1 hour.
-2. **Theme-Aware Speed Color Cues (`tts_hud.py`)**: Added `format_duration_with_speed_html()` tinting parenthesized speed times indigo (`#818CF8` dark / `#4F46E5` light) when faster (`>1.0x`) and amber (`#F59E0B` dark / `#D97706` light) when slower (`<1.0x`).
-3. **Clickable Speed-Adjusted Remaining Countdown (`tts_hud.py`)**: Left-clicking `lbl_duration` toggles between `2:00 (1:00)` and real-time remaining `-0:45` adjusted for current speed (updates live on ticks, speed changes, and slider drags).
-4. **Wall-Clock Finish ETA Tooltip (`tts_hud.py`)**: Hovering `lbl_duration` displays `Finishes at HH:MM` computed from remaining duration divided by active speed.
-5. **Playback Queue Header Runtime Summary (`tts_hud.py`)**: Added `runtime_lbl` + `estimate_total_duration()` + `set_playback_speed()` on `QueueManagerWindow`, displaying `~total (speed_adjusted)` synced with the floating HUD speed.
-6. **Automated Verification**: Expanded `test_speed_adjusted_total_duration_display` in `tests/test_tts_suite.py`; `82/82` sandbox-runnable tests passing (`86` total), `py_compile` clean.
+1. **Item #1 (`tts_hud.py`)**: Removed global `--start=+X` in `_relaunch_from_workdir()`. Now launches `mpv` with `--keep-open=yes` and `--pause` when `start_offset > 0.05`, waits for `start_seg` to load via IPC, issues a single `seek <offset> absolute`, then unpauses. Bounded `seg_files` to `0..total_chunks-1`.
+2. **Item #2 (`tts_hud.py`)**: Added `_ensure_local_seg0_in_playlist()` to replace one-shot localhost HTTP `playlist/0` URLs with on-disk `seg_000.mp3` before replaying or seeking to chunk 0.
+3. **Item #3 (`speak.sh`, `tts_hud.py`, `tts_text_processor.py`)**: Replaced `speak.sh`'s `IDLE_COUNT` `core-idle` killer with `--keep-open=yes` + `eof-reached` final-track detection; added `$RUNTIME_DIR/mpv_owner` ownership tokens preventing socket/status clobbering across `speak.sh` and HUD relaunches; added `_wait_for_playlist_pos()` and `eof-reached` detection in `refresh()`.
+4. **Item #5 (`tts_text_processor.py`, `tts_synth_worker.py`, `tts_hud.py`)**: Replaced `filesize / 6000.0` with `measure_audio_duration()` (`wave` / `mutagen` / `ffprobe`), atomic `seg_XXX.dur` sidecars, and `(path, size, mtime_ns)` in-memory caching.
+5. **Item #16 (`tts_text_processor.py`, `speak.sh`, `tts_hud.py`)**: Added `assemble_full_mp3()` + `--assemble-mp3` CLI using `ffmpeg` concat & `libmp3lame` normalization (handling mixed MP3 + WAV segments atomically), wired into `speak.sh` and `export_mp3()`, with save confirmation notifications in `_on_save_mp3()`.
+6. **Verification**: `py_compile` clean, `shellcheck -S warning speak.sh` clean, 5 new `test_batch1_*` tests + OCR tests passing (`7/7`; `90/91` total, with 1 pre-existing host-config failure in `test_compact_hud_minimization_and_transport_controls`). OCR (`#17`) untouched.
 
 ## Work In Progress
 
@@ -21,13 +21,16 @@ None.
 
 ## Next Steps
 
-- Restart `speak-aloud-daemon.service` (`systemctl --user restart speak-aloud-daemon.service`) to see the upgraded duration, countdown toggle, ETA tooltip, and queue runtime live.
+- Ready for **Batch 2** (Items `#4`, `#6`, `#7`, `#8`, `#12`, `#20`: single-file `full.mp3` playback mode, playlist deduplication, `skip_to_end()` fix, shared `build_mpv_cmd()` with EQ, and explicit transport state machine).
+- Followed by **Batch 3–4** (Idle Corner Orb like OpenWhisper `#13`, Movie-Style Resizable Subtitle Bar `#15`, Queue Mode + Recent History `#14`, Kokoro-82M engine `#18`).
 
 ## Files Modified
 
-- `speak-aloud-linux/tts_hud.py`
-- `speak-aloud-linux/tests/test_tts_suite.py`
-- `speak-aloud-linux/CHANGELOG.md`
-- `speak-aloud-linux/SUGGESTIONS.md`
-- `speak-aloud-linux/.ai-sync/PROGRESS.md`
-- `speak-aloud-linux/.ai-sync/HANDOFF.md`
+- `tts_text_processor.py`
+- `tts_synth_worker.py`
+- `speak.sh`
+- `tts_hud.py`
+- `tests/test_tts_suite.py`
+- `TODO_BUGS_AND_IMPROVEMENTS.md`
+- `CHANGELOG.md`
+- `.ai-sync/HANDOFF.md`

@@ -98,6 +98,10 @@ def get_pid_path() -> str:
     return os.path.join(get_runtime_dir(), 'pid')
 
 
+def get_mpv_owner_path() -> str:
+    return os.path.join(get_runtime_dir(), 'mpv_owner')
+
+
 def get_queue_path() -> str:
     return os.path.join(get_runtime_dir(), 'queue.json')
 
@@ -2644,6 +2648,254 @@ def process_and_write_segments(
     return len(chunks)
 
 
+def _is_wav_file(path: str) -> bool:
+    """Return True if the file starts with a RIFF/WAVE header."""
+    try:
+        with open(path, 'rb') as f:
+            hdr = f.read(12)
+        return len(hdr) >= 12 and hdr[:4] == b'RIFF' and hdr[8:12] == b'WAVE'
+    except OSError:
+        return False
+
+
+def _is_mp3_file(path: str) -> bool:
+    """Return True if the file starts with an ID3 tag or MPEG frame sync."""
+    try:
+        with open(path, 'rb') as f:
+            hdr = f.read(4)
+        if len(hdr) < 2:
+            return False
+        if hdr[:3] == b'ID3':
+            return True
+        return hdr[0] == 0xFF and (hdr[1] & 0xE0) == 0xE0
+    except OSError:
+        return False
+
+
+def measure_audio_duration(audio_path: str) -> Optional[float]:
+    """
+    Accurately measure the duration (in seconds) of an audio file (MP3, WAV, etc.).
+    Priority:
+      1. Stdlib `wave` for RIFF/WAVE files (Piper / eSpeak fallback) — <0.1ms
+      2. `mutagen` in-process parser for MP3/OGG/WAV — <0.5ms, VBR & CBR accurate
+      3. `ffprobe` CLI fallback when mutagen is unavailable or returns None
+    Returns None if the file is missing, empty, or not valid audio.
+    """
+    if not audio_path or not os.path.isfile(audio_path):
+        return None
+    try:
+        if os.path.getsize(audio_path) < 64:
+            return None
+    except OSError:
+        return None
+
+    # 1. Fast WAV header parse (stdlib, zero subprocess)
+    if _is_wav_file(audio_path):
+        try:
+            import wave
+            with wave.open(audio_path, 'rb') as wf:
+                fr = wf.getframerate()
+                nf = wf.getnframes()
+                if fr > 0 and nf > 0:
+                    return round(nf / float(fr), 4)
+        except Exception:
+            pass
+
+    # 2. Fast in-process mutagen parser (handles CBR & VBR MP3, WAV, OGG, etc.)
+    try:
+        import mutagen  # type: ignore
+        mf = mutagen.File(audio_path)
+        if mf is not None and getattr(mf, 'info', None) is not None:
+            length = float(getattr(mf.info, 'length', 0.0) or 0.0)
+            if length > 0.0:
+                return round(length, 4)
+    except Exception:
+        pass
+
+    # 3. Fallback to ffprobe CLI
+    if shutil.which('ffprobe'):
+        try:
+            res = subprocess.run(
+                [
+                    'ffprobe', '-v', 'error',
+                    '-show_entries', 'format=duration',
+                    '-of', 'default=noprint_wrappers=1:nokey=1',
+                    audio_path,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                val = float(res.stdout.strip().splitlines()[0])
+                if val > 0.0:
+                    return round(val, 4)
+        except Exception:
+            pass
+
+    return None
+
+
+def write_segment_duration(audio_path: str) -> Optional[float]:
+    """Measure `audio_path` and atomically cache its duration in a sibling `.dur` file."""
+    dur = measure_audio_duration(audio_path)
+    if dur is None or dur <= 0.0:
+        return None
+    base, _ = os.path.splitext(audio_path)
+    dur_path = base + '.dur'
+    try:
+        tmp = f'{dur_path}.tmp.{os.getpid()}'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            f.write(f'{dur:.4f}\n')
+        os.replace(tmp, dur_path)
+    except OSError:
+        pass
+    return dur
+
+
+def _collect_segment_files(work_dir: str, expected_count: Optional[int] = None) -> List[str]:
+    """Return ordered list of existing non-empty `seg_XXX.mp3` files in `work_dir`."""
+    if not os.path.isdir(work_dir):
+        return []
+    count = expected_count
+    if count is None:
+        manifest_path = os.path.join(work_dir, 'manifest.json')
+        if os.path.isfile(manifest_path):
+            try:
+                with open(manifest_path, 'r', encoding='utf-8') as f:
+                    m = json.load(f)
+                mc = int(m.get('total_chunks', 0) or 0)
+                if mc > 0:
+                    count = mc
+            except Exception:
+                pass
+    if count is not None and count > 0:
+        files: List[str] = []
+        for i in range(count):
+            p = os.path.join(work_dir, f'seg_{i:03d}.mp3')
+            if os.path.isfile(p) and os.path.getsize(p) > 0:
+                files.append(p)
+        return files
+    return sorted(
+        os.path.join(work_dir, f)
+        for f in os.listdir(work_dir)
+        if f.startswith('seg_') and f.endswith('.mp3') and os.path.getsize(os.path.join(work_dir, f)) > 0
+    )
+
+
+def assemble_full_mp3(
+    work_dir: str,
+    dest_path: str,
+    expected_count: Optional[int] = None,
+) -> bool:
+    """
+    Assemble segment audio files in `work_dir` into a clean, seekable, normalized MP3 at `dest_path`.
+    Handles mixed Edge TTS (MP3) + Piper/eSpeak (WAV) segments via `ffmpeg` concat & normalization,
+    writing atomically via a temporary file + `os.replace`. Falls back to binary concatenation only
+    when `ffmpeg` is unavailable or inputs are synthetic non-audio test fixtures.
+    """
+    seg_files = _collect_segment_files(work_dir, expected_count=expected_count)
+    if not seg_files:
+        return False
+
+    dest_dir = os.path.dirname(os.path.abspath(dest_path)) or '.'
+    os.makedirs(dest_dir, exist_ok=True)
+    tmp_out = os.path.join(dest_dir, f'.{os.path.basename(dest_path)}.tmp.{os.getpid()}.mp3')
+
+    ffmpeg_bin = shutil.which('ffmpeg')
+    if ffmpeg_bin:
+        try:
+            with tempfile.TemporaryDirectory(prefix='speak-aloud-concat-') as tmpdir:
+                concat_inputs: List[str] = []
+                all_valid_mp3 = True
+                for idx, sf in enumerate(seg_files):
+                    if _is_wav_file(sf) or not _is_mp3_file(sf):
+                        all_valid_mp3 = False
+                        norm_mp3 = os.path.join(tmpdir, f'norm_{idx:04d}.mp3')
+                        conv = subprocess.run(
+                            [
+                                ffmpeg_bin, '-y', '-v', 'error',
+                                '-i', sf,
+                                '-vn', '-c:a', 'libmp3lame', '-b:a', '64k', '-ar', '24000', '-ac', '1',
+                                norm_mp3,
+                            ],
+                            capture_output=True,
+                            timeout=30.0,
+                            check=False,
+                        )
+                        if conv.returncode == 0 and os.path.isfile(norm_mp3) and os.path.getsize(norm_mp3) > 0:
+                            concat_inputs.append(norm_mp3)
+                        else:
+                            concat_inputs = []
+                            break
+                    else:
+                        concat_inputs.append(sf)
+
+                if concat_inputs:
+                    list_file = os.path.join(tmpdir, 'concat_list.txt')
+                    with open(list_file, 'w', encoding='utf-8') as lf:
+                        for p in concat_inputs:
+                            escaped = p.replace("'", "'\\''")
+                            lf.write(f"file '{escaped}'\n")
+
+                    # Normalize & re-encode to a single clean Xing-headered MP3 stream
+                    res = subprocess.run(
+                        [
+                            ffmpeg_bin, '-y', '-v', 'error',
+                            '-f', 'concat', '-safe', '0', '-i', list_file,
+                            '-vn', '-c:a', 'libmp3lame', '-b:a', '64k', '-ar', '24000', '-ac', '1',
+                            '-write_xing', '1',
+                            tmp_out,
+                        ],
+                        capture_output=True,
+                        timeout=60.0,
+                        check=False,
+                    )
+                    if res.returncode != 0 or not os.path.isfile(tmp_out) or os.path.getsize(tmp_out) == 0:
+                        # Fallback to stream-copy concat if libmp3lame is unavailable
+                        if all_valid_mp3:
+                            res = subprocess.run(
+                                [
+                                    ffmpeg_bin, '-y', '-v', 'error',
+                                    '-f', 'concat', '-safe', '0', '-i', list_file,
+                                    '-c', 'copy',
+                                    tmp_out,
+                                ],
+                                capture_output=True,
+                                timeout=60.0,
+                                check=False,
+                            )
+                    if res.returncode == 0 and os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 0:
+                        os.replace(tmp_out, dest_path)
+                        return True
+        except Exception:
+            pass
+        finally:
+            if os.path.exists(tmp_out):
+                try:
+                    os.unlink(tmp_out)
+                except OSError:
+                    pass
+
+    # Last-resort fallback (e.g. ffmpeg absent or synthetic non-audio test bytes)
+    try:
+        with open(tmp_out, 'wb') as out_f:
+            for sf in seg_files:
+                with open(sf, 'rb') as in_f:
+                    shutil.copyfileobj(in_f, out_f)
+        if os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 0:
+            os.replace(tmp_out, dest_path)
+            return True
+    except OSError:
+        if os.path.exists(tmp_out):
+            try:
+                os.unlink(tmp_out)
+            except OSError:
+                pass
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser(description='Process and segment text for TTS.')
     parser.add_argument('--workdir', default='', help='Work directory for segment files')
@@ -2651,6 +2903,8 @@ def main():
     parser.add_argument('--sync-settings', action='store_true', help='Validate and sync ~/.config/tts_settings')
     parser.add_argument('--doctor', action='store_true', help='Run health, socket, and permission audit')
     parser.add_argument('--fix', action='store_true', help='Auto-repair safe issues during --doctor')
+    parser.add_argument('--assemble-mp3', nargs=2, metavar=('WORKDIR', 'DEST'), help='Assemble clean full MP3 from segment files')
+    parser.add_argument('--seg-count', type=int, default=0, help='Expected segment count for --assemble-mp3')
     parser.add_argument('--source-lang', default='auto', help='Source language code or auto')
     parser.add_argument('--pause-punctuation', default='no', help='yes/no')
     parser.add_argument('--first-chunk-max', type=int, default=140)
@@ -2679,6 +2933,11 @@ def main():
         audit = run_doctor_audit(fix=bool(args.fix))
         print(format_doctor_report(audit))
         sys.exit(0 if audit.get('ok') else 1)
+
+    if args.assemble_mp3:
+        wdir, dest = args.assemble_mp3
+        ok = assemble_full_mp3(wdir, dest, expected_count=(args.seg_count or None))
+        sys.exit(0 if ok else 1)
 
     workdir = args.workdir or get_work_dir()
     raw_text = sys.stdin.read()
