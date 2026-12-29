@@ -2,6 +2,10 @@
 
 ## 2026-12-29
 
+- **Docs: Expand `TODO_BUGS_AND_IMPROVEMENTS.md` with UX Overhaul & Feature Roadmap (`TODO_BUGS_AND_IMPROVEMENTS.md`)**:
+  - Added `P3` UX overhaul items from user feedback: Idle Floating Corner Orb (OpenWhisper-style), Queue/Playlist Overhaul + Clickable Recent History + Queue Mode toggle, Movie-Style Resizable Subtitle Bar & Smart Sentence Transcript, Reliable 1-Click Save MP3, OCR regression protection, and open-source feature adoption (Kokoro-82M offline English engine, Readest/OpenReader caption sync).
+  - Updated batch fix order (`Batch 1`–`Batch 5`) covering all 21 items.
+
 - **Docs: Add Bug Audit & Stabilization Plan (`TODO_BUGS_AND_IMPROVEMENTS.md`)**:
   - Drafted a prioritized 15-item bug audit and fix plan (`P0`–`P3`) covering verified root causes in `tts_hud.py` and `speak.sh`: global `--start=+X` skipping chunks on relaunch, one-shot HTTP stream replay failure on `seg_000`, `replay()`/`IDLE_COUNT`/socket cleanup race snapping playback to the end, duplicate playlist entries during streaming seeks, hardcoded `sz / 6000.0` duration drift, blocking main-thread `mpv` IPC, and HUD layout jumps.
 

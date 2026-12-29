@@ -95,30 +95,70 @@
 
 ---
 
-## P3 — Maintainability & Future UX Improvements
+## P3 — Major UX Upgrades & Feature Overhaul (User Feedback)
 
-### 13. [ ] Modularize monolithic `tts_hud.py` (4,957 lines / 208 KB)
+### 13. [ ] Idle Floating Corner Orb (OpenWhisper-style)
+- **User Pain:** When idle, the full grayed-out player bar is sometimes annoying and sometimes hard to find.
+- **Planned Upgrade:**
+  - Add an **Idle Floating Orb** mode: when playback is idle/finished (after a configurable delay), the HUD smoothly shrinks into a compact circular orb/ball (`~36–44px`) pinned to a user-chosen corner (**Bottom-Left, Bottom-Right, Top-Left, Top-Right** — configurable in Settings, default Bottom-Left like OpenWhisper).
+  - Subtle translucent/grayed-out styling while idle, crisp hover highlight, and **1-click expand** (or auto-expand when speech starts).
+  - Right-click orb for quick actions (Speak Clipboard, OCR, Recent History, Settings, Quit).
+
+### 14. [ ] Queue / Playlist Overhaul + Clickable Recent History
+- **User Pain:** Selecting multiple sections in sequence as a playlist feels tricky and unusable; no easy way to retrieve and replay previously played audio.
+- **Planned Upgrade:**
+  - **Recent History Tab inside the Queue Panel:** Display the last N spoken sessions (title, snippet, timestamp, duration, language) with **1-click replay** (reusing cached audio when available so it replays instantly without re-synthesizing).
+  - **Effortless Multi-Selection Queueing (2-part UX):**
+    1. Dedicated **Queue Mode toggle** on the HUD (or global hotkey `Super+Q` / `Alt+Super+S` → `speak.sh --queue`): when **Queue Mode** is ON, every normal `Super+S` selection appends to the playlist instead of interrupting current speech, with a crisp non-blocking toast (`+ Added #3 to Queue`).
+    2. Clear visual playlist list with drag-to-reorder, active track highlight, auto-advance, loop, and "Promote from History to Queue".
+
+### 15. [ ] Movie-Style Resizable Subtitle Bar & Smart Sentence Transcript
+- **User Pain:** Transcript has to be manually triggered every time, has a narrow fixed width that clips text, and splits mechanically by raw synthesis chunk size rather than natural sentences.
+- **Planned Upgrade:**
+  - **Movie-Style Floating Subtitle Bar:** A sleek, translucent, always-on-top caption strip (bottom-center or top-center, user-resizable width & font size, auto-shows during playback and auto-hides when idle) displaying **1–2 complete natural sentences** with live word highlighting — decoupled from synthesis chunk size!
+  - **Smart Sentence-Grouped Transcript Drawer:** Make the full transcript drawer **resizable** (width & height) and group text by real sentence/paragraph boundaries instead of raw TTS chunk sizes, with an option to remember open/closed state across sessions.
+
+### 16. [ ] Reliable 1-Click Save MP3 / Audio Export
+- **User Pain:** Saving audio is tricky and inconsistent because of underlying chunk/audio assembly issues.
+- **Planned Upgrade:**
+  - Fix `full.mp3` assembly using clean `ffmpeg -f concat` (re-encoding or normalizing headers when mixing Edge + Piper segments) instead of raw binary `cat`, verify all segments completed before export, and show a clear confirmation toast with "Open Folder" action.
+
+### 17. [ ] Preserve & Protect OCR Workflow (No Regressions)
+- **User Note:** OCR (`tts_ocr.py` / `--ocr`) works great and user is happy with it — add a smoke test and keep OCR untouched/protected during refactors.
+
+### 18. [ ] Adopt Best Features from Top Open-Source TTS Tools
+- **Planned Upgrades (inspired by Speech Note, Readest, OpenReader, Piper/Kokoro):**
+  - **Add Kokoro-82M as a first-class offline English engine** (ultra-natural 82M neural voice on CPU, fast on i9-13900H) alongside Piper (offline DE/AR) and Edge TTS (online EN/AR/DE).
+  - Borrow Readest / OpenReader's clean **sentence-synced caption typography** and **smooth single-track scrubbing**.
+
+---
+
+## P4 — Maintainability & Verification
+
+### 19. [ ] Modularize monolithic `tts_hud.py` (4,957 lines / 208 KB)
 - **Why:** Having IPC, playback state, scrubber widget, transcript drawer, queue window, and styling in one 5,000-line file makes every bug fix risky and hard to test.
 - **Planned Split:**
   - `tts_player_backend.py` — `mpv` IPC client, event observer, single-owner playback state machine
-  - `tts_hud_widgets.py` — scrubber, speed pill, chunk pills, custom buttons
+  - `tts_hud_widgets.py` — scrubber, speed pill, chunk pills, floating idle orb, subtitle bar
   - `tts_hud_window.py` — floating HUD layout & anchor management
-  - `tts_queue_window.py` — queue manager UI
+  - `tts_queue_window.py` — queue + recent history manager UI
 
-### 14. [ ] Single-file `full.mp3` playback mode once synthesis completes
-- **Why:** Multi-segment playlist seeking in `mpv` is inherently fragile (index drift, gapless glitches, `--start` bugs). Once `full.mp3` is ready, switching playback/replay/seeking to `full.mp3` with a segment-offset table makes scrubbing, ±10s, and Replay 100% deterministic.
+### 20. [ ] Single-file `full.mp3` playback mode once synthesis completes
+- **Why:** Multi-segment playlist seeking in `mpv` is inherently fragile (index drift, gapless glitches, `--start` bugs). Once `full.mp3` is cleanly assembled, switching playback/replay/seeking to `full.mp3` with a segment-offset table makes scrubbing, ±10s, and Replay 100% deterministic.
 
-### 15. [ ] Add regression tests for replay, cross-segment seek, and relaunch
+### 21. [ ] Add regression tests for replay, cross-segment seek, relaunch & new UX
 - **Planned Tests:** Add unit + mock-`mpv` IPC tests in `tests/test_tts_suite.py` covering:
   - Replay from middle and from `is_at_end` (both HTTP-streamed and file-backed `seg_000`)
   - Relaunch with non-zero `start_offset` (verifying `--start` is NOT passed globally to all segments)
   - Accurate duration measurement (not `sz / 6000.0`)
   - Concurrent `speak.sh` exit not clobbering a newly started replay session
+  - Idle orb geometry/corner pinning, queue + history replay, and subtitle sentence grouping
 
 ---
 
 ## Suggested Fix Order (When Ready to Implement)
-1. **Batch 1 (Stop the audio jumping/skipping):** Items `#1`, `#2`, `#3`, `#5`
-2. **Batch 2 (Clean seeking & state sync):** Items `#4`, `#6`, `#7`, `#8`, `#12`, `#14`
-3. **Batch 3 (Smooth, rock-solid GUI):** Items `#10`, `#11`, `#9`
-4. **Batch 4 (Long-term maintainability & tests):** Items `#13`, `#15`
+1. **Batch 1 (Stop the audio jumping/skipping — Core Reliability):** Items `#1`, `#2`, `#3`, `#5`, `#16`
+2. **Batch 2 (Clean seeking, single-file playback & state sync):** Items `#4`, `#6`, `#7`, `#8`, `#12`, `#20`
+3. **Batch 3 (Smooth GUI, Idle Corner Orb & Movie Subtitles):** Items `#10`, `#11`, `#9`, `#13`, `#15`
+4. **Batch 4 (Queue/Playlist Overhaul + History & Kokoro Engine):** Items `#14`, `#18`
+5. **Batch 5 (Modularization & Regression Test Suite):** Items `#19`, `#21` (preserving `#17` OCR)
