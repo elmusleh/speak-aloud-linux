@@ -31,7 +31,7 @@
   - Never delete `MPV_SOCKET` or write `IDLE` unless the exiting process's session ID / PID still matches the active session.
   - Keep `mpv` alive with `--keep-open=yes` at EOF instead of killing it after `IDLE_COUNT >= 2`.
 
-### 4. [ ] Duplicate / out-of-order `mpv` playlist entries when seeking during streaming
+### 4. [x] Duplicate / out-of-order `mpv` playlist entries when seeking during streaming
 - **Location:** `tts_hud.py:1703-1738` (`seek_global`) and `speak.sh:985-1045` (background append loop)
 - **Symptom:** Audio repeats chunks, plays out of order, or skips chunks after clicking the timeline while chunks are still generating.
 - **Root Cause:** `seek_global()` directly executes `loadfile seg_XXX.mp3 append` when a segment isn't in `mpv`'s playlist yet, while `speak.sh`'s append loop independently appends segments sequentially. Both writers mutate `mpv`'s playlist without coordination, producing duplicates and mismatched indices (compounded when `SILENCE_FILE` is interleaved).
@@ -47,18 +47,18 @@
 - **Root Cause:** `chunk_durations[i] = max(0.25, sz / 6000.0)` assumes every segment is strictly 48 kbps CBR MP3. Piper outputs WAV/different bitrates, and even Edge TTS has header/frame overhead.
 - **Planned Fix:** Measure exact audio duration once per completed segment (e.g. via `mutagen` / `ffprobe` / `wave` header or `mpv`'s `duration` property) and cache it in `seg_XXX.dur` or `manifest.json`.
 
-### 6. [ ] `skip_to_end()` indexes `playlist-pos` by `total_chunks - 1` instead of matching filename
+### 6. [x] `skip_to_end()` indexes `playlist-pos` by `total_chunks - 1` instead of matching filename
 - **Location:** `tts_hud.py:1832-1845` (`skip_to_end`)
 - **Symptom:** Skipping to end lands on the wrong segment when silence files are interleaved or chunks haven't all been appended yet.
 - **Planned Fix:** Resolve the last segment by filename or `playlist-count - 1`.
 
-### 7. [ ] Stale `seg_*.mp3` files from previous sessions can leak into `_relaunch_from_workdir()`
+### 7. [x] Stale `seg_*.mp3` files from previous sessions can leak into `_relaunch_from_workdir()`
 - **Location:** `tts_hud.py:1744-1750` (`_relaunch_from_workdir`)
 - **Symptom:** Replaying after a short selection can unexpectedly play leftover chunks from an earlier, longer passage.
 - **Root Cause:** `_relaunch_from_workdir()` globs all `seg_*.mp3` in `WORK_DIR` without filtering by `self.total_chunks` / `manifest.json` `session_id`.
 - **Planned Fix:** Only load `seg_000.mp3` .. `seg_{total_chunks-1:03d}.mp3` belonging to the active `session_id`, and clean `WORK_DIR` atomically per session (or use per-session subdirectories).
 
-### 8. [ ] Relaunched `mpv` drops Voice Clarity EQ and audio filters
+### 8. [x] Relaunched `mpv` drops Voice Clarity EQ and audio filters
 - **Location:** `tts_hud.py:1765-1778` (`_relaunch_from_workdir`) vs `speak.sh:944-948`
 - **Symptom:** Voice sounds noticeably different (loses EQ / `--audio-stream-silence=yes`) after pressing Replay or resuming from end.
 - **Planned Fix:** Share a single `build_mpv_cmd()` helper so initial launch and relaunch use identical flags and audio filters.
@@ -87,7 +87,7 @@
   - Anchor the HUD's top-left (or user-pinned corner) during drawer expand/collapse so the main transport bar never moves under the mouse cursor.
   - Decouple drawer animation height from main bar geometry.
 
-### 12. [ ] Inconsistent Play/Pause/Replay button state transitions
+### 12. [x] Inconsistent Play/Pause/Replay button state transitions
 - **Location:** `tts_hud.py:1797-1830` and HUD button update handlers
 - **Symptom:** Clicking Play/Pause or Replay sometimes requires two clicks or shows the wrong icon (e.g., showing Pause while stopped, or Play while buffering).
 - **Root Cause:** Optimistic local flags (`is_playing`, `is_paused`, `is_at_end`) race with asynchronous `speak-pause.sh` subprocesses and `STATUS_FILE` polling.
@@ -143,7 +143,7 @@
   - `tts_hud_window.py` — floating HUD layout & anchor management
   - `tts_queue_window.py` — queue + recent history manager UI
 
-### 20. [ ] Single-file `full.mp3` playback mode once synthesis completes
+### 20. [x] Single-file `full.mp3` playback mode once synthesis completes
 - **Why:** Multi-segment playlist seeking in `mpv` is inherently fragile (index drift, gapless glitches, `--start` bugs). Once `full.mp3` is cleanly assembled, switching playback/replay/seeking to `full.mp3` with a segment-offset table makes scrubbing, ±10s, and Replay 100% deterministic.
 
 ### 21. [ ] Add regression tests for replay, cross-segment seek, relaunch & new UX

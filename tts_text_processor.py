@@ -2603,6 +2603,18 @@ def process_and_write_segments(
     if not chunks:
         return 0
 
+    # Item #7: Clean stale session artifacts atomically before writing new segments
+    for stale_name in os.listdir(workdir):
+        if (
+            stale_name.startswith('seg_')
+            or stale_name.startswith('err_')
+            or stale_name in ('full.mp3', 'full.mp3.tmp', 'priority_idx', 'priority_idx.tmp')
+        ):
+            try:
+                os.unlink(os.path.join(workdir, stale_name))
+            except OSError:
+                pass
+
     manifest_chunks = []
     settings_data = TTSSettingsStore().load()
     for idx, (lang, chunk_text) in enumerate(chunks):
@@ -2646,6 +2658,47 @@ def process_and_write_segments(
     os.replace(tmp_manifest, final_manifest)
 
     return len(chunks)
+
+
+VOICE_CLARITY_EQ_FILTER = (
+    'highpass=f=100,equalizer=f=3000:width_type=h:width=1000:g=3.5,acompressor'
+)
+
+
+def build_mpv_cmd(
+    media_files: List[str],
+    socket_path: str,
+    speed: float = 1.0,
+    playlist_start: Optional[int] = None,
+    pause: bool = False,
+    voice_clarity_eq: Optional[bool] = None,
+) -> List[str]:
+    """
+    Item #8: Shared mpv command builder so initial launch and HUD relaunch use
+    identical flags, gapless settings, and Voice Clarity EQ audio filters.
+    Never passes global `--start=+X` (Item #1).
+    """
+    if voice_clarity_eq is None:
+        voice_clarity_eq = read_bool_config('voice_clarity_eq', False)
+    cmd = [
+        'mpv',
+        *media_files,
+        '--no-terminal',
+        '--idle=yes',
+        '--keep-open=yes',
+        '--gapless-audio=yes',
+        '--audio-stream-silence=yes',
+        '--audio-buffer=0.25',
+        f'--speed={round(float(speed), 2)}',
+        f'--input-ipc-server={socket_path}',
+    ]
+    if playlist_start is not None and len(media_files) > 1:
+        cmd.append(f'--playlist-start={int(playlist_start)}')
+    if voice_clarity_eq:
+        cmd.append(f'--af={VOICE_CLARITY_EQ_FILTER}')
+    if pause:
+        cmd.append('--pause')
+    return cmd
 
 
 def _is_wav_file(path: str) -> bool:

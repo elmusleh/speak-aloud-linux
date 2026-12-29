@@ -3182,6 +3182,127 @@ def test_batch1_ffmpeg_assemble_full_mp3_mixed_formats(tmp_path, monkeypatch):
     assert exp_dur is not None and abs(exp_dur - 1.5) < 0.18
 
 
+def test_batch2_single_file_full_mp3_and_eq_and_state_machine(tmp_path, monkeypatch):
+    """Items #4, #6, #7, #8, #12, #20: Single-file full.mp3 relaunch & seek, Voice Clarity EQ,
+    skip_to_end filename matching, direct IPC toggle_pause state machine, and stale cleanup."""
+    import threading
+    import time
+    import tts_hud
+    from tts_hud import MPVTimelineController
+    from tts_text_processor import VOICE_CLARITY_EQ_FILTER, build_mpv_cmd, process_and_write_segments
+
+    # Item #8: Shared build_mpv_cmd includes Voice Clarity EQ when enabled and never passes --start
+    cmd_eq = build_mpv_cmd(['/tmp/a.mp3', '/tmp/b.mp3'], '/tmp/s.sock', speed=1.5, playlist_start=1, pause=True, voice_clarity_eq=True)
+    assert f'--af={VOICE_CLARITY_EQ_FILTER}' in cmd_eq
+    assert '--keep-open=yes' in cmd_eq
+    assert '--audio-stream-silence=yes' in cmd_eq
+    assert '--playlist-start=1' in cmd_eq
+    assert '--pause' in cmd_eq
+    assert not any(a.startswith('--start') for a in cmd_eq)
+
+    # Item #7: process_and_write_segments wipes stale seg_* and full.mp3 from prior longer session
+    work = tmp_path / 'work'
+    work.mkdir()
+    (work / 'seg_009.mp3').write_bytes(b'stale')
+    (work / 'full.mp3').write_bytes(b'stale')
+    n = process_and_write_segments('Hello world, this is a fresh session.', str(work))
+    assert n >= 1
+    assert not (work / 'seg_009.mp3').exists()
+    assert not (work / 'full.mp3').exists()
+
+    # Item #20: Single-file full.mp3 playback mode in _relaunch_from_workdir & seek_global
+    work2 = tmp_path / 'work2'
+    work2.mkdir()
+    for i in range(2):
+        (work2 / f'seg_{i:03d}.mp3').write_bytes(b'ID3' + b'\x00' * 512)
+        (work2 / f'seg_{i:03d}.status').write_text('completed\n', encoding='utf-8')
+    time.sleep(0.02)
+    full_path = work2 / 'full.mp3'
+    full_path.write_bytes(b'ID3' + b'\x00' * 1024)
+
+    sock_path = tmp_path / 'mpv2.sock'
+    owner_path = tmp_path / 'owner2'
+    status_path = tmp_path / 'status2'
+    monkeypatch.setattr(tts_hud, 'WORK_DIR', str(work2))
+    monkeypatch.setattr(tts_hud, 'MPV_SOCKET', str(sock_path))
+    monkeypatch.setattr(tts_hud, 'MPV_OWNER_FILE', str(owner_path))
+    monkeypatch.setattr(tts_hud, 'STATUS_FILE', str(status_path))
+
+    captured_cmds = []
+    ipc_calls = []
+    done_evt = threading.Event()
+    exit_evt = threading.Event()
+
+    class _FakeProc:
+        def __init__(self, cmd, **kwargs):
+            captured_cmds.append(list(cmd))
+            sock_path.write_text('', encoding='utf-8')
+        def poll(self):
+            return None
+        def wait(self):
+            exit_evt.wait(timeout=2.0)
+            return 0
+
+    monkeypatch.setattr(tts_hud.subprocess, 'Popen', _FakeProc)
+
+    ctrl = MPVTimelineController()
+    ctrl.total_chunks = 2
+    ctrl.chunk_durations = [4.0, 6.0]
+    ctrl.chunk_statuses = ['completed', 'completed']
+    ctrl.total_duration = 10.0
+
+    mpv_state = {'pause': False, 'filename': 'full.mp3', 'time-pos': 0.0, 'duration': 10.0}
+
+    def _fake_ipc(cmd, timeout=0.08):
+        ipc_calls.append(list(cmd))
+        if cmd[0] == 'get_property':
+            return {'error': 'success', 'data': mpv_state.get(cmd[1])}
+        if cmd[0] == 'set_property':
+            mpv_state[cmd[1]] = cmd[2]
+            if cmd[1] == 'pause' and cmd[2] is False:
+                done_evt.set()
+            return {'error': 'success', 'data': None}
+        if cmd[0] == 'cycle' and cmd[1] == 'pause':
+            mpv_state['pause'] = not mpv_state['pause']
+            return {'error': 'success', 'data': None}
+        if cmd[0] == 'seek':
+            mpv_state['time-pos'] = float(cmd[1])
+            return {'error': 'success', 'data': None}
+        return {'error': 'success', 'data': None}
+
+    monkeypatch.setattr(ctrl, 'mpv_command', _fake_ipc)
+
+    # Relaunch at seg 1 + 2.0s => global seek 6.0s on single full.mp3!
+    ctrl._relaunch_from_workdir(start_seg=1, start_offset=2.0)
+    assert done_evt.wait(timeout=2.0)
+    assert captured_cmds[0][1] == str(full_path)
+    assert ['seek', 6.0, 'absolute'] in ipc_calls
+
+    # Item #20: Direct single-file seek_global
+    ctrl.seek_global(7.5)
+    assert mpv_state['time-pos'] == 7.5
+    assert ctrl.active_segment_index == 1
+
+    # Item #12: Direct IPC toggle_pause updates state machine cleanly without subprocess
+    ctrl.toggle_pause()
+    assert ctrl.is_paused is True
+    assert ctrl.transport_state == 'PAUSED'
+    assert status_path.read_text(encoding='utf-8').strip() == 'PAUSED'
+
+    ctrl.toggle_pause()
+    assert ctrl.is_paused is False
+    assert ctrl.transport_state == 'PLAYING'
+    assert status_path.read_text(encoding='utf-8').strip() == 'PLAYING'
+
+    # Item #6: skip_to_end() works cleanly in single-file mode and sets ENDED state
+    ctrl.skip_to_end()
+    assert ctrl.is_at_end is True
+    assert ctrl.transport_state == 'ENDED'
+    assert abs(mpv_state['time-pos'] - 9.95) < 0.05
+    exit_evt.set()
+
+
+
 
 
 

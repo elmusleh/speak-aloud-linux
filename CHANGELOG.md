@@ -2,6 +2,15 @@
 
 ## 2026-12-29
 
+- **Batch 2 — Single-File `full.mp3` Playback, Playlist Deduplication, Shared EQ Builder & Direct IPC State Machine (`tts_text_processor.py`, `speak.sh`, `tts_hud.py`, `tests/test_tts_suite.py`)**:
+  - **Single-File `full.mp3` Playback Mode (`#20`, `tts_hud.py`)**: Added `_has_fresh_full_mp3()` and `_is_playing_full_mp3()` so once synthesis finishes, relaunch/replay/seeking plays `full.mp3` as a single continuous track with segment-offset mapping (`refresh()`, `seek_global()`, `replay()`, `skip_to_end()`).
+  - **Playlist Deduplication During Streaming Seeks (`#4`, `speak.sh`, `tts_hud.py`)**: `speak.sh`'s background append loop now checks `mpv`'s live `playlist` before appending `seg_XXX.mp3` so segments already appended by `seek_global()` are never duplicated; `seek_global()` matches by exact basename.
+  - **Accurate `skip_to_end()` (`#6`, `tts_hud.py`)**: Resolves the final segment by matching filename (or `playlist-count - 1` / `full.mp3` end) instead of raw `total_chunks - 1`.
+  - **Per-Session Workdir Hygiene (`#7`, `tts_text_processor.py`, `tts_hud.py`)**: `process_and_write_segments()` atomically wipes stale `seg_*`, `err_*`, `full.mp3`, and `priority_idx` before writing new sessions; `_relaunch_from_workdir()` verifies `manifest.json` `session_id` and `total_chunks`.
+  - **Shared `build_mpv_cmd()` with Voice Clarity EQ (`#8`, `tts_text_processor.py`, `tts_hud.py`)**: Extracted `build_mpv_cmd()` + `VOICE_CLARITY_EQ_FILTER` so relaunched `mpv` preserves Voice Clarity EQ and `--audio-stream-silence=yes`.
+  - **Explicit Transport State Machine & Direct IPC Toggle (`#12`, `tts_hud.py`)**: Added `transport_state` (`IDLE | LOADING | PLAYING | PAUSED | BUFFERING | ENDED`) and replaced `speak-pause.sh` subprocess spawning in `toggle_pause()` with direct `mpv` IPC `cycle pause`.
+  - **Automated Verification**: Added `test_batch2_single_file_full_mp3_and_eq_and_state_machine` in `tests/test_tts_suite.py`; `py_compile`, `shellcheck`, and all Batch 1/2/OCR tests passing.
+
 - **Batch 1 — Core Playback, Replay, Skipping, Duration & Save MP3 Reliability (`tts_hud.py`, `speak.sh`, `tts_text_processor.py`, `tts_synth_worker.py`, `tests/test_tts_suite.py`)**:
   - **Fixed Global `--start=+X` Chunk-Skipping Bug (`#1`, `tts_hud.py`)**: Removed global `--start=+X` from `_relaunch_from_workdir()` (which previously skipped the start of every subsequent playlist segment in `mpv`). When `start_offset > 0.05`, `mpv` now starts paused with `--keep-open=yes`, waits for `start_seg` to load via IPC, issues a single `seek <offset> absolute`, and unpauses; also bounded `seg_files` to `0..total_chunks-1`.
   - **Fixed One-Shot HTTP Stream Replay on `seg_000` (`#2`, `tts_hud.py`)**: Added `MPVTimelineController._ensure_local_seg0_in_playlist()` to replace an exhausted `http://127.0.0.1:...` `playlist/0` entry with the on-disk `seg_000.mp3` via `loadfile` + `playlist-move` + `playlist-pos=0` + `playlist-remove 1` before replaying or seeking to chunk 0.

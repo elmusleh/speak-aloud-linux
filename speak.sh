@@ -1016,21 +1016,27 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
 
             if [ -f "$NEXT_FILE" ] && [ -s "$NEXT_FILE" ] && [ "$NEXT_STATUS" = "completed" ]; then
                 if [ -S "$MPV_SOCKET" ]; then
-                    if [ -n "$SILENCE_FILE" ]; then
-                        printf '{"command":["loadfile","%s","append"]}\n' "$SILENCE_FILE" \
-                            | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null
-                    fi
-                    # Respect paused state: use "append" if paused so background downloads
-                    # never unexpectedly unpause playback; use "append-play" otherwise so
-                    # mpv seamlessly resumes if it finished the previous chunk while buffering.
-                    APPEND_MODE="append-play"
-                    if echo '{"command":["get_property","pause"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
-                        APPEND_MODE="append"
-                    fi
-                    if printf '{"command":["loadfile","%s","%s"]}\n' "$NEXT_FILE" "$APPEND_MODE" \
-                            | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null; then
+                    # Item #4: Deduplicate playlist — skip if seek_global() already loaded seg_${NEXT_PAD}.mp3
+                    if echo '{"command":["get_property","playlist"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -Fq "seg_${NEXT_PAD}.mp3"; then
                         CURRENT_IDX=$NEXT_IDX
-                        debug "Appended seg_${NEXT_PAD}.mp3 (in-order, mode=$APPEND_MODE)"
+                        debug "Skipping already-queued seg_${NEXT_PAD}.mp3 (dedup)"
+                    else
+                        if [ -n "$SILENCE_FILE" ]; then
+                            printf '{"command":["loadfile","%s","append"]}\n' "$SILENCE_FILE" \
+                                | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null
+                        fi
+                        # Respect paused state: use "append" if paused so background downloads
+                        # never unexpectedly unpause playback; use "append-play" otherwise so
+                        # mpv seamlessly resumes if it finished the previous chunk while buffering.
+                        APPEND_MODE="append-play"
+                        if echo '{"command":["get_property","pause"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
+                            APPEND_MODE="append"
+                        fi
+                        if printf '{"command":["loadfile","%s","%s"]}\n' "$NEXT_FILE" "$APPEND_MODE" \
+                                | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null; then
+                            CURRENT_IDX=$NEXT_IDX
+                            debug "Appended seg_${NEXT_PAD}.mp3 (in-order, mode=$APPEND_MODE)"
+                        fi
                     fi
                 fi
             elif [ "$NEXT_STATUS" = "failed" ]; then
