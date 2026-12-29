@@ -123,7 +123,7 @@
 - **Planned Upgrade:**
   - Fix `full.mp3` assembly using clean `ffmpeg -f concat` (re-encoding or normalizing headers when mixing Edge + Piper segments) instead of raw binary `cat`, verify all segments completed before export, and show a clear confirmation toast with "Open Folder" action.
 
-### 17. [ ] Preserve & Protect OCR Workflow (No Regressions)
+### 17. [x] Preserve & Protect OCR Workflow (No Regressions)
 - **User Note:** OCR (`tts_ocr.py` / `--ocr`) works great and user is happy with it — add a smoke test and keep OCR untouched/protected during refactors.
 
 ### 18. [x] Adopt Best Features from Top Open-Source TTS Tools
@@ -135,7 +135,7 @@
 
 ## P4 — Maintainability & Verification
 
-### 19. [ ] Modularize monolithic `tts_hud.py` (4,957 lines / 208 KB)
+### 19. [x] Modularize monolithic `tts_hud.py` (4,957 lines / 208 KB)
 - **Why:** Having IPC, playback state, scrubber widget, transcript drawer, queue window, and styling in one 5,000-line file makes every bug fix risky and hard to test.
 - **Planned Split:**
   - `tts_player_backend.py` — `mpv` IPC client, event observer, single-owner playback state machine
@@ -146,7 +146,7 @@
 ### 20. [x] Single-file `full.mp3` playback mode once synthesis completes
 - **Why:** Multi-segment playlist seeking in `mpv` is inherently fragile (index drift, gapless glitches, `--start` bugs). Once `full.mp3` is cleanly assembled, switching playback/replay/seeking to `full.mp3` with a segment-offset table makes scrubbing, ±10s, and Replay 100% deterministic.
 
-### 21. [ ] Add regression tests for replay, cross-segment seek, relaunch & new UX
+### 21. [x] Add regression tests for replay, cross-segment seek, relaunch & new UX
 - **Planned Tests:** Add unit + mock-`mpv` IPC tests in `tests/test_tts_suite.py` covering:
   - Replay from middle and from `is_at_end` (both HTTP-streamed and file-backed `seg_000`)
   - Relaunch with non-zero `start_offset` (verifying `--start` is NOT passed globally to all segments)

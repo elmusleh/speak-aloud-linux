@@ -446,3 +446,38 @@ This document tracks **only unimplemented / deferred Post-Implementation Suggest
     - **How**: Add a right-click option on `lbl_current` toggling wall-clock elapsed (`cur / spd`) vs track position (`cur`).
     - **Status**: ⏳ Unimplemented
     - **Reason Deferred**: Keeping `lbl_current` as exact track position ensures scrubber timestamps always match transcript/subtitle audio offsets by default.
+
+64. **One-Click Kokoro-82M Model Downloader & Engine Selector in Settings Studio** — Priority 88% (High value) [UX / Offline Quality]
+    - **What**: Add a dedicated English Engine dropdown (`Auto`, `Edge TTS`, `Kokoro-82M`, `Piper`) and a 1-click "Download Kokoro-82M Model (~82MB)" button inside Settings Studio that fetches `kokoro-v1.0.onnx` + `voices-v1.0.bin` into `~/.local/share/kokoro/`.
+    - **Why**: Makes the new Kokoro-82M offline English backend usable without touching the terminal.
+    - **How**: Add `cb_en_engine`, `cb_kokoro_voice`, and a background download `QThread` with progress bar in `tts-settings.py`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Backend integration (`#18`) is complete and tested; GUI downloader requires network fetch confirmation from user.
+
+65. **Global Hotkey (`Super+Q`) to Toggle Queue Mode On/Off with OSD Toast** — Priority 85% (High value) [Workflow]
+    - **What**: Bind `Super+Q` in `setup-tts-shortcuts.sh` to `speak.sh --hud toggle-queue-mode` so you can flip Queue Mode on/off from any window without opening the Queue panel.
+    - **Why**: Lets you rapidly highlight 5 paragraphs across a webpage or PDF into a playlist hands-free.
+    - **How**: Add `toggle-queue-mode` action to `HUDCommandServer` in `tts-daemon.py` and register `Super+Q` in `setup-tts-shortcuts.sh`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Queue Mode toggle is now live in `QueueManagerWindow` and `speak.sh`; global desktop shortcut registration modifies user keybindings and should be opted into.
+
+66. **Drag-and-Drop Reordering Inside Playback Queue List** — Priority 82% (High value) [UX]
+    - **What**: Allow dragging queue item rows up/down with the mouse to reorder upcoming passages in `QueueManagerWindow`.
+    - **Why**: Faster and more intuitive than clicking up/down arrows when curating a multi-article listening queue.
+    - **How**: Replace the `QVBoxLayout` rows in `QueueManagerWindow` with a styled `QListWidget` (`InternalMove` drag-drop mode) syncing `self.queue_items` on `rowsMoved`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Queue Mode, Recent History replay, and Promote-to-Queue were prioritized first in Batch 4.
+
+67. **Event-Driven `mpv` IPC `observe_property` Background Thread** — Priority 78% (High value) [Performance]
+    - **What**: Upgrade the persistent Unix socket in `MPVTimelineController` to subscribe to `mpv` `observe_property` events (`pause`, `time-pos`, `eof-reached`, `filename`, `speed`) on a lightweight reader thread instead of polling every 150ms.
+    - **Why**: Reduces idle IPC traffic to near-zero and delivers instant sub-10ms play/pause/EOF UI updates.
+    - **How**: Spawn a daemon reader thread reading newline-delimited JSON events from `self._ipc_sock` into a thread-safe snapshot dict read by `refresh()`.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Persistent reusable Unix socket (`#10`) already eliminated per-tick socket connect overhead; full async event loop can follow as a dedicated refactor.
+
+68. **Save-MP3 "Open Folder" Action Button in Desktop Toast** — Priority 72% (Medium value) [UX]
+    - **What**: Add an interactive `--action="open=Open Folder"` button to the Save MP3 desktop notification that opens the exported file's directory in the system file manager (`xdg-open`).
+    - **Why**: Saves an extra trip to the file manager right after exporting an audio clip.
+    - **How**: Spawn a small background helper in `_on_save_mp3()` checking `notify-send --action` support and invoking `xdg-open os.path.dirname(dest)` when clicked.
+    - **Status**: ⏳ Unimplemented
+    - **Reason Deferred**: Core `ffmpeg` assembly and save confirmation toast (`#16`) are complete; interactive notification actions vary slightly across desktop notification daemons.

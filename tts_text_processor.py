@@ -2761,7 +2761,8 @@ def group_chunks_into_sentences(chunks_meta: List[dict]) -> List[dict]:
         lang = str(cm.get('lang', 'en'))
         if not txt:
             continue
-        if buf_texts and lang != buf_lang:
+        # Flush when language changes OR previous chunk had no terminal punctuation and next starts a new capitalized heading/item
+        if buf_texts and (lang != buf_lang or (not sentence_end_re.search(buf_texts[-1]) and txt[0].isupper())):
             _flush()
         if not buf_texts:
             buf_lang = lang

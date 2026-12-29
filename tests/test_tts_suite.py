@@ -1155,6 +1155,8 @@ def test_floating_player_button_visibility_apply(tmp_path, monkeypatch):
     ctrl = MPVTimelineController()
     qwin = QueueManagerWindow()
     cfg_isolated = str(tmp_path / 'hud_cfg')
+    monkeypatch.setattr('tts_text_processor.CONFIG_DIR', cfg_isolated)
+    monkeypatch.setattr('tts_hud.CONFIG_DIR', cfg_isolated)
     player = FloatingPlayerWindow(ctrl, qwin, config_dir=cfg_isolated)
     player.show()
 
@@ -1291,6 +1293,8 @@ def test_hud_opacity_and_profile_cycle(tmp_path, monkeypatch):
     ctrl = MPVTimelineController()
     qwin = QueueManagerWindow()
     cfg_isolated = str(tmp_path / 'hud_cfg')
+    monkeypatch.setattr('tts_text_processor.CONFIG_DIR', cfg_isolated)
+    monkeypatch.setattr('tts_hud.CONFIG_DIR', cfg_isolated)
     player = FloatingPlayerWindow(ctrl, qwin, config_dir=cfg_isolated)
     player.show()
 
@@ -1322,6 +1326,8 @@ def test_drawer_order_and_audio_device_menu(tmp_path, monkeypatch):
     ctrl = MPVTimelineController()
     qwin = QueueManagerWindow()
     cfg_isolated = str(tmp_path / 'hud_cfg')
+    monkeypatch.setattr('tts_text_processor.CONFIG_DIR', cfg_isolated)
+    monkeypatch.setattr('tts_hud.CONFIG_DIR', cfg_isolated)
     player = FloatingPlayerWindow(ctrl, qwin, config_dir=cfg_isolated)
     player.show()
 
@@ -1685,6 +1691,8 @@ def test_idle_only_transparency_mode(tmp_path, monkeypatch):
     ctrl = MPVTimelineController()
     qwin = QueueManagerWindow()
     cfg_isolated = str(tmp_path / 'hud_cfg')
+    monkeypatch.setattr('tts_text_processor.CONFIG_DIR', cfg_isolated)
+    monkeypatch.setattr('tts_hud.CONFIG_DIR', cfg_isolated)
     player = FloatingPlayerWindow(ctrl, qwin, config_dir=cfg_isolated)
     player.hud_opacity = 1.00
     player.hud_idle_opacity = 0.15
@@ -1753,6 +1761,8 @@ def test_compact_hud_minimization_and_transport_controls(tmp_path, monkeypatch):
     ctrl.total_duration = 60.0
     qwin = QueueManagerWindow()
     cfg_isolated = str(tmp_path / 'hud_cfg')
+    monkeypatch.setattr('tts_text_processor.CONFIG_DIR', cfg_isolated)
+    monkeypatch.setattr('tts_hud.CONFIG_DIR', cfg_isolated)
     player = FloatingPlayerWindow(ctrl, qwin, config_dir=cfg_isolated)
     player.show()
 
@@ -3440,6 +3450,39 @@ def test_batch4_queue_mode_recent_history_and_kokoro_engine(tmp_path, monkeypatc
     assert found is not None
     assert found[0].endswith('kokoro-v1.0.onnx')
     assert found[1].endswith('voices-v1.0.bin')
+
+
+def test_batch5_ocr_workflow_protected_and_modular_facades():
+    """Items #17, #19, #21: Protect OCR workflow against regressions and verify clean modular facades."""
+    from pathlib import Path
+    import tts_ocr
+    import tts_player_backend
+    import tts_hud_widgets
+
+    # Item #17: OCR public API and speak.sh wiring intact
+    for fn_name in (
+        'get_available_tesseract_langs',
+        'extract_text_from_image',
+        'capture_region_with_qt',
+        'capture_region_with_wayland',
+        'capture_region_with_cli',
+        'capture_and_ocr',
+        'main',
+    ):
+        assert callable(getattr(tts_ocr, fn_name, None)), f'Missing OCR entrypoint: {fn_name}'
+
+    speak_src = (Path(__file__).resolve().parent.parent / 'speak.sh').read_text(encoding='utf-8')
+    assert '--ocr)' in speak_src and '--ocr-image)' in speak_src and 'tts_ocr.py' in speak_src
+
+    # Item #19: Clean modular exports
+    assert callable(tts_player_backend.build_mpv_cmd)
+    assert callable(tts_player_backend.measure_audio_duration)
+    assert callable(tts_player_backend.assemble_full_mp3)
+    assert callable(tts_player_backend.group_chunks_into_sentences)
+    assert tts_player_backend.get_timeline_controller_class().__name__ == 'MPVTimelineController'
+    assert tts_hud_widgets.IdleCornerOrb.__name__ == 'IdleCornerOrb'
+    assert tts_hud_widgets.FloatingPlayerWindow.__name__ == 'FloatingPlayerWindow'
+
 
 
 
