@@ -1274,6 +1274,17 @@ class TTSSettingsWindow(QWidget):
             self.chk_speed_pitch,
         )
 
+        # Speed lock toggle
+        self.chk_speed_lock = QCheckBox()
+        self.chk_speed_lock.setAccessibleName('Speed Lock')
+        self.chk_speed_lock.setText('Speed Lock (override per-language rates)')
+        self.chk_speed_lock.setToolTip('When enabled, locks playback speed at the currently selected rate, ignoring per-language speed overrides')
+        c_adv.add_row(
+            'Speed Lock',
+            'Prevents playback speed from compounding across languages; disables per-language rate adjustments.',
+            self.chk_speed_lock,
+        )
+
     # ── Page 1: Subtitles (CC) ────────────────────────────────────────────────
 
     def _build_subtitles_page(self, layout: QVBoxLayout, sec_idx: int):
@@ -2148,6 +2159,7 @@ class TTSSettingsWindow(QWidget):
         self._set_combo_by_data(self.cb_pause_pacing, st.get('pause_pacing', 'natural'))
         self.sl_en_rate.setValue(max(-50, min(100, read_int_cfg('rate', 0, strip_chars='+%'))))
         self.chk_speed_pitch.setChecked(st.get('speed_pitch_compensation', 'yes') == 'yes')
+        self.chk_speed_lock.setChecked(st.get('speed_lock', 'no') == 'yes')
 
         # Subtitles
         self.chk_subtitles_enabled.setChecked(st.get('subtitles_enabled', 'no') == 'yes')

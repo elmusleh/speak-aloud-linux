@@ -1945,9 +1945,13 @@ class MPVTimelineController:
         prev_lang = getattr(self, '_last_applied_speed_lang', None)
         curr_sid = getattr(self, 'session_id', '')
         prev_sid = getattr(self, '_last_speed_session_id', None)
+        
+        # Check if speed lock is enabled
+        speed_lock_enabled = getattr(self, '_speed_lock_enabled', False)
+        
         # Item #9: Do not silently overwrite a user's manual speed override during the same session
         manual_locked = bool(curr_sid and getattr(self, '_manual_speed_locked_session', '') == curr_sid)
-        if (curr_lang != prev_lang or curr_sid != prev_sid) and curr_sid and not manual_locked:
+        if (curr_lang != prev_lang or curr_sid != prev_sid) and curr_sid and not manual_locked and not speed_lock_enabled:
             self._last_applied_speed_lang = curr_lang
             self._last_speed_session_id = curr_sid
             try:
@@ -5354,6 +5358,9 @@ class FloatingPlayerWindow(QWidget):
             self.subtitles_persistence_mode = str(st.get('subtitles_persistence_mode', 'as long as turned on'))
         elif not hasattr(self, 'subtitles_persistence_mode'):
             self.subtitles_persistence_mode = 'as long as turned on'
+        
+        # Speed lock setting
+        self._speed_lock_enabled = st.get('speed_lock', 'no') == 'yes'
 
         # Primary / Essential Row Controls
         if hasattr(self, 'btn_speed'):
@@ -6313,9 +6320,14 @@ class FloatingPlayerWindow(QWidget):
         raw_spd = data.get('speed', 1.0)
         a_lang = data.get('active_lang', 'en').upper()
         a_rate = data.get('active_rate', '+0%')
-        self.btn_speed.setText(f"{eff_spd:g}x")
+        
+        # Add speed lock indicator
+        lock_indicator = " 🔒" if getattr(self, '_speed_lock_enabled', False) else ""
+        self.btn_speed.setText(f"{eff_spd:g}x{lock_indicator}")
+        
+        lock_info = "\n🔒 Speed Lock: ON (per-language rates disabled)" if getattr(self, '_speed_lock_enabled', False) else ""
         self.btn_speed.setToolTip(
-            f"Speaking Speed: {eff_spd:g}x [{a_lang} rate {a_rate} × player {raw_spd:g}x]\n"
+            f"Speaking Speed: {eff_spd:g}x [{a_lang} rate {a_rate} × player {raw_spd:g}x]{lock_info}\n"
             f"Scroll wheel: ±0.05x | Click: cycle | Right-click: menu"
         )
 
