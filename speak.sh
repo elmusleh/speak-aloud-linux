@@ -49,6 +49,7 @@ LOCK_FILE="$RUNTIME_DIR/lock"
 MPV_SOCKET="$RUNTIME_DIR/mpv.sock"
 MPV_OWNER_FILE="$RUNTIME_DIR/mpv_owner"
 MPV_PID_FILE="$RUNTIME_DIR/mpv.pid"
+INPROCESS_ENGINE_FILE="$RUNTIME_DIR/inprocess_engine"
 SYNTH_SOCKET="$RUNTIME_DIR/synth.sock"
 INTERRUPT_FLAG="$RUNTIME_DIR/interrupt"
 
@@ -393,8 +394,18 @@ fi
 # ── Session lock: only one speak.sh playback at a time (held until exit) ──────
 exec 200>"$LOCK_FILE"
 
+has_inprocess_engine() {
+    [ -S "$MPV_SOCKET" ] || return 1
+    [ -f "$INPROCESS_ENGINE_FILE" ] || return 1
+    local eng_pid
+    eng_pid=$(cat "$INPROCESS_ENGINE_FILE" 2>/dev/null || true)
+    [ -n "$eng_pid" ] && kill -0 "$eng_pid" 2>/dev/null
+}
+
 stop_existing_mpv() {
-    if [ -S "$MPV_SOCKET" ]; then
+    if has_inprocess_engine; then
+        echo '{"command":["stop"]}' | socat -t 0.3 - "$MPV_SOCKET" 2>/dev/null >/dev/null || true
+    elif [ -S "$MPV_SOCKET" ]; then
         echo '{"command":["quit"]}' | socat -t 0.2 - "$MPV_SOCKET" 2>/dev/null >/dev/null || true
         sleep 0.08
     fi
@@ -410,7 +421,10 @@ stop_existing_mpv() {
         fi
     fi
     pkill -TERM -f -- "--input-ipc-server=$MPV_SOCKET" 2>/dev/null || true
-    rm -f "$MPV_SOCKET" "$MPV_PID_FILE" 2>/dev/null || true
+    if ! has_inprocess_engine; then
+        rm -f "$MPV_SOCKET" 2>/dev/null || true
+    fi
+    rm -f "$MPV_PID_FILE" 2>/dev/null || true
 }
 
 if ! flock -n 200 2>/dev/null; then
@@ -462,17 +476,22 @@ cleanup_temp_files() {
             rm -f "$RUNTIME_DIR/pid" 2>/dev/null || true
         fi
         # When exiting cleanly at EOF with --keep-open=yes, keep mpv & socket alive for instant Replay
-        if [ "$KEEP_MPV_ALIVE" -eq 1 ] && [ -n "$MPV_PID" ] && kill -0 "$MPV_PID" 2>/dev/null; then
+        if [ "$KEEP_MPV_ALIVE" -eq 1 ] && { has_inprocess_engine || { [ -n "$MPV_PID" ] && kill -0 "$MPV_PID" 2>/dev/null; }; }; then
             echo "IDLE" > "$TTS_STATUS_FILE"
         else
-            if [ -n "$MPV_PID" ] && kill -0 "$MPV_PID" 2>/dev/null; then
+            if has_inprocess_engine; then
+                echo '{"command":["stop"]}' | socat -t 0.3 - "$MPV_SOCKET" 2>/dev/null >/dev/null || true
+            elif [ -n "$MPV_PID" ] && kill -0 "$MPV_PID" 2>/dev/null; then
                 echo '{"command":["quit"]}' | socat -t 0.2 - "$MPV_SOCKET" 2>/dev/null >/dev/null || true
                 sleep 0.05
                 if kill -0 "$MPV_PID" 2>/dev/null; then
                     kill -TERM "$MPV_PID" 2>/dev/null || true
                 fi
             fi
-            rm -f "$MPV_SOCKET" "$MPV_PID_FILE" 2>/dev/null || true
+            if ! has_inprocess_engine; then
+                rm -f "$MPV_SOCKET" 2>/dev/null || true
+            fi
+            rm -f "$MPV_PID_FILE" 2>/dev/null || true
             echo "IDLE" > "$TTS_STATUS_FILE"
         fi
     elif [ "$KEEP_MPV_ALIVE" -ne 1 ] && [ -n "$MPV_PID" ] && kill -0 "$MPV_PID" 2>/dev/null; then
@@ -1020,38 +1039,77 @@ fi
 if [ "$TTS_MODE" = "play" ]; then
     [ -n "$OVERRIDE_TEXT" ] && echo "STATUS:PLAYING"
     echo "PLAYING" > "$TTS_STATUS_FILE"
-    rm -f "$MPV_SOCKET"
+    if ! has_inprocess_engine; then
+        rm -f "$MPV_SOCKET"
+    fi
 
     DETECTED_LANG=$(cat "$WORK_DIR/seg_000.lang" 2>/dev/null || echo "en")
     case "${DETECTED_LANG,,}" in
         ar|de|en) LANG_KEY="${DETECTED_LANG,,}" ;;
         *)        LANG_KEY="en" ;;
     esac
-    LANG_SPEED=$(read_cfg_first "" "$CONFIG_DIR/speed_${LANG_KEY}")
+    SPEED_LOCK=$(read_cfg_first "no" "$CONFIG_DIR/speed_lock")
     GLOBAL_SPEED=$(read_cfg_first "1.0" "$CONFIG_DIR/global_speed")
+    if [ "$SPEED_LOCK" = "yes" ]; then
+        LANG_SPEED=""
+    else
+        LANG_SPEED=$(read_cfg_first "" "$CONFIG_DIR/speed_${LANG_KEY}")
+    fi
     INITIAL_SPEED="${OVERRIDE_SPEED:-${APP_RULE_SPEED:-${LANG_SPEED:-${GLOBAL_SPEED:-1.0}}}}"
     # Validate speed float (0.25 to 3.0)
     if ! awk -v s="$INITIAL_SPEED" 'BEGIN{exit !(s+0 >= 0.25 && s+0 <= 3.0)}' 2>/dev/null; then
         INITIAL_SPEED="1.0"
     fi
 
-    debug "Starting tts-mpv on $FIRST_FILE (seg_$CURRENT_IDX, speed=$INITIAL_SPEED)"
-    MPV_AUDIO_FILTERS=()
+    USING_INPROCESS_ENGINE=0
+    MPV_AF_STR=""
     if [ "$VOICE_CLARITY_EQ" = "yes" ]; then
-        MPV_AUDIO_FILTERS=(--af="highpass=f=100,equalizer=f=3000:width_type=h:width=1000:g=3.5,acompressor")
+        MPV_AF_STR="highpass=f=100,equalizer=f=3000:width_type=h:width=1000:g=3.5,acompressor"
     fi
-    # Ensure bin/tts-mpv symlink exists so Linux sets /proc/<pid>/comm to tts-mpv (not mpv)
-    TTS_MPV_BIN="$SCRIPT_DIR/bin/tts-mpv"
-    REAL_MPV=$(command -v mpv 2>/dev/null || true)
-    if [ -n "$REAL_MPV" ] && [ ! -L "$TTS_MPV_BIN" ]; then
-        mkdir -p "$SCRIPT_DIR/bin"
-        ln -sfn "$REAL_MPV" "$TTS_MPV_BIN" 2>/dev/null || true
+    if has_inprocess_engine; then
+        debug "Using in-process libmpv2 engine on $MPV_SOCKET for $FIRST_FILE (speed=$INITIAL_SPEED)"
+        TTS_LOAD_FILE="$FIRST_FILE" TTS_LOAD_SPEED="$INITIAL_SPEED" TTS_LOAD_AF="$MPV_AF_STR" TTS_LOAD_SOCK="$MPV_SOCKET" \
+        python3 - <<'PY'
+import json, os, socket
+sock_path = os.environ['TTS_LOAD_SOCK']
+payload = json.dumps({
+    'command': [
+        'load_session',
+        {
+            'files': [os.environ['TTS_LOAD_FILE']],
+            'speed': float(os.environ['TTS_LOAD_SPEED']),
+            'pause': False,
+            'af': os.environ['TTS_LOAD_AF'],
+        },
+    ]
+}) + '\n'
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+    s.settimeout(1.5)
+    s.connect(sock_path)
+    s.sendall(payload.encode('utf-8'))
+    s.recv(4096)
+PY
+        USING_INPROCESS_ENGINE=1
+        MPV_PID=""
+    else
+        debug "Starting tts-mpv on $FIRST_FILE (seg_$CURRENT_IDX, speed=$INITIAL_SPEED)"
+        MPV_AUDIO_FILTERS=()
+        if [ -n "$MPV_AF_STR" ]; then
+            MPV_AUDIO_FILTERS=(--af="$MPV_AF_STR")
+        fi
+        # Ensure bin/tts-mpv symlink exists so Linux sets cmdline[0] to tts-mpv
+        TTS_MPV_BIN="$SCRIPT_DIR/bin/tts-mpv"
+        REAL_MPV=$(command -v mpv 2>/dev/null || true)
+        if [ -n "$REAL_MPV" ] && [ ! -L "$TTS_MPV_BIN" ]; then
+            mkdir -p "$SCRIPT_DIR/bin"
+            ln -sfn "$REAL_MPV" "$TTS_MPV_BIN" 2>/dev/null || true
+        fi
+        [ -x "$TTS_MPV_BIN" ] || TTS_MPV_BIN="mpv"
+        PULSE_PROP='application.name="Speak a Loud" application.icon_name="speak-aloud" media.role="speech"' \
+            "$TTS_MPV_BIN" "$FIRST_FILE" --no-video --title="Speak a Loud" --audio-client-name="speak-aloud" --no-terminal --idle=yes --keep-open=yes --gapless-audio=yes --audio-stream-silence=yes --audio-buffer=0.25 --speed="$INITIAL_SPEED" "${MPV_AUDIO_FILTERS[@]}" --input-ipc-server="$MPV_SOCKET" 200>&- &
+        MPV_PID=$!
+        printf '%s\n' "$MPV_PID" > "$MPV_PID_FILE" 2>/dev/null || true
     fi
-    [ -x "$TTS_MPV_BIN" ] || TTS_MPV_BIN="mpv"
-    PULSE_PROP='application.name="Speak a Loud" application.icon_name="speak-aloud" media.role="speech"' \
-        "$TTS_MPV_BIN" "$FIRST_FILE" --no-video --title="Speak a Loud" --audio-client-name="speak-aloud" --no-terminal --idle=yes --keep-open=yes --gapless-audio=yes --audio-stream-silence=yes --audio-buffer=0.25 --speed="$INITIAL_SPEED" "${MPV_AUDIO_FILTERS[@]}" --input-ipc-server="$MPV_SOCKET" 200>&- &
-    MPV_PID=$!
-    printf '%s\n' "$MPV_PID" > "$MPV_PID_FILE" 2>/dev/null || true
 
     # Record history entry in background (safe env-var passing, no shell injection)
     (
@@ -1090,7 +1148,14 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
         exec 200>&-
         STALL_TICKS=0
         while true; do
-            if ! kill -0 "$MPV_PID" 2>/dev/null; then
+            if [ "$USING_INPROCESS_ENGINE" -eq 1 ]; then
+                if ! has_inprocess_engine || [ -f "$INTERRUPT_FLAG" ]; then
+                    break
+                fi
+                if [ -f "$MPV_OWNER_FILE" ] && [ "$(cat "$MPV_OWNER_FILE" 2>/dev/null || true)" != "$MY_OWNER" ]; then
+                    break
+                fi
+            elif ! kill -0 "$MPV_PID" 2>/dev/null; then
                 break
             fi
 
@@ -1123,17 +1188,24 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
                             printf '{"command":["loadfile","%s","append"]}\n' "$CHUNK_SILENCE" \
                                 | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null
                         fi
-                        # Respect paused state: use "append" if paused so background downloads
-                        # never unexpectedly unpause playback; use "append-play" otherwise so
-                        # mpv seamlessly resumes if it finished the previous chunk while buffering.
+                        # Respect genuine user pause, but NOT --keep-open=yes EOF pause when seg_000
+                        # finished before seg_001 was ready (otherwise playback freezes at ~2s!).
+                        IS_EOF=0
+                        if echo '{"command":["get_property","eof-reached"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
+                            IS_EOF=1
+                        fi
                         APPEND_MODE="append-play"
-                        if echo '{"command":["get_property","pause"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
+                        if [ "$IS_EOF" -eq 0 ] && echo '{"command":["get_property","pause"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
                             APPEND_MODE="append"
                         fi
                         if printf '{"command":["loadfile","%s","%s"]}\n' "$NEXT_FILE" "$APPEND_MODE" \
                                 | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null; then
+                            if [ "$IS_EOF" -eq 1 ]; then
+                                echo '{"command":["playlist-next"]}' | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null || true
+                                echo '{"command":["set_property","pause",false]}' | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null || true
+                            fi
                             CURRENT_IDX=$NEXT_IDX
-                            debug "Appended seg_${NEXT_PAD}.mp3 (in-order, mode=$APPEND_MODE)"
+                            debug "Appended seg_${NEXT_PAD}.mp3 (in-order, mode=$APPEND_MODE, eof_resume=$IS_EOF)"
                         fi
                     fi
                 fi
@@ -1165,14 +1237,22 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
                             printf '{"command":["loadfile","%s","append"]}\n' "$CHUNK_SILENCE" \
                                 | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null
                         fi
+                        IS_EOF=0
+                        if echo '{"command":["get_property","eof-reached"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
+                            IS_EOF=1
+                        fi
                         APPEND_MODE="append-play"
-                        if echo '{"command":["get_property","pause"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
+                        if [ "$IS_EOF" -eq 0 ] && echo '{"command":["get_property","pause"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
                             APPEND_MODE="append"
                         fi
                         if printf '{"command":["loadfile","%s","%s"]}\n' "$NEXT_FILE" "$APPEND_MODE" \
                                 | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null; then
+                            if [ "$IS_EOF" -eq 1 ]; then
+                                echo '{"command":["playlist-next"]}' | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null || true
+                                echo '{"command":["set_property","pause",false]}' | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null || true
+                            fi
                             CURRENT_IDX=$NEXT_IDX
-                            debug "Recovered and appended seg_${NEXT_PAD}.mp3 (mode=$APPEND_MODE)"
+                            debug "Recovered and appended seg_${NEXT_PAD}.mp3 (mode=$APPEND_MODE, eof_resume=$IS_EOF)"
                         fi
                     fi
                 else
@@ -1308,7 +1388,7 @@ wait "$APPEND_PID" 2>/dev/null || true
 # Poll mpv until genuine end-of-playlist (eof-reached on final track) or ownership handoff.
 # Keeping mpv alive via --keep-open=yes avoids socket/status races during Replay and Seeking.
 EOF_TICKS=0
-while kill -0 "$MPV_PID" 2>/dev/null; do
+while { [ "$USING_INPROCESS_ENGINE" -eq 1 ] && has_inprocess_engine; } || { [ -n "$MPV_PID" ] && kill -0 "$MPV_PID" 2>/dev/null; }; do
     if [ -f "$INTERRUPT_FLAG" ]; then
         break
     fi
@@ -1317,13 +1397,17 @@ while kill -0 "$MPV_PID" 2>/dev/null; do
         exit 0
     fi
     if [ -S "$MPV_SOCKET" ]; then
-        if echo '{"command":["get_property","eof-reached"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
-            PL_POS=$(echo '{"command":["get_property","playlist-pos"]}' | socat - "$MPV_SOCKET" 2>/dev/null | sed -n 's/.*"data":\([0-9-]*\).*/\1/p')
-            PL_CNT=$(echo '{"command":["get_property","playlist-count"]}' | socat - "$MPV_SOCKET" 2>/dev/null | sed -n 's/.*"data":\([0-9]*\).*/\1/p')
+        PL_CNT=$(echo '{"command":["get_property","playlist-count"]}' | socat -t 0.3 - "$MPV_SOCKET" 2>/dev/null | sed -n 's/.*"data":\([0-9]*\).*/\1/p')
+        if [ "$USING_INPROCESS_ENGINE" -eq 1 ] && [ "${PL_CNT:-0}" -eq 0 ]; then
+            # Playback was stopped on the in-process engine
+            break
+        fi
+        if echo '{"command":["get_property","eof-reached"]}' | socat -t 0.3 - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
+            PL_POS=$(echo '{"command":["get_property","playlist-pos"]}' | socat -t 0.3 - "$MPV_SOCKET" 2>/dev/null | sed -n 's/.*"data":\([0-9-]*\).*/\1/p')
             if [ -n "$PL_CNT" ] && [ "$PL_CNT" -gt 0 ] && [ -n "$PL_POS" ] && [ "$PL_POS" -ge $((PL_CNT - 1)) ]; then
                 EOF_TICKS=$((EOF_TICKS + 1))
                 if [ "$EOF_TICKS" -ge 2 ]; then
-                    # Genuine end-of-playlist: keep mpv alive paused at EOF for instant Replay/Seek
+                    # Genuine end-of-playlist: keep engine alive paused at EOF for instant Replay/Seek
                     KEEP_MPV_ALIVE=1
                     exit 0
                 fi
@@ -1337,4 +1421,6 @@ while kill -0 "$MPV_PID" 2>/dev/null; do
     sleep 0.25
 done
 
-wait "$MPV_PID" 2>/dev/null || true
+if [ -n "$MPV_PID" ]; then
+    wait "$MPV_PID" 2>/dev/null || true
+fi

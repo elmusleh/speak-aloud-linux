@@ -631,6 +631,25 @@ class QtTTSDaemon:
         }
 
         self.controller = MPVTimelineController()
+        self._libmpv_engine = None
+        self._libmpv_ipc_server = None
+        try:
+            from tts_libmpv import LibMPVEngine, LibMPVIPCServer, is_libmpv_available
+            from tts_text_processor import get_inprocess_engine_marker_path, get_mpv_socket_path
+            if is_libmpv_available():
+                self._libmpv_engine = LibMPVEngine()
+                self._libmpv_ipc_server = LibMPVIPCServer(
+                    self._libmpv_engine,
+                    socket_path=get_mpv_socket_path(),
+                    marker_path=get_inprocess_engine_marker_path(),
+                )
+                self._libmpv_ipc_server.start()
+                self.controller.set_inprocess_engine(self._libmpv_engine)
+                self.log.info('In-process libmpv2 engine active (single-process mode)')
+        except Exception as exc:
+            self.log.warning('In-process libmpv2 unavailable, falling back to external mpv: %s', exc)
+            self._libmpv_engine = None
+            self._libmpv_ipc_server = None
         self.queue_window = QueueManagerWindow()
         self.player_window = FloatingPlayerWindow(self.controller, self.queue_window)
 
@@ -1713,6 +1732,16 @@ class QtTTSDaemon:
             self._x11_listener.stop()
         if hasattr(self, 'hud_cmd_server') and self.hud_cmd_server is not None:
             self.hud_cmd_server.stop()
+        if getattr(self, '_libmpv_ipc_server', None) is not None:
+            try:
+                self._libmpv_ipc_server.stop()
+            except Exception:
+                pass
+        if getattr(self, '_libmpv_engine', None) is not None:
+            try:
+                self._libmpv_engine.shutdown()
+            except Exception:
+                pass
         # Cleanly stop any active mpv / speak.sh process synchronously so quitting never leaves orphaned audio
         ctrl = getattr(self, 'controller', None)
         if ctrl is not None and hasattr(ctrl, 'stop'):

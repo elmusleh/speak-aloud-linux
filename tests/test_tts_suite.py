@@ -4103,6 +4103,56 @@ def test_tts_mpv_identity_and_single_instance_cleanup():
     assert '--input-ipc-server=' in stop_src
 
 
+def test_inprocess_libmpv_engine_and_ipc_server(tmp_path):
+    """Verify in-process libmpv2 engine runs inside the host process with JSON-IPC compatibility."""
+    import json
+    import socket
+    from tts_libmpv import LibMPVEngine, LibMPVIPCServer, is_libmpv_available
+    from tts_hud import MPVTimelineController
+
+    if not is_libmpv_available():
+        pytest.skip('libmpv2 not installed on this host')
+
+    sock_path = str(tmp_path / 'mpv.sock')
+    marker_path = str(tmp_path / 'inprocess_engine')
+    engine = LibMPVEngine()
+    server = LibMPVIPCServer(engine, socket_path=sock_path, marker_path=marker_path)
+    try:
+        server.start()
+        assert os.path.exists(sock_path)
+        assert os.path.isfile(marker_path)
+
+        # Direct in-process controller wiring
+        ctrl = MPVTimelineController()
+        ctrl.set_inprocess_engine(engine)
+        assert ctrl.mpv_set('speed', 1.25) is True
+        assert abs(float(ctrl.mpv_get('speed', 0.0)) - 1.25) < 0.02
+
+        # JSON-IPC socket round-trip (used by speak.sh / speak-pause.sh / speak-stop.sh)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(1.5)
+            s.connect(sock_path)
+            s.sendall((json.dumps({'command': ['get_property', 'speed'], 'request_id': 7}) + '\n').encode('utf-8'))
+            resp = json.loads(s.recv(4096).decode('utf-8').splitlines()[0])
+            assert resp['error'] == 'success'
+            assert resp['request_id'] == 7
+            assert abs(float(resp['data']) - 1.25) < 0.02
+
+            # quit over IPC must stop playback without killing the embedded engine
+            s.sendall((json.dumps({'command': ['quit'], 'request_id': 8}) + '\n').encode('utf-8'))
+            resp_q = json.loads(s.recv(4096).decode('utf-8').splitlines()[0])
+            assert resp_q['error'] == 'success'
+
+        # Engine must still respond after IPC quit
+        assert ctrl.mpv_get('playlist-count', -1) == 0
+    finally:
+        server.stop()
+        engine.shutdown()
+    assert not os.path.exists(sock_path)
+    assert not os.path.exists(marker_path)
+
+
+
 
 
 

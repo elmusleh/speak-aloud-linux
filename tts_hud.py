@@ -90,6 +90,9 @@ from tts_text_processor import (
     get_mpv_owner_path,
     get_mpv_pid_path,
     get_mpv_socket_path,
+    get_inprocess_engine_marker_path,
+    VOICE_CLARITY_EQ_FILTER,
+    read_bool_config,
     get_pid_path,
     get_queue_mode_path,
     get_queue_path,
@@ -1581,6 +1584,11 @@ class MPVTimelineController:
         self._ipc_sock_path: str = ''
         self._ipc_lock = threading.Lock()
         self._ipc_req_id: int = 0
+        self._inprocess_engine: Any = None
+
+    def set_inprocess_engine(self, engine: Any) -> None:
+        """Attach an in-process LibMPVEngine so playback runs inside tts-daemon with zero mpv subprocess."""
+        self._inprocess_engine = engine
         self._ipc_buf: bytes = b''
 
     def _segment_pause(self, idx: int) -> float:
@@ -1606,7 +1614,12 @@ class MPVTimelineController:
         self._ipc_buf = b''
 
     def mpv_command(self, cmd: list, timeout: float = 0.15) -> Optional[dict]:
-        """Item #10: Thread-safe persistent Unix IPC socket with request_id matching and auto-reconnect."""
+        """Item #10: Direct in-process libmpv2 call when attached, else persistent Unix IPC socket."""
+        if self._inprocess_engine is not None:
+            try:
+                return self._inprocess_engine.command(cmd)
+            except Exception:
+                return None
         with self._ipc_lock:
             if not os.path.exists(MPV_SOCKET):
                 self._close_ipc_socket()
@@ -1862,10 +1875,12 @@ class MPVTimelineController:
                 target_t = self._segment_start_time(p_seg) + p_off
                 self.seek_global(target_t)
 
-        # Query mpv live state if socket is active
-        socket_alive = os.path.exists(MPV_SOCKET)
+        # Query mpv live state if in-process engine has a loaded track or socket is active
         mpv_paused = None
-        if socket_alive:
+        if self._inprocess_engine is not None:
+            if int(self.mpv_get('playlist-count', 0) or 0) > 0:
+                mpv_paused = self.mpv_get('pause', None)
+        elif os.path.exists(MPV_SOCKET):
             mpv_paused = self.mpv_get('pause', None)
 
         if mpv_paused is not None:
@@ -2332,7 +2347,49 @@ class MPVTimelineController:
         # Claim ownership BEFORE quitting old mpv / removing socket so exiting speak.sh cannot clobber us
         owner_id = self._claim_mpv_ownership()
 
-        # Ensure any previous mpv/tts-mpv is completely terminated before spawning a new one
+        need_initial_seek = seek_target > 0.05
+
+        # Preferred single-process path: play directly inside tts-daemon via libmpv2 (zero external mpv process)
+        if self._inprocess_engine is not None:
+            # Clean up any stray external mpv if one ever existed
+            if self._collect_existing_mpv_pids():
+                self._terminate_existing_mpv()
+            try:
+                with open(STATUS_FILE, 'w', encoding='utf-8') as f:
+                    f.write('PLAYING')
+            except OSError:
+                pass
+            af_str = VOICE_CLARITY_EQ_FILTER if read_bool_config('voice_clarity_eq', False) else ''
+            self._inprocess_engine.load_session(
+                media_files=media_files,
+                speed=self.speed,
+                playlist_start=playlist_start,
+                pause=need_initial_seek,
+                af=af_str,
+            )
+            if need_initial_seek:
+                def _seek_inprocess():
+                    deadline = time.monotonic() + 3.0
+                    while time.monotonic() < deadline and self._is_mpv_owner(owner_id):
+                        dur = self.mpv_get('duration', None)
+                        t_pos = self.mpv_get('time-pos', None)
+                        if t_pos is not None or (isinstance(dur, (int, float)) and dur > 0):
+                            self.mpv_command(['seek', round(seek_target, 2), 'absolute'])
+                            self.mpv_set('pause', False)
+                            return
+                        time.sleep(0.02)
+                    if self._is_mpv_owner(owner_id):
+                        self.mpv_set('pause', False)
+                import threading
+                threading.Thread(target=_seek_inprocess, daemon=True).start()
+            self.is_at_end = False
+            self.is_paused = False
+            self.is_playing = True
+            self.transport_state = 'PLAYING'
+            self.active_segment_index = start_seg
+            return
+
+        # Fallback external-process path (when running without libmpv2)
         self._terminate_existing_mpv()
 
         try:
@@ -2342,7 +2399,6 @@ class MPVTimelineController:
             pass
 
         # Item #1 & #8: Shared build_mpv_cmd() (preserves Voice Clarity EQ, never passes global --start=+X)
-        need_initial_seek = seek_target > 0.05
         cmd = build_mpv_cmd(
             media_files=media_files,
             socket_path=MPV_SOCKET,
@@ -2399,12 +2455,15 @@ class MPVTimelineController:
         self.active_segment_index = start_seg
 
     def toggle_pause(self) -> None:
-        """Item #12: Toggle Play/Pause directly via mpv IPC (no speak-pause.sh subprocess race)."""
+        """Item #12: Toggle Play/Pause directly via in-process libmpv2 or mpv IPC."""
         if self.is_at_end:
             self.replay()
             return
         cur_paused = None
-        if os.path.exists(MPV_SOCKET):
+        if self._inprocess_engine is not None:
+            if int(self.mpv_get('playlist-count', 0) or 0) > 0:
+                cur_paused = self.mpv_get('pause', None)
+        elif os.path.exists(MPV_SOCKET):
             cur_paused = self.mpv_get('pause', None, timeout=0.25)
             if cur_paused is None and self._collect_existing_mpv_pids():
                 # mpv is still alive (briefly busy/buffering) — retry once before relaunching
@@ -2519,7 +2578,10 @@ class MPVTimelineController:
         self.is_paused = True
         self.current_time = 0.0
         try:
-            self._terminate_existing_mpv()
+            if self._inprocess_engine is not None:
+                self._inprocess_engine.stop()
+            else:
+                self._terminate_existing_mpv()
         except Exception:
             pass
         cmd = ['bash', os.path.join(SCRIPT_DIR, 'speak-stop.sh')]

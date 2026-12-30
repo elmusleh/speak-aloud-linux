@@ -110,6 +110,10 @@ def get_mpv_pid_path() -> str:
     return os.path.join(get_runtime_dir(), 'mpv.pid')
 
 
+def get_inprocess_engine_marker_path() -> str:
+    return os.path.join(get_runtime_dir(), 'inprocess_engine')
+
+
 def resolve_mpv_binary() -> str:
     """Return a path to a `tts-mpv` symlink pointing to `mpv` so Linux sets
     `/proc/<pid>/comm` to `tts-mpv` (visible in System Monitor, ps, htop).
