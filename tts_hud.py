@@ -5151,7 +5151,7 @@ class FloatingPlayerWindow(QWidget):
         self.btn_speed.setObjectName('speedPill')
         self.btn_speed.setToolTip('Playback Speed (click to adjust, scroll to change, right-click for menu)')
         self.btn_speed.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_speed.clicked.connect(self._show_speed_menu)
+        self.btn_speed.clicked.connect(lambda: self._show_speed_menu())
         self.btn_speed.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.btn_speed.customContextMenuRequested.connect(self._show_speed_menu)
         self.btn_speed.wheelEvent = self._on_speed_wheel
