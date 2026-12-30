@@ -2613,7 +2613,8 @@ class MPVTimelineController:
             return bool(override)
         return True
 
-    def set_speed(self, new_speed: float, lang: Optional[str] = None) -> None:
+    def set_speed(self, new_speed: float, lang: Optional[str] = None, source: str = 'unknown') -> None:
+        prev_speed = round(float(getattr(self, 'speed', 1.0) or 1.0), 2)
         self.speed = round(max(0.5, min(2.5, new_speed)), 2)
         target_lang = (lang or getattr(self, 'active_lang', 'en') or 'en').lower()
         self._last_applied_speed_lang = target_lang
@@ -2621,6 +2622,19 @@ class MPVTimelineController:
             self._manual_speed_locked_session = self.session_id
         write_config('global_speed', f'{self.speed}')
         speed_locked = self._is_speed_locked()
+        if abs(self.speed - prev_speed) >= 0.005:
+            try:
+                import logging
+                logging.getLogger('tts-daemon').info(
+                    'Speed changed: %gx -> %gx (source=%s, lang=%s, locked=%s)',
+                    prev_speed,
+                    self.speed,
+                    source,
+                    target_lang,
+                    'yes' if speed_locked else 'no',
+                )
+            except Exception:
+                pass
         if speed_locked:
             for lk in ('en', 'ar', 'de'):
                 write_config(f'speed_{lk}', f'{self.speed}')
@@ -5338,7 +5352,7 @@ class FloatingPlayerWindow(QWidget):
         self.btn_speed.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.btn_speed.setIcon(lucide_icon('chevrons-up-down', '#A5B4FC', 11))
         self.btn_speed.setIconSize(QSize(11, 11))
-        self.btn_speed.setToolTip('Playback Speed (click for menu, scroll ±0.05x)')
+        self.btn_speed.setToolTip('Playback Speed (click for menu, Ctrl+Scroll ±0.05x)')
         self.btn_speed.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_speed.clicked.connect(lambda: self._show_speed_menu())
         self.btn_speed.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -6376,17 +6390,20 @@ class FloatingPlayerWindow(QWidget):
                 self.lbl_duration.setToolTip("Total audio: 0:00")
 
     def _on_speed_wheel(self, event):
-        """Allow fine-grained speed adjustment via scroll wheel over the speed pill (+/- 0.05x)."""
+        """Allow fine-grained speed adjustment only with Ctrl+Scroll over the speed pill (+/- 0.05x)."""
+        mods = event.modifiers() if hasattr(event, 'modifiers') else QApplication.keyboardModifiers()
+        if not (mods & Qt.KeyboardModifier.ControlModifier):
+            event.ignore()
+            return
         delta = event.angleDelta().y()
         if delta != 0:
             step = 0.05 if delta > 0 else -0.05
             new_spd = round(self.controller.speed + step, 2)
-            self.controller.set_speed(new_spd)
+            self.controller.set_speed(new_spd, source='hud_wheel')
             eff = round(new_spd * getattr(self.controller, 'active_rate_mult', 1.0), 2)
             self.btn_speed.setText(f"{eff:g}x")
-            # Update chevron pill text
-            tip = f'Playback Speed: {eff:g}x (click to adjust, scroll +/-0.05x, right-click for menu)'
-            self.btn_speed.setToolTip(tip + ' ▼')
+            tip = f'Playback Speed: {eff:g}x (click for menu, Ctrl+Scroll ±0.05x)'
+            self.btn_speed.setToolTip(tip)
             self._refresh_duration_label(speed=self.controller.speed)
             event.accept()
             return
@@ -6608,7 +6625,7 @@ class FloatingPlayerWindow(QWidget):
         lock_info = "\n🔒 Speed Lock: ON (per-language rates disabled)" if getattr(self, '_speed_lock_enabled', True) else ""
         self.btn_speed.setToolTip(
             f"Speaking Speed: {eff_spd:g}x [{a_lang} rate {a_rate} × player {raw_spd:g}x]{lock_info}\n"
-            f"Click: speed menu | Scroll wheel: ±0.05x"
+            f"Click: speed menu | Ctrl+Scroll: ±0.05x"
         )
 
         prev_q_vis = self.queue_banner.isVisible()
@@ -6948,7 +6965,7 @@ class FloatingPlayerWindow(QWidget):
                 break
         else:
             next_speed = self.SPEED_STEPS[0]
-        self.controller.set_speed(next_speed)
+        self.controller.set_speed(next_speed, source='hud_cycle')
         self.btn_speed.setText(f"{next_speed:g}x")
         self._refresh_duration_label(speed=self.controller.speed)
 
@@ -6988,9 +7005,9 @@ class FloatingPlayerWindow(QWidget):
             label = f"{s:g}x{chk}"
             act = menu.addAction(label)
             act.triggered.connect(lambda _, spd=s: (
-                self.controller.set_speed(spd),
+                self.controller.set_speed(spd, source='hud_menu'),
                 self.btn_speed.setText(f"{spd:g}x"),
-                self.btn_speed.setToolTip(f'Playback Speed: {spd:g}x (click for menu, scroll ±0.05x)'),
+                self.btn_speed.setToolTip(f'Playback Speed: {spd:g}x (click for menu, Ctrl+Scroll ±0.05x)'),
                 self._refresh_duration_label(speed=self.controller.speed),
             ))
 
@@ -7040,7 +7057,7 @@ class FloatingPlayerWindow(QWidget):
             pass
         lock_info = "\n🔒 Speed Lock: ON (per-language rates disabled)" if enabled else "\nSpeed Lock: OFF (per-language speeds active)"
         if hasattr(self, 'btn_speed'):
-            self.btn_speed.setToolTip(f"Playback Speed: {cur_spd:g}x{lock_info}\nClick: speed menu | Scroll wheel: ±0.05x")
+            self.btn_speed.setToolTip(f"Playback Speed: {cur_spd:g}x{lock_info}\nClick: speed menu | Ctrl+Scroll: ±0.05x")
 
     def _open_docked_tab(self, tab: str):
         """Open the unified resizable docked panel on 'transcript' | 'playlist' | 'history'."""
@@ -7349,7 +7366,7 @@ class FloatingPlayerWindow(QWidget):
                 idx = i
         new_idx = max(0, min(len(self.SPEED_STEPS) - 1, idx + direction))
         next_speed = self.SPEED_STEPS[new_idx]
-        self.controller.set_speed(next_speed)
+        self.controller.set_speed(next_speed, source='hud_hotkey')
         self.btn_speed.setText(f"{next_speed:g}x")
         self._refresh_duration_label(speed=self.controller.speed)
 

@@ -580,6 +580,9 @@ class QtTTSDaemon:
         # Show a clear, recognisable name in process lists instead of "python3".
         set_process_name('tts-daemon')
 
+        # Clean up any leftover interrupt flag or dead runtime sockets from abrupt exits
+        self._cleanup_stale_runtime_artifacts()
+
         # Start persistent async edge_tts synthesis worker thread on synth.sock
         self.synth_thread = start_synth_server_thread()
         self.log.info('AsyncSynthServer started on UNIX socket')
@@ -1225,10 +1228,41 @@ class QtTTSDaemon:
         self.queue_window.set_queue_mode(bool(checked))
         self._sync_tray_menu(force=True)
 
+    def _cleanup_stale_runtime_artifacts(self) -> None:
+        """Remove leftover interrupt flags and dead UNIX sockets before binding daemon sockets."""
+        cleaned = []
+        interrupt_path = os.path.join(RUNTIME_DIR, 'interrupt')
+        if os.path.exists(interrupt_path):
+            try:
+                os.unlink(interrupt_path)
+                cleaned.append('interrupt')
+            except OSError:
+                pass
+        for sock_name in ('synth.sock', 'hud.sock'):
+            sock_path = os.path.join(RUNTIME_DIR, sock_name)
+            if not os.path.exists(sock_path):
+                continue
+            alive = False
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                    probe.settimeout(0.15)
+                    probe.connect(sock_path)
+                    alive = True
+            except OSError:
+                alive = False
+            if not alive:
+                try:
+                    os.unlink(sock_path)
+                    cleaned.append(sock_name)
+                except OSError:
+                    pass
+        if cleaned:
+            self.log.info('Cleaned stale runtime artifacts on startup: %s', ', '.join(cleaned))
+
     def _on_speed_selected(self, speed: float):
         if getattr(self, '_syncing_menu', False):
             return
-        self.controller.set_speed(speed)
+        self.controller.set_speed(speed, source='tray_menu')
         if hasattr(self.player_window, 'btn_speed'):
             self.player_window.btn_speed.setText(_format_speed_label(speed))
         if hasattr(self.player_window, '_refresh_duration_label'):
@@ -1345,8 +1379,10 @@ class QtTTSDaemon:
                 try:
                     st_now = TTSSettingsStore().load()
                     new_spd = round(max(0.5, min(2.5, float(st_now.get('global_speed', 1.0)))), 2)
-                    if abs(new_spd - float(getattr(self.controller, 'speed', 1.0) or 1.0)) > 0.01:
+                    prev_spd = round(float(getattr(self.controller, 'speed', 1.0) or 1.0), 2)
+                    if abs(new_spd - prev_spd) > 0.01:
                         self.controller.speed = new_spd
+                        self.log.info('Speed changed: %gx -> %gx (source=settings_reload)', prev_spd, new_spd)
                         if (
                             getattr(self.controller, '_inprocess_engine', None) is not None
                             or os.path.exists(MPV_SOCKET)

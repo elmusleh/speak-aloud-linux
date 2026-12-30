@@ -2,6 +2,12 @@
 
 ## 2026-12-30
 
+- **Settings Studio UX Polish & Speed/Daemon Hardening (`tts-settings.py`, `tts_hud.py`, `tts-daemon.py`, `tests/test_tts_suite.py`)**:
+  - **Inline collapsed Advanced Settings (`tts-settings.py`)**: Removed the top-bar `Advanced` switch; every Settings page now renders an inline collapsible `▸ Advanced Settings` section (collapsed by default, auto-expanded on search match).
+  - **Dirty-state `Save & Apply` / `Discard` bar & close prompt (`tts-settings.py`)**: Renamed the action button to `Save & Apply` and paired it with `Discard`; both stay hidden until a real setting change is made and hide again if reverted or saved. Closing the window with unsaved changes prompts to Save & Apply, Discard, or Cancel.
+  - **Scroll-wheel protection (`tts-settings.py`, `tts_hud.py`)**: Added `NoWheelEventFilter` across all Settings Studio `QComboBox`, `QSlider`, `QSpinBox`, and `QDoubleSpinBox` widgets so page scrolling never mutates control values. Guarded the floating HUD speed pill `_on_speed_wheel()` with `Ctrl+Scroll` to prevent accidental speed bumps.
+  - **Speed change audit logging & daemon startup cleanup (`tts_hud.py`, `tts-daemon.py`)**: Logged every live playback speed change (`prev -> new` with `source`, `lang`, `locked`) to `daemon.log`, and added `_cleanup_stale_runtime_artifacts()` on `QtTTSDaemon` startup to clear leftover `interrupt` flags and dead `synth.sock`/`hud.sock` files automatically.
+
 - **Speed Lock Polish: HUD Speed Menu Toggle, Doctor `speed_consistency` Audit & Live `reload-settings` Speed Sync (`tts_hud.py`, `tts_text_processor.py`, `tts-daemon.py`, `tests/test_tts_suite.py`)**:
   - **HUD Speed Menu toggle (`tts_hud.py`)**: Added a checkable `🔒 Lock speed (all languages)` action to the speed pill dropdown (`_show_speed_menu()` / `_toggle_speed_lock()`) that persists `speed_lock` and syncs per-language speeds immediately.
   - **Doctor `speed_consistency` check (`tts_text_processor.py`)**: Extended `run_doctor_audit()` to detect divergent `speed_en`/`speed_ar`/`speed_de` while `speed_lock=yes` (auto-repaired with `--fix`) and warn about non-zero `rate_*` compounding with `global_speed`.

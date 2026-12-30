@@ -3963,7 +3963,10 @@ def test_lumina_grade_overhaul_cli_subtitles_and_settings(tmp_path, monkeypatch)
     player.hide()
     sub.hide()
 
-    # 2. TTSSettingsWindow crisp 36px sidebar, friendly voice names, Basic/Advanced disclosure
+    # 2. TTSSettingsWindow crisp 36px sidebar, friendly voice names, inline collapsed Advanced,
+    # dirty-state Save & Apply / Discard bar, and wheel-scroll protection on controls
+    from PyQt6.QtCore import QPoint, QPointF, Qt
+    from PyQt6.QtGui import QWheelEvent
     tts_settings_mod = importlib.import_module('tts-settings')
     monkeypatch.setattr(tts_settings_mod, 'CONFIG_DIR', cfg)
     monkeypatch.setattr(tts_settings_mod, 'send_hud_ipc', lambda _a: True)
@@ -3973,13 +3976,67 @@ def test_lumina_grade_overhaul_cli_subtitles_and_settings(tmp_path, monkeypatch)
         sz = win.nav_list.item(i).sizeHint()
         assert 30 <= sz.height() <= 44, f'Sidebar item {i} height bloated: {sz.height()}'
     assert 'Christopher' in win.cb_en_voice.itemText(0)
-    assert any(wrapper.isHidden() for wrapper, _ in win._adv_groups.values())
+    # Inline Advanced sections are always present on each page, collapsed by default (no top toggle)
+    assert not hasattr(win, 'chk_advanced')
+    assert len(win._adv_toggles) == len(win._adv_groups)
+    assert all(not btn.isChecked() for btn in win._adv_toggles.values())
+    assert all(wrapper.isHidden() for wrapper, _ in win._adv_groups.values())
     assert all(not c.isVisible() for c in win.cards if getattr(c, 'is_advanced', False))
-    win.chk_advanced.setChecked(True)
-    assert all(not wrapper.isHidden() for wrapper, _ in win._adv_groups.values())
-    win.chk_advanced.setChecked(False)
+    # Expanding an inline Advanced section reveals its cards
+    first_sec = next(iter(win._adv_toggles))
+    win._adv_toggles[first_sec].setChecked(True)
+    assert not win._adv_groups[first_sec][0].isHidden()
+    win._adv_toggles[first_sec].setChecked(False)
+    assert win._adv_groups[first_sec][0].isHidden()
+    # Search still auto-reveals matching Advanced cards
     win.search_input.setText('lexicon')
     assert any(not wrapper.isHidden() for wrapper, _ in win._adv_groups.values())
+    win.search_input.setText('')
+
+    # Dirty-state Save & Apply + Discard bar: hidden when clean, shown on change, hidden on revert/save
+    assert win.btn_apply.text() == 'Save && Apply'
+    assert win.btn_apply.isHidden()
+    assert win.btn_discard.isHidden()
+    orig_spd = win.sl_speed.value()
+    win.sl_speed.setValue(185 if orig_spd != 185 else 160)
+    assert not win.btn_apply.isHidden()
+    assert not win.btn_discard.isHidden()
+    win._discard_changes()
+    assert win.sl_speed.value() == orig_spd
+    assert win.btn_apply.isHidden()
+    assert win.btn_discard.isHidden()
+
+    # Mouse wheel scrolling over sliders/combos/spinboxes must NOT mutate values
+    before_sl = win.sl_speed.value()
+    before_cb = win.cb_en_voice.currentIndex()
+    before_sp = win.sp_jump_back.value()
+    for widget in (win.sl_speed, win.cb_en_voice, win.sp_jump_back):
+        we = QWheelEvent(
+            QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, 120),
+            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase, False,
+        )
+        QApplication.sendEvent(widget, we)
+    assert win.sl_speed.value() == before_sl
+    assert win.cb_en_voice.currentIndex() == before_cb
+    assert win.sp_jump_back.value() == before_sp
+
+    # HUD speed pill wheel guard: bare scroll ignored, Ctrl+Scroll adjusts ±0.05x
+    ctrl.speed = 1.5
+    bare_we = QWheelEvent(
+        QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, 120),
+        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase, False,
+    )
+    player._on_speed_wheel(bare_we)
+    assert ctrl.speed == 1.5
+    ctrl_we = QWheelEvent(
+        QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, 120),
+        Qt.MouseButton.NoButton, Qt.KeyboardModifier.ControlModifier,
+        Qt.ScrollPhase.NoScrollPhase, False,
+    )
+    player._on_speed_wheel(ctrl_we)
+    assert ctrl.speed == 1.55
     win.hide()
 
     # 3. Unified speak-aloud CLI & speak.sh safety

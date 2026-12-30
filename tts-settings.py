@@ -24,7 +24,7 @@ import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
-from PyQt6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
+from PyQt6.QtCore import QByteArray, QEvent, QObject, QPointF, QRectF, QSize, Qt
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import (
@@ -821,6 +821,16 @@ class SettingsCard(QFrame):
 
 # ── Main Lumina-Grade Settings Studio Window ──────────────────────────────────
 
+class NoWheelEventFilter(QObject):
+    """Prevent mouse-wheel scrolling from accidentally mutating sliders, spinboxes, or dropdowns."""
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Wheel:
+            event.ignore()
+            return True
+        return super().eventFilter(obj, event)
+
+
 class TTSSettingsWindow(QWidget):
     """Lumina-grade visual Settings Studio with Basic/Advanced disclosure and instant search."""
 
@@ -849,15 +859,23 @@ class TTSSettingsWindow(QWidget):
         self.catalog = load_shared_catalog()
         self.cards: List[SettingsCard] = []
         self._adv_groups: Dict[int, Tuple[QWidget, List[SettingsCard]]] = {}
+        self._adv_toggles: Dict[int, QPushButton] = {}
+        self._adv_sections: Dict[int, QWidget] = {}
         self._advanced_mode: bool = False
         self._audio_devices: List[Dict[str, Any]] = []
         self._sub_text_color = '#FFFFFF'
         self._sub_bg_color = '#0A0C10'
         self._search_icon_action = None
         self._icon_buttons: List[Tuple[QPushButton, str, int, bool]] = []
+        self._loading_values: bool = False
+        self._is_dirty: bool = False
+        self._saved_snapshot: Tuple[Dict[str, str], Dict[str, str]] = ({}, {})
+        self._no_wheel_filter = NoWheelEventFilter(self)
 
         self._init_compat_button_flags()
         self._build_ui()
+        self._install_no_wheel_guards()
+        self._connect_dirty_signals()
         self._apply_stylesheet()
         self._load_values()
         self._sync_advanced_visibility()
@@ -916,24 +934,21 @@ class TTSSettingsWindow(QWidget):
 
         hl.addStretch(1)
 
-        adv_lbl = QLabel('Advanced')
-        adv_lbl.setObjectName('advLabel')
-        adv_lbl.setToolTip('Show power-user voice, academic filter, lexicon, translation, and system cards')
-        hl.addWidget(adv_lbl)
+        self.btn_discard = QPushButton('Discard')
+        self.btn_discard.setObjectName('secondaryBtn')
+        self.btn_discard.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_discard.setToolTip('Discard unsaved changes and restore saved settings')
+        self.btn_discard.clicked.connect(self._discard_changes)
+        self.btn_discard.setVisible(False)
+        hl.addWidget(self.btn_discard)
 
-        self.chk_advanced = PillSwitch()
-        self.chk_advanced.setChecked(False)
-        self.chk_advanced.setToolTip('Show power-user voice, academic filter, lexicon, translation, and system cards')
-        self.chk_advanced.toggled.connect(self._on_advanced_toggled)
-        hl.addWidget(self.chk_advanced)
-
-        hl.addSpacing(8)
-
-        self.btn_apply = QPushButton('Apply && Reload')
+        self.btn_apply = QPushButton('Save && Apply')
         self.btn_apply.setObjectName('primaryBtn')
         self.btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_apply.setToolTip('Save changes and apply them live immediately')
         self.btn_apply.clicked.connect(self._save_all)
         self._register_icon_btn(self.btn_apply, 'check', 14, on_primary=True)
+        self.btn_apply.setVisible(False)
         hl.addWidget(self.btn_apply)
 
         root.addWidget(header)
@@ -984,7 +999,7 @@ class TTSSettingsWindow(QWidget):
 
         sb_layout.addStretch(1)
 
-        tip_box = QLabel('Toggle Advanced in the top bar for power-user controls, or search above to jump straight to any setting.')
+        tip_box = QLabel('Expand Advanced Settings on any page for power-user controls, or search above to jump straight to any setting.')
         tip_box.setObjectName('sidebarTip')
         tip_box.setWordWrap(True)
         sb_layout.addWidget(tip_box)
@@ -1087,11 +1102,25 @@ class TTSSettingsWindow(QWidget):
         section_idx: int,
         specs: List[Tuple[str, str, List[str]]],
     ) -> List[SettingsCard]:
-        """Wrap page-level Advanced cards in a collapsible container hidden when Advanced is OFF."""
+        """Always render an inline collapsible Advanced Settings section (collapsed by default) on each page."""
+        section = QWidget()
+        section.setObjectName('advSection')
+        sl = QVBoxLayout(section)
+        sl.setContentsMargins(0, 4, 0, 0)
+        sl.setSpacing(8)
+
+        toggle_btn = QPushButton('▸  Advanced Settings')
+        toggle_btn.setObjectName('advToggleBtn')
+        toggle_btn.setCheckable(True)
+        toggle_btn.setChecked(False)
+        toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        sl.addWidget(toggle_btn)
+
         wrapper = QWidget()
         wrapper.setObjectName('advGroup')
+        wrapper.setVisible(False)
         wl = QVBoxLayout(wrapper)
-        wl.setContentsMargins(0, 4, 0, 0)
+        wl.setContentsMargins(0, 2, 0, 0)
         wl.setSpacing(12)
 
         adv_cards: List[SettingsCard] = []
@@ -1101,8 +1130,16 @@ class TTSSettingsWindow(QWidget):
             adv_cards.append(card)
             wl.addWidget(card)
 
-        page_layout.addWidget(wrapper)
+        def _on_toggle(checked: bool, btn: QPushButton = toggle_btn, box: QWidget = wrapper):
+            btn.setText('▾  Advanced Settings' if checked else '▸  Advanced Settings')
+            box.setVisible(bool(checked))
+
+        toggle_btn.toggled.connect(_on_toggle)
+        sl.addWidget(wrapper)
+        page_layout.addWidget(section)
         self._adv_groups[section_idx] = (wrapper, adv_cards)
+        self._adv_toggles[section_idx] = toggle_btn
+        self._adv_sections[section_idx] = section
         return adv_cards
 
     def _make_combo(self, min_w: int = 215, max_w: int = 250) -> QComboBox:
@@ -1864,14 +1901,21 @@ class TTSSettingsWindow(QWidget):
 
     def _on_advanced_toggled(self, checked: bool):
         self._advanced_mode = bool(checked)
+        for btn in self._adv_toggles.values():
+            btn.setChecked(self._advanced_mode)
         if self.search_input.text().strip():
             self._on_search_changed(self.search_input.text())
         else:
             self._sync_advanced_visibility()
 
     def _sync_advanced_visibility(self):
-        for wrapper, _adv_cards in self._adv_groups.values():
-            wrapper.setVisible(self._advanced_mode)
+        for sec_idx, (wrapper, _adv_cards) in self._adv_groups.items():
+            section = self._adv_sections.get(sec_idx)
+            if section is not None:
+                section.setVisible(True)
+            btn = self._adv_toggles.get(sec_idx)
+            expanded = bool(btn.isChecked()) if btn is not None else self._advanced_mode
+            wrapper.setVisible(expanded)
 
     def _on_search_changed(self, query: str):
         q = (query or '').strip().lower()
@@ -1892,8 +1936,12 @@ class TTSSettingsWindow(QWidget):
                 matches_by_section[c.section_idx] = matches_by_section.get(c.section_idx, 0) + 1
 
         # Temporarily reveal any Advanced group that contains a matching card
-        for wrapper, adv_cards in self._adv_groups.values():
-            wrapper.setVisible(any(not c.isHidden() for c in adv_cards))
+        for sec_idx, (wrapper, adv_cards) in self._adv_groups.items():
+            has_match = any(not c.isHidden() for c in adv_cards)
+            wrapper.setVisible(has_match)
+            section = self._adv_sections.get(sec_idx)
+            if section is not None:
+                section.setVisible(has_match)
 
         if total_matches == 0:
             self.search_hint_lbl.setText('No matching settings found.')
@@ -2017,6 +2065,7 @@ class TTSSettingsWindow(QWidget):
             else:
                 self._sub_bg_color = chosen.name().upper()
             self._update_subtitle_preview()
+            self._check_dirty()
 
     def _test_voice(self, voice_id: str, sample_text: str):
         if not voice_id:
@@ -2143,6 +2192,15 @@ class TTSSettingsWindow(QWidget):
         cb.setCurrentIndex(idx if idx >= 0 else 0)
 
     def _load_values(self):
+        self._loading_values = True
+        try:
+            self._load_values_inner()
+        finally:
+            self._loading_values = False
+        self._saved_snapshot = self._collect_payload_and_lexicon()
+        self._set_dirty(False)
+
+    def _load_values_inner(self):
         st = TTSSettingsStore(CONFIG_DIR).load()
 
         # Voices & Pace
@@ -2245,14 +2303,83 @@ class TTSSettingsWindow(QWidget):
         self.sb_max_volume.setToolTip('Maximum output volume ceiling (applies to mpv/SynthWorker)')
         self.chk_duck_audio.setToolTip(f'{self.sb_max_volume.toolTip()} | Duck volume: {self.sl_duck_vol.value()}%')
 
-    def _save_all(self):
+    def _install_no_wheel_guards(self) -> None:
+        """Prevent mouse wheel scrolling from changing dropdowns, sliders, or spinboxes."""
+        for w in self.findChildren((QComboBox, QSlider, QSpinBox, QDoubleSpinBox)):
+            w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            w.installEventFilter(self._no_wheel_filter)
+
+    def _connect_dirty_signals(self) -> None:
+        """Track changes across all settings controls to reveal Save & Apply / Discard only when dirty."""
+        ignored = {getattr(self, 'search_input', None), getattr(self, 'cb_audio_device', None)}
+        for cb in self.findChildren(QComboBox):
+            if cb not in ignored:
+                cb.currentIndexChanged.connect(self._check_dirty)
+        for sl in self.findChildren(QSlider):
+            sl.valueChanged.connect(self._check_dirty)
+        for sp in self.findChildren((QSpinBox, QDoubleSpinBox)):
+            sp.valueChanged.connect(self._check_dirty)
+        for chk in self.findChildren((QCheckBox, QRadioButton)):
+            chk.toggled.connect(self._check_dirty)
+        for ed in self.findChildren(QLineEdit):
+            if ed not in ignored:
+                ed.textChanged.connect(self._check_dirty)
+        if hasattr(self, 'tbl_lexicon'):
+            self.tbl_lexicon.itemChanged.connect(self._check_dirty)
+
+    def _set_dirty(self, dirty: bool) -> None:
+        self._is_dirty = bool(dirty)
+        if hasattr(self, 'btn_apply'):
+            self.btn_apply.setVisible(self._is_dirty)
+        if hasattr(self, 'btn_discard'):
+            self.btn_discard.setVisible(self._is_dirty)
+
+    def _check_dirty(self, *_args) -> None:
+        if getattr(self, '_loading_values', False):
+            return
+        try:
+            current = self._collect_payload_and_lexicon()
+            self._set_dirty(current != self._saved_snapshot)
+        except Exception:
+            pass
+
+    def _discard_changes(self) -> None:
+        self._load_values()
+        self._update_all_previews()
+        self._set_feedback('Unsaved changes discarded.', 'neutral')
+
+    def closeEvent(self, event) -> None:
+        if getattr(self, '_is_dirty', False):
+            box = QMessageBox(self)
+            box.setWindowTitle('Unsaved Changes')
+            box.setText('You have unsaved settings changes.')
+            box.setInformativeText('Do you want to save and apply them before closing?')
+            btn_save = box.addButton('Save && Apply', QMessageBox.ButtonRole.AcceptRole)
+            btn_disc = box.addButton('Discard', QMessageBox.ButtonRole.DestructiveRole)
+            box.addButton('Cancel', QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(btn_save)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked == btn_save:
+                self._save_all()
+                event.accept()
+                return
+            if clicked == btn_disc:
+                self._set_dirty(False)
+                event.accept()
+                return
+            event.ignore()
+            return
+        super().closeEvent(event)
+
+    def _collect_payload_and_lexicon(self) -> Tuple[Dict[str, str], Dict[str, str]]:
         wf = self.cb_workflow_mode.currentData() or 'standard'
         en_rate_str = f'{self.sl_en_rate.value():+d}%'
         spd_str = f'{self.sl_speed.value() / 100.0:.2f}'
         vm = 'comfortable' if self.rb_show_text.isChecked() else 'compact'
         code_mode = self.cb_code_block_mode.currentData() or 'read'
-
         speed_lock_on = self.chk_speed_lock.isChecked()
+        max_vol_val = int(self.sb_max_volume.value()) if hasattr(self, 'sb_max_volume') else 100
         payload = {
             'en_engine': self.cb_en_engine.currentData() or 'auto',
             'kokoro_voice': self.cb_kokoro_voice.currentData() or 'af_heart',
@@ -2302,7 +2429,7 @@ class TTSSettingsWindow(QWidget):
             'voice_clarity_eq': 'yes' if self.chk_voice_clarity.isChecked() else 'no',
             'duck_background_audio': 'yes' if self.chk_duck_audio.isChecked() else 'no',
             'duck_volume_percent': str(self.sl_duck_vol.value()),
-            'max_output_volume': str(int(self.sb_max_volume.value())),
+            'max_output_volume': str(max_vol_val),
             'auto_pause_bluetooth': 'yes' if self.chk_auto_pause_bt.isChecked() else 'no',
             'battery_saver': 'yes' if self.chk_battery_saver.isChecked() else 'no',
             'translate_enabled': 'yes' if self.chk_translate.isChecked() else 'no',
@@ -2310,13 +2437,10 @@ class TTSSettingsWindow(QWidget):
             'translate_provider': self.cb_trans_prov.currentData() or 'google',
             'encrypt_audio_cache': 'yes' if self.chk_encrypt_cache.isChecked() else 'no',
         }
-
         if speed_lock_on:
             payload['speed_en'] = spd_str
             payload['speed_ar'] = spd_str
             payload['speed_de'] = spd_str
-
-        TTSSettingsStore(CONFIG_DIR).save(payload)
 
         lex: Dict[str, str] = {}
         for r in range(self.tbl_lexicon.rowCount()):
@@ -2326,7 +2450,14 @@ class TTSSettingsWindow(QWidget):
             v = v_it.text().strip() if v_it else ''
             if k and v:
                 lex[k] = v
+        return payload, lex
+
+    def _save_all(self):
+        payload, lex = self._collect_payload_and_lexicon()
+        TTSSettingsStore(CONFIG_DIR).save(payload)
         save_lexicon(lex, config_dir=CONFIG_DIR)
+        self._saved_snapshot = (payload, lex)
+        self._set_dirty(False)
 
         invalidate_theme_cache()
         self._apply_stylesheet()
@@ -2368,7 +2499,6 @@ class TTSSettingsWindow(QWidget):
 
     def _apply_stylesheet(self):
         theme = get_effective_theme(QApplication.instance())
-        self.chk_advanced.set_theme(theme)
         self._refresh_icons(theme)
 
         check_svg = _ensure_qss_svg_asset(
@@ -2694,6 +2824,27 @@ class TTSSettingsWindow(QWidget):
             }}
             QPushButton#secondaryBtn:hover {{
                 border-color: #6366F1;
+            }}
+            QPushButton#advToggleBtn {{
+                background-color: transparent;
+                color: {sub};
+                border: 1px dashed {border};
+                border-radius: 8px;
+                padding: 7px 12px;
+                text-align: left;
+                font-size: 12px;
+                font-weight: 600;
+            }}
+            QPushButton#advToggleBtn:hover {{
+                color: {fg};
+                border-color: #6366F1;
+                background-color: {card};
+            }}
+            QPushButton#advToggleBtn:checked {{
+                color: #6366F1;
+                border-style: solid;
+                border-color: rgba(99, 102, 241, 0.45);
+                background-color: {card};
             }}
             QPushButton#iconBtn {{
                 background-color: {card};
