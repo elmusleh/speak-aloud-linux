@@ -2577,12 +2577,30 @@ class MPVTimelineController:
         self.is_playing = False
         self.is_paused = True
         self.current_time = 0.0
+        # 1. Immediately signal interrupt + bump ownership BEFORE stopping the engine so any
+        #    in-flight speak.sh background appender cannot race and re-queue audio after stop().
+        try:
+            interrupt_path = os.path.join(RUNTIME_DIR, 'interrupt')
+            with open(interrupt_path, 'w', encoding='utf-8') as f:
+                f.write('1\n')
+        except OSError:
+            pass
+        try:
+            self._claim_mpv_ownership()
+        except Exception:
+            pass
+        # 2. Stop BOTH the in-process libmpv2 engine AND any stray external mpv subprocesses
         try:
             if self._inprocess_engine is not None:
                 self._inprocess_engine.stop()
-            else:
+            if self._collect_existing_mpv_pids():
                 self._terminate_existing_mpv()
         except Exception:
+            pass
+        try:
+            with open(STATUS_FILE, 'w', encoding='utf-8') as sf:
+                sf.write('IDLE')
+        except OSError:
             pass
         cmd = ['bash', os.path.join(SCRIPT_DIR, 'speak-stop.sh')]
         if wait:

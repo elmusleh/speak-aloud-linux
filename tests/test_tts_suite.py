@@ -4052,30 +4052,26 @@ def test_lumina_grade_overhaul_cli_subtitles_and_settings(tmp_path, monkeypatch)
     assert r_bad.returncode == 2
 
 
-def test_daemon_process_identity():
-    """CI test: verify daemon process identity matches /proc/self/comm."""
+def test_daemon_process_identity(tmp_path):
+    """CI test: verify daemon process identity matches /proc/self/comm in an isolated runtime dir
+    so running pytest NEVER touches the user's live tts-daemon, lock, or audio sockets."""
     import os
     import subprocess
     import sys
     import time
 
-    # Ensure runtime directory exists (daemon creates it, but needs it to acquire lock)
-    from tts_text_processor import get_runtime_dir
-    runtime_dir = get_runtime_dir()
-    os.makedirs(runtime_dir, mode=0o700, exist_ok=True)
+    isolated_xdg = tmp_path / 'xdg_runtime'
+    isolated_xdg.mkdir(mode=0o700, exist_ok=True)
+    env = os.environ.copy()
+    env['XDG_RUNTIME_DIR'] = str(isolated_xdg)
+    env['QT_QPA_PLATFORM'] = 'offscreen'
 
-    # Clean any stale lock file so the daemon can acquire the lock and start
-    lock_path = os.path.join(runtime_dir, 'daemon.lock')
-    try:
-        os.remove(lock_path)
-    except FileNotFoundError:
-        pass
-
-    # Spawn the daemon subprocess
+    # Spawn the daemon subprocess inside the isolated runtime directory
     proc = subprocess.Popen(
         [sys.executable, os.path.join(SCRIPT_DIR, 'tts-daemon.py')],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        env=env,
     )
     try:
         # Give it a moment to start and set comm
@@ -4095,6 +4091,47 @@ def test_daemon_process_identity():
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+def test_stop_writes_interrupt_before_engine_stop_and_ipc_marker_guard(tmp_path, monkeypatch):
+    """Verify stop() synchronously sets interrupt + bumps ownership BEFORE stopping libmpv
+    (preventing speak.sh appender re-queue race) and LibMPVIPCServer.stop() never unlinks
+    another live daemon's socket/marker."""
+    import tts_hud
+    from tts_hud import MPVTimelineController
+    from tts_libmpv import LibMPVIPCServer
+
+    rdir = tmp_path / 'run'
+    rdir.mkdir(mode=0o700, exist_ok=True)
+    monkeypatch.setattr(tts_hud, 'RUNTIME_DIR', str(rdir))
+    monkeypatch.setattr(tts_hud, 'STATUS_FILE', str(rdir / 'status'))
+    monkeypatch.setattr(tts_hud, 'MPV_OWNER_FILE', str(rdir / 'mpv_owner'))
+    monkeypatch.setattr(tts_hud, 'MPV_SOCKET', str(rdir / 'mpv.sock'))
+    monkeypatch.setattr(tts_hud.subprocess, 'Popen', lambda *a, **kw: None)
+
+    (rdir / 'mpv_owner').write_text('speak:12345:1\n', encoding='utf-8')
+    order = []
+
+    class FakeEngine:
+        def stop(self):
+            order.append(('interrupt_exists', (rdir / 'interrupt').exists()))
+            order.append(('owner_changed', (rdir / 'mpv_owner').read_text(encoding='utf-8').strip() != 'speak:12345:1'))
+
+    ctrl = MPVTimelineController()
+    ctrl.set_inprocess_engine(FakeEngine())
+    ctrl.stop(wait=False)
+    assert order == [('interrupt_exists', True), ('owner_changed', True)]
+    assert (rdir / 'status').read_text(encoding='utf-8').strip() == 'IDLE'
+
+    # LibMPVIPCServer.stop() must NOT unlink marker/socket owned by another PID
+    foreign_marker = rdir / 'inprocess_engine'
+    foreign_sock = rdir / 'mpv.sock'
+    foreign_marker.write_text('999999\n', encoding='utf-8')
+    foreign_sock.write_text('', encoding='utf-8')
+    srv = LibMPVIPCServer(FakeEngine(), str(foreign_sock), str(foreign_marker))
+    srv.stop()
+    assert foreign_marker.exists()
+    assert foreign_sock.exists()
 
 
 def test_settings_process_identity():

@@ -2,6 +2,11 @@
 
 ## 2026-12-30
 
+- **Fix: Background Audio Continuing After Stop & Multiple Daemon/mpv Instances (`tts_hud.py`, `tts_libmpv.py`, `speak.sh`, `tests/test_tts_suite.py`)**:
+  - **Eliminated post-stop audio restart race (`tts_hud.py`, `speak.sh`)**: `MPVTimelineController.stop()` now synchronously writes `$RUNTIME_DIR/interrupt` and claims `$RUNTIME_DIR/mpv_owner` *before* stopping the in-process `libmpv2` engine (and also terminates any stray external `mpv` PIDs), while `speak.sh`'s background appender re-checks both right before `loadfile` so segments can never be re-queued after Stop.
+  - **Protected live daemon IPC sockets & markers (`tts_libmpv.py`)**: `LibMPVIPCServer.stop()` now only unlinks `inprocess_engine` and `mpv.sock` if `inprocess_engine` belongs to `os.getpid()`, preventing any secondary process exit from severing the live daemon's socket.
+  - **Isolated CI daemon test (`tests/test_tts_suite.py`)**: `test_daemon_process_identity()` now runs in its own `tmp_path` `XDG_RUNTIME_DIR` instead of deleting the user's live `daemon.lock` and clobbering active audio sockets during `pytest`.
+
 - **Settings Studio UX Polish & Speed/Daemon Hardening (`tts-settings.py`, `tts_hud.py`, `tts-daemon.py`, `tests/test_tts_suite.py`)**:
   - **Inline collapsed Advanced Settings (`tts-settings.py`)**: Removed the top-bar `Advanced` switch; every Settings page now renders an inline collapsible `▸ Advanced Settings` section (collapsed by default, auto-expanded on search match).
   - **Dirty-state `Save & Apply` / `Discard` bar & close prompt (`tts-settings.py`)**: Renamed the action button to `Save & Apply` and paired it with `Discard`; both stay hidden until a real setting change is made and hide again if reverted or saved. Closing the window with unsaved changes prompts to Save & Apply, Discard, or Cancel.

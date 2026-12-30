@@ -1170,6 +1170,13 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
 
             if [ -f "$NEXT_FILE" ] && [ -s "$NEXT_FILE" ] && [ "$NEXT_STATUS" = "completed" ]; then
                 STALL_TICKS=0
+                # Re-check interrupt & ownership right before appending so stop() can never be raced
+                if [ -f "$INTERRUPT_FLAG" ]; then
+                    break
+                fi
+                if [ -f "$MPV_OWNER_FILE" ] && [ "$(cat "$MPV_OWNER_FILE" 2>/dev/null || true)" != "$MY_OWNER" ]; then
+                    break
+                fi
                 if [ -S "$MPV_SOCKET" ]; then
                     # Item #4: Deduplicate playlist — skip if seek_global() already loaded seg_${NEXT_PAD}.mp3
                     if echo '{"command":["get_property","playlist"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -Fq "seg_${NEXT_PAD}.mp3"; then

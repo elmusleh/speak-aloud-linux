@@ -448,9 +448,18 @@ class LibMPVIPCServer:
             except Exception:
                 pass
             self._sock = None
-        for p in (self.marker_path, self.socket_path):
-            try:
-                if os.path.exists(p):
-                    os.unlink(p)
-            except OSError:
-                pass
+        # Only unlink marker & socket if this process still owns them (never clobber another live daemon)
+        owns_marker = False
+        try:
+            if os.path.isfile(self.marker_path):
+                with open(self.marker_path, 'r', encoding='utf-8') as fh:
+                    owns_marker = fh.read().strip() == str(os.getpid())
+        except OSError:
+            owns_marker = False
+        if owns_marker:
+            for p in (self.marker_path, self.socket_path):
+                try:
+                    if os.path.exists(p):
+                        os.unlink(p)
+                except OSError:
+                    pass
