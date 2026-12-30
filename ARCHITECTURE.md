@@ -30,3 +30,6 @@ Single-pass Python processor that:
 
 ### 6. Settings & Studio GUI (`tts-settings.py` / `tts-settings` launcher)
 Tabbed PyQt6 dark-slate configuration studio for voices, per-language rates, live voice previews, Markdown filtering rules, pronunciation lexicon editor, translation, Quick Speak/OCR/Export bench, and cache management (with YAD fallback via `tts-settings --yad`).
+
+### 7. Forensic Logging & Diagnostics
+See [LOGGING.md](LOGGING.md) for log locations (`daemon.log`, `speak-debug.log`), rotation policies, peer-PID IPC attribution, and quick triage commands.

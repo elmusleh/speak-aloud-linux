@@ -258,11 +258,11 @@ fi
 DEBUG_LOG="$RUNTIME_DIR/speak-debug.log"
 if [ -f "$DEBUG_LOG" ]; then
     _dbg_size=$(stat -c%s "$DEBUG_LOG" 2>/dev/null || echo 0)
-    if [ "$_dbg_size" -gt 262144 ] 2>/dev/null; then
-        : > "$DEBUG_LOG"
+    if [ "$_dbg_size" -gt 1048576 ] 2>/dev/null; then
+        mv -f "$DEBUG_LOG" "${DEBUG_LOG}.1" 2>/dev/null || : > "$DEBUG_LOG"
     fi
 fi
-debug() { printf '[%s] %s\n' "$(date '+%H:%M:%S.%3N')" "$*" >> "$DEBUG_LOG"; }
+debug() { printf '[%s] [pid=%s] %s\n' "$(date '+%H:%M:%S.%3N')" "$$" "$*" >> "$DEBUG_LOG"; }
 
 # ── Helper to acquire selected text (used by both play and queue modes) ───────
 acquire_input_text() {
@@ -1061,6 +1061,7 @@ if [ "$TTS_MODE" = "play" ]; then
     if ! awk -v s="$INITIAL_SPEED" 'BEGIN{exit !(s+0 >= 0.25 && s+0 <= 3.0)}' 2>/dev/null; then
         INITIAL_SPEED="1.0"
     fi
+    debug "Speed resolved: initial=$INITIAL_SPEED lock=$SPEED_LOCK global=$GLOBAL_SPEED lang_${LANG_KEY}=${LANG_SPEED:-unset} app=${APP_RULE_SPEED:-unset} cli=${OVERRIDE_SPEED:-unset} chunks=$SEG_COUNT"
 
     USING_INPROCESS_ENGINE=0
     SESSION_GEN=""
@@ -1443,6 +1444,7 @@ while { [ "$USING_INPROCESS_ENGINE" -eq 1 ] && has_inprocess_engine; } || { [ -n
                 EOF_TICKS=$((EOF_TICKS + 1))
                 if [ "$EOF_TICKS" -ge 2 ]; then
                     # Genuine end-of-playlist: keep engine alive paused at EOF for instant Replay/Seek
+                    debug "Reached true EOF: file=$CUR_FNAME pos=$PL_POS/$PL_CNT chunks=$SEG_COUNT (KEEP_MPV_ALIVE=1)"
                     KEEP_MPV_ALIVE=1
                     exit 0
                 fi

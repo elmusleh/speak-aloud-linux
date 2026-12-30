@@ -67,7 +67,10 @@ QUEUE_MODE_FILE = get_queue_mode_path()
 LOCK_FILE = os.path.join(RUNTIME_DIR, 'daemon.lock')
 MPV_SOCKET = get_mpv_socket_path()
 HUD_SOCKET = get_hud_socket_path()
-LOG_DIR = os.path.expanduser('~/.local/share/speak-aloud')
+LOG_DIR = os.path.join(
+    os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'),
+    'speak-aloud',
+)
 LOG_FILE = os.path.join(LOG_DIR, 'daemon.log')
 
 _STATE_LABELS = {
@@ -166,21 +169,35 @@ def sd_notify(state: str) -> bool:
 
 
 def _setup_logging():
-    os.makedirs(LOG_DIR, exist_ok=True)
+    os.makedirs(LOG_DIR, mode=0o700, exist_ok=True)
+    fmt = logging.Formatter(
+        '%(asctime)s.%(msecs)03d [%(levelname)s] [%(name)s pid=%(process)d] %(message)s',
+        datefmt='%Y-%m-%d %H:%M:%S',
+    )
     logger = logging.getLogger('tts-daemon')
     logger.setLevel(logging.DEBUG)
     if not logger.handlers:
         fh = logging.handlers.RotatingFileHandler(
-            LOG_FILE, maxBytes=1_048_576, backupCount=1
+            LOG_FILE, maxBytes=2_097_152, backupCount=3, encoding='utf-8'
         )
-        fh.setFormatter(logging.Formatter(
-            '%(asctime)s [%(levelname)s] %(message)s',
-            datefmt='%Y-%m-%d %H:%M:%S'
-        ))
+        fh.setFormatter(fmt)
+        try:
+            os.chmod(LOG_FILE, 0o600)
+        except OSError:
+            pass
         ch = logging.StreamHandler(sys.stderr)
-        ch.setFormatter(logging.Formatter('%(levelname)s: %(message)s'))
+        ch.setFormatter(logging.Formatter('%(levelname)s [%(name)s]: %(message)s'))
         logger.addHandler(fh)
         logger.addHandler(ch)
+
+        # Route companion component loggers into the same rotating daemon.log
+        for comp_name in ('tts-hud', 'tts-libmpv', 'tts-synth', 'tts-mpris'):
+            comp_log = logging.getLogger(comp_name)
+            comp_log.setLevel(logging.DEBUG)
+            comp_log.propagate = False
+            if not comp_log.handlers:
+                comp_log.addHandler(fh)
+                comp_log.addHandler(ch)
     return logger
 
 
@@ -575,7 +592,22 @@ class QtTTSDaemon:
 
         self.log = _setup_logging()
         self._lock_fd = _acquire_lock(self.log)
-        self.log.info('QtTTSDaemon started (PID %d, runtime=%s)', os.getpid(), RUNTIME_DIR)
+        self._code_mtimes = self._snapshot_code_mtimes()
+        self.log.info(
+            'QtTTSDaemon started (PID=%d, runtime=%s, config=%s)',
+            os.getpid(), RUNTIME_DIR, CONFIG_DIR,
+        )
+        try:
+            _st_boot = TTSSettingsStore(config_dir=CONFIG_DIR).load()
+            self.log.info(
+                'Startup config snapshot: global_speed=%s speed_lock=%s speed_en=%s speed_de=%s speed_ar=%s en_engine=%s rates=(en=%s,de=%s,ar=%s)',
+                _st_boot.get('global_speed'), _st_boot.get('speed_lock'),
+                _st_boot.get('speed_en'), _st_boot.get('speed_de'), _st_boot.get('speed_ar'),
+                _st_boot.get('en_engine'),
+                _st_boot.get('rate_en'), _st_boot.get('rate_de'), _st_boot.get('rate_ar'),
+            )
+        except Exception as exc:
+            self.log.debug('Startup config snapshot failed: %s', exc)
 
         # Show a clear, recognisable name in process lists instead of "python3".
         set_process_name('tts-daemon')
@@ -1229,6 +1261,10 @@ class QtTTSDaemon:
                     self.act_instances_summary.setText(summary)
                 except Exception:
                     pass
+            if hasattr(self, 'act_restart_daemon'):
+                self.act_restart_daemon.setText(
+                    'Restart Daemon (update ready)' if self._has_updated_code_on_disk() else 'Restart Daemon'
+                )
         finally:
             self._syncing_menu = False
 
@@ -1258,6 +1294,27 @@ class QtTTSDaemon:
             return
         self.queue_window.set_queue_mode(bool(checked))
         self._sync_tray_menu(force=True)
+
+    def _snapshot_code_mtimes(self) -> dict:
+        """Snapshot modification timestamps of core daemon modules at startup."""
+        mtimes = {}
+        for fname in ('tts-daemon.py', 'tts_hud.py', 'tts_libmpv.py', 'tts_text_processor.py'):
+            fpath = os.path.join(SCRIPT_DIR, fname)
+            try:
+                mtimes[fname] = os.path.getmtime(fpath)
+            except OSError:
+                pass
+        return mtimes
+
+    def _has_updated_code_on_disk(self) -> bool:
+        """Return True if any core Python module on disk is newer than this daemon's startup."""
+        for fname, old_mt in getattr(self, '_code_mtimes', {}).items():
+            try:
+                if os.path.getmtime(os.path.join(SCRIPT_DIR, fname)) > old_mt + 0.01:
+                    return True
+            except OSError:
+                continue
+        return False
 
     def _cleanup_stale_runtime_artifacts(self) -> None:
         """Remove leftover interrupt flags and dead UNIX sockets before binding daemon sockets."""

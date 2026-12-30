@@ -1781,6 +1781,11 @@ class MPVTimelineController:
                     self._measured_durations.clear()
                     self._manual_speed_locked_session = ''
                     self.had_active_session = True
+                    logging.getLogger('tts-hud').info(
+                        'Session start sid=%s chunks=%d speed=%gx locked=%s',
+                        self.session_id, self.total_chunks, self.speed,
+                        'yes' if self._is_speed_locked() else 'no',
+                    )
             except Exception:
                 pass
 
@@ -1898,7 +1903,13 @@ class MPVTimelineController:
             cur_speed = self.mpv_get('speed', None)
             if cur_speed is not None:
                 try:
-                    self.speed = round(float(cur_speed), 2)
+                    mpv_spd = round(float(cur_speed), 2)
+                    if abs(mpv_spd - self.speed) > 0.01:
+                        logging.getLogger('tts-hud').warning(
+                            'Speed synced from mpv: %gx -> %gx (sid=%s, pl_pos=%s/%s)',
+                            self.speed, mpv_spd, self.session_id, pl_pos, pl_count,
+                        )
+                    self.speed = mpv_spd
                 except Exception:
                     pass
 
@@ -1930,6 +1941,11 @@ class MPVTimelineController:
                 )
             )
             if eof_reached and at_final_track:
+                if not self.is_at_end:
+                    logging.getLogger('tts-hud').info(
+                        'Session reached EOF (sid=%s, file=%s, pl_pos=%s/%s, chunks=%d)',
+                        self.session_id, filename, pl_pos, pl_count, self.total_chunks,
+                    )
                 self.is_buffering = False
                 self.is_at_end = True
                 self.is_playing = False
@@ -1943,6 +1959,28 @@ class MPVTimelineController:
                             sf.write('IDLE')
                     except OSError:
                         pass
+            # Watchdog: if mpv paused at EOF on a non-final segment while the next track is already queued,
+            # automatically advance and unpause so playback never stalls mid-session.
+            elif (
+                eof_reached
+                and self.is_paused
+                and not at_final_track
+                and isinstance(pl_pos, int)
+                and pl_count > 0
+                and pl_pos < pl_count - 1
+            ):
+                try:
+                    logging.getLogger('tts-hud').warning(
+                        'Watchdog auto-resume: mid-session EOF pause on %s (pl_pos=%d/%d, chunks=%d)',
+                        filename, pl_pos, pl_count, self.total_chunks,
+                    )
+                except Exception:
+                    pass
+                self.mpv_command(['playlist-next'])
+                self.mpv_set('pause', False)
+                self.is_paused = False
+                self.is_playing = True
+                self.is_buffering = False
             # If mpv hit core-idle waiting for the next downloading chunk (YouTube buffering state),
             # HOLD current_time and active_segment_index instead of snapping the playhead back to 0:00!
             elif core_idle and not self.is_paused and (not filename or t_pos is None) and completed_count < self.total_chunks:
@@ -2068,6 +2106,10 @@ class MPVTimelineController:
                 if lang_spd <= 0.0:
                     lang_spd = read_float_config('global_speed', 1.0)
                 if 0.5 <= lang_spd <= 2.5 and abs(lang_spd - self.speed) > 0.02:
+                    logging.getLogger('tts-hud').info(
+                        'Auto language speed switch: %gx -> %gx (lang=%s, sid=%s)',
+                        self.speed, round(lang_spd, 2), curr_lang, curr_sid,
+                    )
                     self.speed = round(lang_spd, 2)
                     if self._inprocess_engine is not None or os.path.exists(MPV_SOCKET):
                         self.mpv_set('speed', self.speed)
@@ -2585,6 +2627,11 @@ class MPVTimelineController:
             self.seek_global(min(self.total_duration - 0.2, self.current_time + delta))
 
     def stop(self, wait: bool = False) -> None:
+        stray_pids = self._collect_existing_mpv_pids()
+        logging.getLogger('tts-hud').info(
+            'Controller stop() (wait=%s, inprocess=%s, stray_mpv=%s, sid=%s)',
+            wait, self._inprocess_engine is not None, stray_pids, self.session_id,
+        )
         self.had_active_session = False
         self.is_at_end = False
         self.is_playing = False

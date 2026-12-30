@@ -57,6 +57,18 @@ def is_libmpv_available() -> bool:
     return bool(ctypes.util.find_library('mpv') or os.path.exists('/usr/lib/x86_64-linux-gnu/libmpv.so.2'))
 
 
+def _describe_peer_pid(pid: int) -> str:
+    """Return a concise 'pid=1234(comm)' descriptor for IPC forensic logs."""
+    if not pid or pid <= 0:
+        return 'inprocess'
+    try:
+        with open(f'/proc/{pid}/comm', 'r', encoding='utf-8', errors='replace') as fh:
+            comm = fh.read().strip() or '?'
+    except OSError:
+        comm = '?'
+    return f'pid={pid}({comm})'
+
+
 def _load_libmpv() -> ctypes.CDLL:
     lib_name = ctypes.util.find_library('mpv')
     if not lib_name and os.path.exists('/usr/lib/x86_64-linux-gnu/libmpv.so.2'):
@@ -198,6 +210,8 @@ class LibMPVEngine:
                 if ev_id == _MPV_EVENT_PROPERTY_CHANGE:
                     cb = self._on_property_change
                     prop_name = _OBSERVED_PROPS.get(int(ev_ptr.contents.reply_userdata))
+                    if prop_name:
+                        logger.debug('libmpv property event: %s (gen=%d)', prop_name, self._session_gen)
                     if cb is not None and prop_name:
                         try:
                             cb(prop_name)
@@ -244,6 +258,7 @@ class LibMPVEngine:
             if self._closed or not self._handle:
                 return
             self._session_gen += 1
+            logger.info('libmpv stop() -> gen=%d', self._session_gen)
             self._mpv_cmd(['stop'])
             self._mpv_cmd(['playlist-clear'])
             self.set_property('pause', False)
@@ -263,6 +278,11 @@ class LibMPVEngine:
             if self._closed or not self._handle:
                 return False
             self._session_gen += 1
+            first_label = os.path.basename(str(media_files[0]).split('?', 1)[0])
+            logger.info(
+                'libmpv load_session gen=%d files=%d first=%s speed=%g pause=%s af=%s',
+                self._session_gen, len(media_files), first_label, round(float(speed), 2), bool(pause), af or 'none',
+            )
             self._mpv_cmd(['stop'])
             self._mpv_cmd(['playlist-clear'])
             self.set_property('speed', round(float(speed), 2))
@@ -278,7 +298,7 @@ class LibMPVEngine:
                 self.set_property('playlist-pos', int(playlist_start))
             return True
 
-    def command(self, cmd: list, expected_gen: Optional[int] = None) -> Dict[str, Any]:
+    def command(self, cmd: list, expected_gen: Optional[int] = None, peer_desc: str = 'inprocess') -> Dict[str, Any]:
         """Execute an mpv JSON-IPC-style command list and return an mpv-compatible response dict."""
         if not cmd:
             return {'error': 'invalid parameter'}
@@ -290,6 +310,11 @@ class LibMPVEngine:
             if op == 'loadfile' and expected_gen is not None:
                 try:
                     if int(expected_gen) != self._session_gen:
+                        target_lbl = os.path.basename(str(cmd[1]).split('?', 1)[0]) if len(cmd) > 1 else '?'
+                        logger.warning(
+                            'Rejected stale loadfile: file=%s req_gen=%s active_gen=%d peer=%s',
+                            target_lbl, expected_gen, self._session_gen, peer_desc,
+                        )
                         return {'error': 'stale_session', 'data': None}
                 except (TypeError, ValueError):
                     return {'error': 'stale_session', 'data': None}
@@ -307,22 +332,31 @@ class LibMPVEngine:
                 return {'error': 'success', 'data': _coerce_property_value(prop, text)}
 
             if op == 'set_property' and len(cmd) >= 3:
-                ok = self.set_property(str(cmd[1]), cmd[2])
+                prop = str(cmd[1])
+                ok = self.set_property(prop, cmd[2])
+                if prop in ('speed', 'pause', 'playlist-pos', 'af'):
+                    logger.info(
+                        'libmpv set_property %s=%r ok=%s gen=%d peer=%s',
+                        prop, cmd[2], ok, self._session_gen, peer_desc,
+                    )
                 return {'error': 'success' if ok else 'property error', 'data': None}
 
             if op == 'cycle' and len(cmd) >= 2:
                 prop = str(cmd[1])
                 cur = self.get_property(prop, False)
                 ok = self.set_property(prop, not bool(cur))
+                logger.info('libmpv cycle %s -> %s ok=%s gen=%d peer=%s', prop, not bool(cur), ok, self._session_gen, peer_desc)
                 return {'error': 'success' if ok else 'property error', 'data': None}
 
             if op in ('quit', 'stop'):
                 # Never destroy the daemon's embedded engine on IPC quit — just stop audio cleanly
+                logger.info('libmpv IPC %s received (peer=%s)', op, peer_desc)
                 self.stop()
                 return {'error': 'success', 'data': None}
 
             if op == 'load_session' and len(cmd) >= 2 and isinstance(cmd[1], dict):
                 spec = cmd[1]
+                logger.info('libmpv IPC load_session (peer=%s)', peer_desc)
                 ok = self.load_session(
                     media_files=list(spec.get('files', [])),
                     speed=float(spec.get('speed', 1.0)),
@@ -337,6 +371,10 @@ class LibMPVEngine:
 
             # Generic mpv command (loadfile, seek, playlist-remove, playlist-move, etc.)
             str_args = [str(a) for a in cmd]
+            if op in ('loadfile', 'seek', 'playlist-next', 'playlist-prev'):
+                arg_lbl = os.path.basename(str_args[1].split('?', 1)[0]) if len(str_args) > 1 else ''
+                mode_lbl = str_args[2] if len(str_args) > 2 else ''
+                logger.debug('libmpv cmd=%s arg=%s mode=%s gen=%d peer=%s', op, arg_lbl, mode_lbl, self._session_gen, peer_desc)
             rc = self._mpv_cmd(str_args)
             if rc < 0:
                 return {'error': self._err(rc)}
@@ -405,25 +443,28 @@ class LibMPVIPCServer:
                 break
             threading.Thread(target=self._handle_client, args=(conn,), daemon=True).start()
 
-    def _verify_peer_uid(self, conn: socket.socket) -> bool:
-        """Verify connecting UNIX socket peer runs as the same UID (Linux SO_PEERCRED)."""
+    def _verify_peer_uid(self, conn: socket.socket) -> tuple:
+        """Verify connecting UNIX socket peer runs as the same UID (Linux SO_PEERCRED).
+        Returns `(allowed: bool, peer_pid: int)`."""
         if not hasattr(socket, 'SO_PEERCRED'):
-            return True
+            return True, 0
         try:
             creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
-            _pid, peer_uid, _gid = struct.unpack('3i', creds)
+            peer_pid, peer_uid, _gid = struct.unpack('3i', creds)
             if peer_uid != os.getuid():
                 logger.warning('Rejected libmpv IPC connection from foreign UID %d (expected %d)', peer_uid, os.getuid())
-                return False
-            return True
+                return False, 0
+            return True, int(peer_pid)
         except OSError:
-            return False
+            return False, 0
 
     def _handle_client(self, conn: socket.socket) -> None:
         buf = b''
         try:
-            if not self._verify_peer_uid(conn):
+            ok_peer, peer_pid = self._verify_peer_uid(conn)
+            if not ok_peer:
                 return
+            peer_desc = _describe_peer_pid(peer_pid)
             conn.settimeout(2.0)
             while not self._stop_evt.is_set():
                 chunk = conn.recv(4096)
@@ -442,7 +483,11 @@ class LibMPVIPCServer:
                     else:
                         cmd = req.get('command', []) if isinstance(req, dict) else []
                         expected_gen = req.get('gen') if isinstance(req, dict) else None
-                        resp = self.engine.command(cmd if isinstance(cmd, list) else [], expected_gen=expected_gen)
+                        resp = self.engine.command(
+                            cmd if isinstance(cmd, list) else [],
+                            expected_gen=expected_gen,
+                            peer_desc=peer_desc,
+                        )
                         if isinstance(req, dict) and 'request_id' in req:
                             resp['request_id'] = req['request_id']
                     conn.sendall((json.dumps(resp, separators=(',', ':')) + '\n').encode('utf-8'))

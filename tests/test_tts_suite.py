@@ -4200,6 +4200,37 @@ def test_stop_writes_interrupt_before_engine_stop_and_ipc_marker_guard(tmp_path,
     st_end = ctrl_eof.refresh('PLAYING')
     assert st_end['is_at_end'] is True, 'Final segment seg_003.mp3 should reach end!'
 
+    # Watchdog auto-resume: mid-session EOF pause with another track queued ahead (pl_pos < pl_count - 1)
+    from tts_libmpv import _describe_peer_pid
+    assert f'pid={os.getpid()}(' in _describe_peer_pid(os.getpid())
+    assert _describe_peer_pid(0) == 'inprocess'
+
+    nudged = []
+
+    class _MockStalledMidTrackEngine:
+        def command(self, cmd):
+            if cmd[0] == 'get_property':
+                vals = {
+                    'playlist-count': 5,
+                    'playlist-pos': 1,
+                    'pause': True,
+                    'eof-reached': True,
+                    'core-idle': True,
+                    'time-pos': 3.0,
+                    'speed': 1.5,
+                    'filename': 'seg_001.mp3',
+                }
+                return {'error': 'success', 'data': vals.get(cmd[1])}
+            nudged.append(cmd)
+            return {'error': 'success', 'data': None}
+
+    ctrl_wd = MPVTimelineController()
+    ctrl_wd.set_inprocess_engine(_MockStalledMidTrackEngine())
+    st_wd = ctrl_wd.refresh('PLAYING')
+    assert st_wd['is_at_end'] is False
+    assert ['playlist-next'] in nudged
+    assert ['set_property', 'pause', False] in nudged
+
 
 def test_settings_process_identity():
     """CI test: verify tts-settings launcher process identity matches /proc/self/comm."""
