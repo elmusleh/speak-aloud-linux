@@ -2234,6 +2234,17 @@ class TTSSettingsWindow(QWidget):
         self.chk_encrypt_cache.setChecked(st.get('encrypt_audio_cache', 'no') == 'yes')
         self._refresh_cache_label()
 
+        # Max output volume cap
+        self.sb_max_volume = QDoubleSpinBox()
+        self.sb_max_volume.setRange(50, 300)
+        self.sb_max_volume = QDoubleSpinBox()
+        self.sb_max_volume.setRange(50, 300)
+        self.sb_max_volume.setValue(float(st.get('max_output_volume', '100')))
+        self.sb_max_volume.setSingleStep(10)
+        self.sb_max_volume.setSuffix(' %')
+        self.sb_max_volume.setToolTip('Maximum output volume ceiling (applies to mpv/SynthWorker)')
+        self.chk_duck_audio.setToolTip(f'{self.sb_max_volume.toolTip()} | Duck volume: {self.sl_duck_vol.value()}%')
+
     def _save_all(self):
         wf = self.cb_workflow_mode.currentData() or 'standard'
         en_rate_str = f'{self.sl_en_rate.value():+d}%'
@@ -2289,6 +2300,7 @@ class TTSSettingsWindow(QWidget):
             'voice_clarity_eq': 'yes' if self.chk_voice_clarity.isChecked() else 'no',
             'duck_background_audio': 'yes' if self.chk_duck_audio.isChecked() else 'no',
             'duck_volume_percent': str(self.sl_duck_vol.value()),
+            'max_output_volume': str(int(self.sb_max_volume.value())),
             'auto_pause_bluetooth': 'yes' if self.chk_auto_pause_bt.isChecked() else 'no',
             'battery_saver': 'yes' if self.chk_battery_saver.isChecked() else 'no',
             'translate_enabled': 'yes' if self.chk_translate.isChecked() else 'no',

@@ -3686,19 +3686,18 @@ class SubtitlesWindow(QWidget):
         self._edit_mode = not getattr(self, '_edit_mode', False)
         self._dragging_sub = False
         self._resizing_sub_edges = Qt.Edge(0)
-        self.subtitles_window._edit_mode = self._edit_mode
         if self._edit_mode:
-            self.subtitles_window.eb_hint.show()
-            self.subtitles_window.btn_lock_subs.setText('Unlock')
+            self.eb_hint.show()
+            self.btn_lock_subs.setText('Unlock')
         else:
-            self.subtitles_window.eb_hint.hide()
-            self.subtitles_window.btn_lock_subs.setText('Lock')
+            self.eb_hint.hide()
+            self.btn_lock_subs.setText('Lock')
             # Save position/size when locking
             try:
                 TTSSettingsStore(CONFIG_DIR).save({
-                    'subtitles_cx': self.subtitles_window._anchor_pos.x() if self.subtitles_window._anchor_pos else 0,
-                    'subtitles_by': self.subtitles_window._anchor_pos.y() if self.subtitles_window._anchor_pos else 0,
-                    'subtitles_width_percent': self.subtitles_window.width_percent,
+                    'subtitles_cx': self._anchor_pos.x() if self._anchor_pos else 0,
+                    'subtitles_by': self._anchor_pos.y() if self._anchor_pos else 0,
+                    'subtitles_width_percent': self.width_percent,
                 })
             except Exception:
                 pass
@@ -3706,20 +3705,17 @@ class SubtitlesWindow(QWidget):
     def _enter_move_mode(self):
         """Enter drag mode to move subtitles."""
         self._dragging_sub = True
-        # Get offset relative to window center
-        self._drag_sub_offset = self.pos() - event.globalPos()
+        # Offset will be set on the next mouse press event
 
     def _toggle_click_through(self):
         """Toggle click-through mode for subtitles."""
         self._cfg_click_through = not getattr(self, '_cfg_click_through', False)
         # Apply the flag to window
-        flags = self.windowFlags()
         if self._cfg_click_through:
-            flags |= Qt.WidgetAttribute.WA_TransparentForMouseEvents
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         else:
-            flags &= ~Qt.WidgetAttribute.WA_TransparentForMouseEvents
-        self.setWindowFlags(flags)
-        self.show()  # Required to apply window flag changes
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.show()  # Required to apply attribute changes
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
