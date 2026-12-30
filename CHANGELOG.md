@@ -2,6 +2,12 @@
 
 ## 2026-12-30
 
+- **Fix: 2-Second Playback Freeze, Speed Jumps, False Transcript Toggle & Smooth More-Options Drawer (`speak.sh`, `tts_hud.py`)**:
+  - **2-second audio freeze (`speak.sh`)**: Distinguished genuine user pauses from `--keep-open=yes` EOF pauses (`eof-reached=true`) when appending `seg_001+` in `speak.sh`, sending `playlist-next` + `pause=false` if `seg_000` finished before `seg_001` arrived so playback never stalls at ~2s.
+  - **Stable playback speed (`tts_hud.py`, `speak.sh`)**: Propagated `speed_lock` from `FloatingPlayerWindow` to `MPVTimelineController` (and checked `read_bool_config('speed_lock')` in both `tts_hud.py` and `speak.sh`), and synced per-language speeds when Speed Lock is enabled so playback rate no longer jumps unexpectedly across languages.
+  - **Transcript button state (`tts_hud.py`)**: Added `_is_transcript_actually_open()` checking `docked_panel.isVisible() and _docked_active_tab == 'transcript'` so `btn_transcript` never appears highlighted/checked when the Transcript panel is hidden.
+  - **Smooth, location-stable More-Options drawer (`tts_hud.py`)**: Replaced `setFixedHeight` animation and stale `_anchor_y` teleporting in `_shrink_to_fit()` with smooth `0.0 → 1.0` `OutCubic` geometry interpolation (`setGeometry`) that preserves the player's exact on-screen position.
+
 - **Single-Process In-Process `libmpv2` Audio Engine (`tts_libmpv.py`, `tts-daemon.py`, `tts_hud.py`, `speak.sh`, `speak-stop.sh`, `tts_text_processor.py`, `tests/test_tts_suite.py`)**:
   - **Zero external `mpv` process (`tts_libmpv.py`)**: Added a zero-dependency `ctypes` wrapper around system `libmpv.so.2` (`LibMPVEngine`) plus a built-in Unix-socket JSON-IPC server (`LibMPVIPCServer`) running directly inside `tts-daemon`. Audio now plays inside `tts-daemon` itself — only ONE process (`tts-daemon`) appears in System Monitor, and orphaned/duplicate `mpv` streams are structurally eliminated.
   - **Direct in-memory HUD control (`tts_hud.py`, `tts-daemon.py`)**: `MPVTimelineController` calls `LibMPVEngine` directly in memory (<0.1ms, zero socket timeout) for Play/Pause, Seek, Replay, and Stop; daemon shutdown destroys the embedded engine cleanly so audio always stops immediately on quit.

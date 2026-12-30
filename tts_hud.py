@@ -2042,8 +2042,11 @@ class MPVTimelineController:
         curr_sid = getattr(self, 'session_id', '')
         prev_sid = getattr(self, '_last_speed_session_id', None)
         
-        # Check if speed lock is enabled
-        speed_lock_enabled = getattr(self, '_speed_lock_enabled', False)
+        # Check if speed lock is enabled (honoring both controller flag and persisted config)
+        speed_lock_enabled = bool(
+            getattr(self, '_speed_lock_enabled', False)
+            or read_bool_config('speed_lock', False)
+        )
         
         # Item #9: Do not silently overwrite a user's manual speed override during the same session
         manual_locked = bool(curr_sid and getattr(self, '_manual_speed_locked_session', '') == curr_sid)
@@ -2610,14 +2613,21 @@ class MPVTimelineController:
         if self.session_id:
             self._manual_speed_locked_session = self.session_id
         write_config('global_speed', f'{self.speed}')
-        if target_lang in ('en', 'ar', 'de'):
+        speed_locked = bool(getattr(self, '_speed_lock_enabled', False) or read_bool_config('speed_lock', False))
+        if speed_locked:
+            for lk in ('en', 'ar', 'de'):
+                write_config(f'speed_{lk}', f'{self.speed}')
+        elif target_lang in ('en', 'ar', 'de'):
             write_config(f'speed_{target_lang}', f'{self.speed}')
         try:
             from tts_text_processor import TTSSettingsStore
             store = TTSSettingsStore(config_dir=CONFIG_DIR)
             st = store.load()
             st['global_speed'] = f'{self.speed}'
-            if target_lang in ('en', 'ar', 'de'):
+            if speed_locked:
+                for lk in ('en', 'ar', 'de'):
+                    st[f'speed_{lk}'] = f'{self.speed}'
+            elif target_lang in ('en', 'ar', 'de'):
                 st[f'speed_{target_lang}'] = f'{self.speed}'
             store.save(st)
         except Exception:
@@ -5597,8 +5607,10 @@ class FloatingPlayerWindow(QWidget):
         elif not hasattr(self, 'subtitles_persistence_mode'):
             self.subtitles_persistence_mode = 'as long as turned on'
         
-        # Speed lock setting
+        # Speed lock setting (propagate to controller so MPVTimelineController.refresh honors it!)
         self._speed_lock_enabled = st.get('speed_lock', 'no') == 'yes'
+        if hasattr(self, 'controller') and self.controller is not None:
+            self.controller._speed_lock_enabled = self._speed_lock_enabled
 
         # Primary / Essential Row Controls
         if hasattr(self, 'btn_speed'):
@@ -5702,8 +5714,8 @@ class FloatingPlayerWindow(QWidget):
                 btn.style().unpolish(btn)
                 btn.style().polish(btn)
 
-        if hasattr(self, 'transcript_window') and hasattr(self, 'btn_transcript'):
-            self.btn_transcript.setChecked(self.transcript_window.isVisible())
+        if hasattr(self, 'btn_transcript'):
+            self.btn_transcript.setChecked(self._is_transcript_actually_open())
         if hasattr(self, 'subtitles_window') and hasattr(self, 'btn_cc'):
             self.btn_cc.setChecked(self.subtitles_window.isVisible())
         if hasattr(self, 'subtitles_window'):
@@ -6454,17 +6466,19 @@ class FloatingPlayerWindow(QWidget):
         self._anchor_y = target_y
         self.move(target_x, target_y)
 
+    def _is_transcript_actually_open(self) -> bool:
+        """Return True only when the unified docked panel is genuinely visible on the Transcript tab."""
+        return bool(
+            hasattr(self, 'docked_panel')
+            and self.docked_panel.isVisible()
+            and getattr(self, '_docked_active_tab', '') == 'transcript'
+        )
+
     def _shrink_to_fit(self):
         """Force the frameless window to collapse its height back to the exact content size,
-        preventing dead blank space when drawers/chunk boxes are closed, and restoring resting position."""
+        preserving the user's current position without jumping to a stale anchor."""
         self._relayout_window()
-        anchor_y = getattr(self, '_anchor_y', None)
-        if anchor_y is not None and not getattr(self, '_edge_peeked', False):
-            screen = QApplication.screenAt(QPoint(self.x(), anchor_y)) or QApplication.primaryScreen()
-            if screen is not None:
-                s_avail = screen.availableGeometry()
-                clamped_y = max(int(s_avail.top()) + 10, min(anchor_y, int(s_avail.bottom()) - self.height() - 10))
-                self.move(self.x(), clamped_y)
+        self._anchor_y = self.y()
         self._ensure_stays_on_top(force=False)
 
     def update_from_state(self, daemon_state: str):
@@ -6542,7 +6556,7 @@ class FloatingPlayerWindow(QWidget):
                     self.transcript_window._sync_transcript(sid, data.get('chunks_meta', []), data.get('active_segment_index', 0))
                     self.transcript_window.show()
                     if hasattr(self, 'btn_transcript'):
-                        self.btn_transcript.setChecked(True)
+                        self.btn_transcript.setChecked(self._is_transcript_actually_open())
         elif not is_active and not should_stay_for_replay and not is_pinned:
             if orb_mode:
                 self._sync_window_opacity(daemon_state, data)
@@ -7186,33 +7200,66 @@ class FloatingPlayerWindow(QWidget):
             self._drawer_anim.finished.connect(self._on_drawer_anim_finished)
 
         self._drawer_anim.stop()
-        start_h = max(62, self.height())
+        start_rect = self.geometry()
+        start_x, start_y = start_rect.x(), start_rect.y()
+        start_w = max(315, start_rect.width())
+        start_h = max(62, start_rect.height())
+
         if expand:
+            self._pre_drawer_pos = QPoint(start_x, start_y)
             self.tools_box.setVisible(True)
-            if getattr(self, 'hud_view_mode', 'compact') == 'comfortable' and not (
-                hasattr(self, 'docked_panel') and self.docked_panel.isVisible()
-            ):
+            is_comfortable = (getattr(self, 'hud_view_mode', 'compact') == 'comfortable')
+            docked_open = hasattr(self, 'docked_panel') and self.docked_panel.isVisible()
+            if is_comfortable and not docked_open:
                 if self.tools_box.layout():
                     self.tools_box.layout().activate()
                 drawer_hint = self.tools_box.sizeHint().width() + 28
-                target_w = max(380, min(560, drawer_hint))
-                self.setMinimumWidth(380)
-                self.setMaximumWidth(560)
-                self.resize(target_w, start_h)
+                end_w = max(380, min(560, drawer_hint))
+            else:
+                end_w = start_w if docked_open else 315
         else:
             self.tools_box.setVisible(False)
+            docked_open = hasattr(self, 'docked_panel') and self.docked_panel.isVisible()
+            end_w = start_w if docked_open else 315
+
+        # Unlock size constraints during interpolation so X11/Muffin never jitters
+        self.setMinimumSize(min(start_w, end_w), 0)
+        self.setMaximumSize(max(start_w, end_w), 16777215)
         if self.layout():
             self.layout().activate()
         end_h = max(62, self.layout().sizeHint().height() if self.layout() else self.sizeHint().height())
 
+        # Keep the window pinned in place; only gently slide inward if expanding crosses a screen edge,
+        # and restore pre-expand position when collapsing.
+        end_x, end_y = start_x, start_y
+        if not expand and getattr(self, '_pre_drawer_pos', None) is not None:
+            pre = self._pre_drawer_pos
+            if abs(pre.x() - start_x) <= 260 and abs(pre.y() - start_y) <= 160:
+                end_x, end_y = pre.x(), pre.y()
+            self._pre_drawer_pos = None
+        screen = QApplication.screenAt(QPoint(start_x, start_y)) or QApplication.primaryScreen()
+        if screen is not None:
+            s_avail = screen.availableGeometry()
+            end_x = max(int(s_avail.left()) + 6, min(end_x, int(s_avail.right()) - end_w - 6))
+            end_y = max(int(s_avail.top()) + 6, min(end_y, int(s_avail.bottom()) - end_h - 6))
+
         self._anim_expanding = expand
-        self._drawer_anim.setStartValue(start_h)
-        self._drawer_anim.setEndValue(end_h)
+        self._anim_start_rect = (start_x, start_y, start_w, start_h)
+        self._anim_end_rect = (end_x, end_y, end_w, end_h)
+        self._drawer_anim.setStartValue(0.0)
+        self._drawer_anim.setEndValue(1.0)
         self._drawer_anim.start()
 
     def _on_drawer_anim_step(self, val):
         try:
-            self.setFixedHeight(int(val))
+            t = float(val)
+            sx, sy, sw, sh = getattr(self, '_anim_start_rect', (self.x(), self.y(), self.width(), self.height()))
+            ex, ey, ew, eh = getattr(self, '_anim_end_rect', (sx, sy, sw, sh))
+            nx = round(sx + (ex - sx) * t)
+            ny = round(sy + (ey - sy) * t)
+            nw = round(sw + (ew - sw) * t)
+            nh = round(sh + (eh - sh) * t)
+            self.setGeometry(nx, ny, max(60, nw), max(62, nh))
         except Exception:
             pass
 
@@ -7225,6 +7272,7 @@ class FloatingPlayerWindow(QWidget):
                 self._shrink_to_fit()
             else:
                 self._relayout_window()
+                self._anchor_y = self.y()
         except Exception:
             pass
 
@@ -7236,6 +7284,16 @@ class FloatingPlayerWindow(QWidget):
         self.btn_more.setChecked(vis)
         color = '#475569' if getattr(self, '_current_theme', '') == 'light' else '#9CA3AF'
         self.btn_more.setIcon(lucide_icon('more-horizontal', color, 14))
+        # Always sync drawer toggle states with true panel visibility so buttons never look falsely checked
+        if hasattr(self, 'btn_transcript'):
+            self.btn_transcript.setChecked(self._is_transcript_actually_open())
+        if hasattr(self, 'btn_queue'):
+            q_open = bool(
+                hasattr(self, 'docked_panel')
+                and self.docked_panel.isVisible()
+                and getattr(self, '_docked_active_tab', '') in ('playlist', 'history')
+            )
+            self.btn_queue.setChecked(q_open)
         self._user_toggled_drawer = True
         self._animate_drawer(vis)
         self.show()
@@ -7750,12 +7808,7 @@ class FloatingPlayerWindow(QWidget):
                     ny = int(s_avail.bottom()) - self.height() - 4
                 if nx != self.x() or ny != self.y():
                     self.move(nx, ny)
-            is_expanded = (
-                (hasattr(self, 'tools_box') and self.tools_box.isVisible())
-                or (hasattr(self, 'chunk_box') and self.chunk_box.isVisible())
-                or (hasattr(self, 'transcript_box') and self.transcript_box.isVisible())
-            )
-            if not is_expanded:
-                self._anchor_y = self.y()
+            self._anchor_y = self.y()
+            self._pre_drawer_pos = None
             save_ui_position('floating_player', self.x(), self.y())
             event.accept()
