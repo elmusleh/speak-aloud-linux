@@ -2006,6 +2006,46 @@ def run_doctor_audit(
     else:
         _add('desktop_icons', 'ok', 'SVG + all 6 PNG sizes (16..256px) installed in hicolor')
 
+    # 10. Playback speed consistency & compounding check
+    try:
+        st_store = TTSSettingsStore(config_dir=cfg_dir)
+        st = st_store.load()
+        g_spd = _parse_float_clamped(st.get('global_speed'), 0.5, 3.0, 1.0)
+        s_lock = _norm_yes_no(st.get('speed_lock'), True) == 'yes'
+        divergent = [
+            lk for lk in ('en', 'ar', 'de')
+            if abs(_parse_float_clamped(st.get(f'speed_{lk}'), 0.5, 3.0, g_spd) - g_spd) > 0.01
+        ]
+        nonzero_rates = [
+            f'rate_{lk}={st.get(f"rate_{lk}", "+0%")}'
+            for lk in ('en', 'ar', 'de')
+            if _parse_rate_int(st.get(f'rate_{lk}', '+0%'), 0) != 0
+        ]
+        if s_lock and divergent:
+            if fix:
+                patch = {f'speed_{lk}': f'{g_spd:g}' for lk in divergent}
+                patch['speed_lock'] = 'yes'
+                st_store.save(patch)
+                fixed.append(f'Synced {", ".join(f"speed_{lk}" for lk in divergent)} to global_speed={g_spd:g}x')
+                _add('speed_consistency', 'ok', f'Synced per-language speeds to {g_spd:g}x (speed_lock=yes)')
+            else:
+                _add(
+                    'speed_consistency',
+                    'warn',
+                    f'speed_lock=yes but {", ".join(f"speed_{lk}" for lk in divergent)} diverge from global_speed={g_spd:g}x (run --fix)',
+                )
+        elif nonzero_rates and abs(g_spd - 1.0) > 0.01:
+            _add(
+                'speed_consistency',
+                'warn',
+                f'Non-zero synthesis rate ({", ".join(nonzero_rates)}) compounds with global_speed={g_spd:g}x',
+            )
+        else:
+            lock_txt = 'locked' if s_lock else 'per-language'
+            _add('speed_consistency', 'ok', f'Playback speed consistent at {g_spd:g}x ({lock_txt})')
+    except Exception as exc:
+        _add('speed_consistency', 'warn', f'Could not audit speed settings: {exc}')
+
     fail_cnt = sum(1 for c in checks if c['status'] == 'fail')
     warn_cnt = sum(1 for c in checks if c['status'] == 'warn')
     return {

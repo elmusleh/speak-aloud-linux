@@ -1950,6 +1950,33 @@ def test_speed_lock_default_prevents_auto_speed_jump_and_persists(tmp_path, monk
     assert "'global_speed': '1.0'" not in src_text
     assert "'speed_lock':" in src_text
 
+    # 5. HUD speed menu toggle & doctor speed_consistency check
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+    from tts_hud import FloatingPlayerWindow, QueueManagerWindow
+    from tts_text_processor import run_doctor_audit
+
+    qwin = QueueManagerWindow()
+    hud = FloatingPlayerWindow(ctrl, qwin, config_dir=str(cfg_dir))
+    hud._toggle_speed_lock(False)
+    assert store.load()['speed_lock'] == 'no'
+    hud._toggle_speed_lock(True)
+    assert store.load()['speed_lock'] == 'yes'
+    assert store.load()['speed_de'] == '1.45'
+
+    # Divergent speed_de while speed_lock=yes triggers doctor warning and --fix repairs it
+    store.save({'global_speed': '1.75', 'speed_en': '1.75', 'speed_de': '2.0', 'speed_ar': '2.0', 'speed_lock': 'yes'})
+    rdir = tmp_path / 'run'
+    rdir.mkdir(exist_ok=True)
+    audit_before = run_doctor_audit(fix=False, config_dir=str(cfg_dir), runtime_dir=str(rdir))
+    chk_before = next(c for c in audit_before['checks'] if c['name'] == 'speed_consistency')
+    assert chk_before['status'] == 'warn'
+    audit_after = run_doctor_audit(fix=True, config_dir=str(cfg_dir), runtime_dir=str(rdir))
+    chk_after = next(c for c in audit_after['checks'] if c['name'] == 'speed_consistency')
+    assert chk_after['status'] == 'ok'
+    assert store.load()['speed_de'] == '1.75'
+    assert store.load()['speed_ar'] == '1.75'
+
 
 def test_popup_stays_on_top_and_more_drawer_non_hiding(tmp_path, monkeypatch):
     """Verify that FloatingPlayerWindow stays on top and clicking btn_more never causes it to disappear."""

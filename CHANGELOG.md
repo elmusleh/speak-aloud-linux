@@ -2,6 +2,11 @@
 
 ## 2026-12-30
 
+- **Speed Lock Polish: HUD Speed Menu Toggle, Doctor `speed_consistency` Audit & Live `reload-settings` Speed Sync (`tts_hud.py`, `tts_text_processor.py`, `tts-daemon.py`, `tests/test_tts_suite.py`)**:
+  - **HUD Speed Menu toggle (`tts_hud.py`)**: Added a checkable `🔒 Lock speed (all languages)` action to the speed pill dropdown (`_show_speed_menu()` / `_toggle_speed_lock()`) that persists `speed_lock` and syncs per-language speeds immediately.
+  - **Doctor `speed_consistency` check (`tts_text_processor.py`)**: Extended `run_doctor_audit()` to detect divergent `speed_en`/`speed_ar`/`speed_de` while `speed_lock=yes` (auto-repaired with `--fix`) and warn about non-zero `rate_*` compounding with `global_speed`.
+  - **Live speed sync on `reload-settings` (`tts-daemon.py`)**: Updated `_on_hud_command('reload-settings')` so saving a new playback speed in Settings Studio immediately updates `controller.speed`, live `mpv`/`libmpv2` playback speed, and the HUD pill/duration label.
+
 - **Fix: Playback Speed Auto-Jump & Broken Speed Lock Persistence (`tts_text_processor.py`, `tts-settings.py`, `tts_hud.py`, `speak.sh`, `tests/test_tts_suite.py`)**:
   - **Root causes**:
     1. `TTSSettingsStore.DEFAULTS` and `TTSSettingsStore.validate()` in `tts_text_processor.py` omitted `speed_lock`, and `tts-settings.py` `_save_all()` never included `'speed_lock'` in its payload — so Speed Lock could never persist and stayed permanently OFF.

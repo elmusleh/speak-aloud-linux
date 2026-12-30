@@ -1341,6 +1341,23 @@ class QtTTSDaemon:
                 self._voice_cache_time = 0.0
                 invalidate_theme_cache()
                 self.player_window.apply_button_settings()
+                # Push updated global_speed live to the active controller/mpv engine
+                try:
+                    st_now = TTSSettingsStore().load()
+                    new_spd = round(max(0.5, min(2.5, float(st_now.get('global_speed', 1.0)))), 2)
+                    if abs(new_spd - float(getattr(self.controller, 'speed', 1.0) or 1.0)) > 0.01:
+                        self.controller.speed = new_spd
+                        if (
+                            getattr(self.controller, '_inprocess_engine', None) is not None
+                            or os.path.exists(MPV_SOCKET)
+                        ):
+                            self.controller.mpv_set('speed', new_spd)
+                        if hasattr(self.player_window, 'btn_speed'):
+                            self.player_window.btn_speed.setText(_format_speed_label(new_spd))
+                        if hasattr(self.player_window, '_refresh_duration_label'):
+                            self.player_window._refresh_duration_label(speed=new_spd)
+                except Exception:
+                    pass
                 if hasattr(self.player_window, 'subtitles_window'):
                     self.player_window.subtitles_window.load_settings()
                     self.player_window.subtitles_window.reposition(anchor_pos=self.player_window.pos())

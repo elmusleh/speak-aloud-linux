@@ -6994,6 +6994,13 @@ class FloatingPlayerWindow(QWidget):
                 self._refresh_duration_label(speed=self.controller.speed),
             ))
 
+        menu.addSeparator()
+        locked_now = self.controller._is_speed_locked() if hasattr(self.controller, '_is_speed_locked') else getattr(self, '_speed_lock_enabled', True)
+        act_lock = menu.addAction('🔒 Lock speed (all languages)')
+        act_lock.setCheckable(True)
+        act_lock.setChecked(locked_now)
+        act_lock.triggered.connect(self._toggle_speed_lock)
+
         # Anchor left-click cleanly below the speed pill; right-click opens at cursor.
         self._popup_menu_open = True
         try:
@@ -7007,6 +7014,33 @@ class FloatingPlayerWindow(QWidget):
             now = time.time()
             self._last_hover_leave_time = now
             self._last_active_time = now
+
+    def _toggle_speed_lock(self, checked: bool) -> None:
+        """Toggle Speed Lock directly from the HUD speed pill menu and persist immediately."""
+        enabled = bool(checked)
+        self._speed_lock_enabled = enabled
+        if hasattr(self, 'controller') and self.controller is not None:
+            self.controller._speed_lock_enabled = enabled
+        write_config('speed_lock', 'yes' if enabled else 'no')
+        cur_spd = round(float(getattr(self.controller, 'speed', 1.0) or 1.0), 2)
+        if enabled:
+            write_config('global_speed', f'{cur_spd}')
+            for lk in ('en', 'ar', 'de'):
+                write_config(f'speed_{lk}', f'{cur_spd}')
+        try:
+            from tts_text_processor import TTSSettingsStore
+            store = TTSSettingsStore(config_dir=getattr(self, 'config_dir', CONFIG_DIR))
+            patch = {'speed_lock': 'yes' if enabled else 'no'}
+            if enabled:
+                patch['global_speed'] = f'{cur_spd}'
+                for lk in ('en', 'ar', 'de'):
+                    patch[f'speed_{lk}'] = f'{cur_spd}'
+            store.save(patch)
+        except Exception:
+            pass
+        lock_info = "\n🔒 Speed Lock: ON (per-language rates disabled)" if enabled else "\nSpeed Lock: OFF (per-language speeds active)"
+        if hasattr(self, 'btn_speed'):
+            self.btn_speed.setToolTip(f"Playback Speed: {cur_spd:g}x{lock_info}\nClick: speed menu | Scroll wheel: ±0.05x")
 
     def _open_docked_tab(self, tab: str):
         """Open the unified resizable docked panel on 'transcript' | 'playlist' | 'history'."""
