@@ -1048,10 +1048,11 @@ if [ "$TTS_MODE" = "play" ]; then
         ar|de|en) LANG_KEY="${DETECTED_LANG,,}" ;;
         *)        LANG_KEY="en" ;;
     esac
-    SPEED_LOCK=$(read_cfg_first "no" "$CONFIG_DIR/speed_lock")
+    SPEED_LOCK=$(read_cfg_first "yes" "$CONFIG_DIR/speed_lock")
     GLOBAL_SPEED=$(read_cfg_first "1.0" "$CONFIG_DIR/global_speed")
     if [ "$SPEED_LOCK" = "yes" ]; then
         LANG_SPEED=""
+        APP_RULE_SPEED=""
     else
         LANG_SPEED=$(read_cfg_first "" "$CONFIG_DIR/speed_${LANG_KEY}")
     fi

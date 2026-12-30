@@ -2,6 +2,14 @@
 
 ## 2026-12-30
 
+- **Fix: Playback Speed Auto-Jump & Broken Speed Lock Persistence (`tts_text_processor.py`, `tts-settings.py`, `tts_hud.py`, `speak.sh`, `tests/test_tts_suite.py`)**:
+  - **Root causes**:
+    1. `TTSSettingsStore.DEFAULTS` and `TTSSettingsStore.validate()` in `tts_text_processor.py` omitted `speed_lock`, and `tts-settings.py` `_save_all()` never included `'speed_lock'` in its payload — so Speed Lock could never persist and stayed permanently OFF.
+    2. `tts-settings.py` `_save_all()` had a duplicate `'global_speed': '1.0'` dict key (line 2304) that silently overwrote the speed slider value on every save.
+    3. With Speed Lock OFF, `MPVTimelineController.refresh()` (`tts_hud.py`) and `speak.sh` automatically switched playback speed to stale per-language values (`speed_de` / `speed_ar`, e.g., `2.0x`) whenever any chunk detected a different language mid-playback.
+    4. `prepare_segments()` in `tts_text_processor.py` compounded `global_speed * lang_speed * rate_mult` when computing pause durations.
+  - **Fix**: Added `speed_lock` (default `'yes'`) to `TTSSettingsStore` schema & `tts-settings.py` `_save_all()`, removed the duplicate `'global_speed': '1.0'` overwrite, synced `speed_en`/`speed_ar`/`speed_de` when Speed Lock is ON, defaulted `MPVTimelineController._is_speed_locked()` and `speak.sh` to locked, enabled direct in-process `libmpv2` speed updates without requiring socket checks, and added regression test `test_speed_lock_default_prevents_auto_speed_jump_and_persists` (107/107 tests passing).
+
 - **Hardening & Polish: Event-Driven `libmpv2` HUD Sync, `SO_PEERCRED` IPC Auth, `doctor` Single-Process/Icon Checks & `install.sh` `libmpv2` (`tts_libmpv.py`, `tts-daemon.py`, `tts_text_processor.py`, `install.sh`, `tests/test_tts_suite.py`)**:
   - **Event-driven HUD updates (`tts_libmpv.py`, `tts-daemon.py`)**: Subscribed to `pause`, `eof-reached`, and `playlist-pos` via `mpv_observe_property` and bridged notifications through a thread-safe `QueuedConnection` Qt signal (`_LibMPVEventBridge`) so Play/Pause/EOF transitions trigger immediate HUD refreshes.
   - **Same-UID IPC peer verification (`tts_libmpv.py`)**: Added Linux `SO_PEERCRED` verification in `LibMPVIPCServer._verify_peer_uid()` to reject connections from any foreign UID in addition to `0600` socket permissions.

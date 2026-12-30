@@ -2042,11 +2042,8 @@ class MPVTimelineController:
         curr_sid = getattr(self, 'session_id', '')
         prev_sid = getattr(self, '_last_speed_session_id', None)
         
-        # Check if speed lock is enabled (honoring both controller flag and persisted config)
-        speed_lock_enabled = bool(
-            getattr(self, '_speed_lock_enabled', False)
-            or read_bool_config('speed_lock', False)
-        )
+        # Check if speed lock is enabled (default ON so language shifts never auto-change speed)
+        speed_lock_enabled = self._is_speed_locked()
         
         # Item #9: Do not silently overwrite a user's manual speed override during the same session
         manual_locked = bool(curr_sid and getattr(self, '_manual_speed_locked_session', '') == curr_sid)
@@ -2059,7 +2056,7 @@ class MPVTimelineController:
                     lang_spd = read_float_config('global_speed', 1.0)
                 if 0.5 <= lang_spd <= 2.5 and abs(lang_spd - self.speed) > 0.02:
                     self.speed = round(lang_spd, 2)
-                    if os.path.exists(MPV_SOCKET):
+                    if self._inprocess_engine is not None or os.path.exists(MPV_SOCKET):
                         self.mpv_set('speed', self.speed)
             except Exception:
                 pass
@@ -2606,6 +2603,16 @@ class MPVTimelineController:
                 stderr=subprocess.DEVNULL,
             )
 
+    def _is_speed_locked(self) -> bool:
+        """Return True when playback speed is locked (default ON) so language shifts never auto-change speed."""
+        cfg_file = os.path.join(CONFIG_DIR, 'speed_lock')
+        if os.path.isfile(cfg_file):
+            return read_bool_config('speed_lock', True)
+        override = getattr(self, '_speed_lock_enabled', None)
+        if override is not None:
+            return bool(override)
+        return True
+
     def set_speed(self, new_speed: float, lang: Optional[str] = None) -> None:
         self.speed = round(max(0.5, min(2.5, new_speed)), 2)
         target_lang = (lang or getattr(self, 'active_lang', 'en') or 'en').lower()
@@ -2613,7 +2620,7 @@ class MPVTimelineController:
         if self.session_id:
             self._manual_speed_locked_session = self.session_id
         write_config('global_speed', f'{self.speed}')
-        speed_locked = bool(getattr(self, '_speed_lock_enabled', False) or read_bool_config('speed_lock', False))
+        speed_locked = self._is_speed_locked()
         if speed_locked:
             for lk in ('en', 'ar', 'de'):
                 write_config(f'speed_{lk}', f'{self.speed}')
@@ -2632,7 +2639,7 @@ class MPVTimelineController:
             store.save(st)
         except Exception:
             pass
-        if os.path.exists(MPV_SOCKET):
+        if self._inprocess_engine is not None or os.path.exists(MPV_SOCKET):
             self.mpv_set('speed', self.speed)
 
     def export_mp3(self, dest_path: str) -> bool:
@@ -5607,8 +5614,8 @@ class FloatingPlayerWindow(QWidget):
         elif not hasattr(self, 'subtitles_persistence_mode'):
             self.subtitles_persistence_mode = 'as long as turned on'
         
-        # Speed lock setting (propagate to controller so MPVTimelineController.refresh honors it!)
-        self._speed_lock_enabled = st.get('speed_lock', 'no') == 'yes'
+        # Speed lock setting (default ON so speed never changes automatically across languages)
+        self._speed_lock_enabled = st.get('speed_lock', 'yes') == 'yes'
         if hasattr(self, 'controller') and self.controller is not None:
             self.controller._speed_lock_enabled = self._speed_lock_enabled
 
@@ -6595,11 +6602,10 @@ class FloatingPlayerWindow(QWidget):
         a_lang = data.get('active_lang', 'en').upper()
         a_rate = data.get('active_rate', '+0%')
         
-        # Add speed lock indicator
-        lock_indicator = " 🔒" if getattr(self, '_speed_lock_enabled', False) else ""
-        self.btn_speed.setText(f"{eff_spd:g}x{lock_indicator}")
+        # Keep speed pill text clean and show lock status in tooltip
+        self.btn_speed.setText(f"{eff_spd:g}x")
         
-        lock_info = "\n🔒 Speed Lock: ON (per-language rates disabled)" if getattr(self, '_speed_lock_enabled', False) else ""
+        lock_info = "\n🔒 Speed Lock: ON (per-language rates disabled)" if getattr(self, '_speed_lock_enabled', True) else ""
         self.btn_speed.setToolTip(
             f"Speaking Speed: {eff_spd:g}x [{a_lang} rate {a_rate} × player {raw_spd:g}x]{lock_info}\n"
             f"Click: speed menu | Scroll wheel: ±0.05x"

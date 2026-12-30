@@ -2161,7 +2161,7 @@ class TTSSettingsWindow(QWidget):
         self._set_combo_by_data(self.cb_pause_pacing, st.get('pause_pacing', 'natural'))
         self.sl_en_rate.setValue(max(-50, min(100, read_int_cfg('rate', 0, strip_chars='+%'))))
         self.chk_speed_pitch.setChecked(st.get('speed_pitch_compensation', 'yes') == 'yes')
-        self.chk_speed_lock.setChecked(st.get('speed_lock', 'no') == 'yes')
+        self.chk_speed_lock.setChecked(st.get('speed_lock', 'yes') == 'yes')
 
         # Subtitles
         self.chk_subtitles_enabled.setChecked(st.get('subtitles_enabled', 'no') == 'yes')
@@ -2252,6 +2252,7 @@ class TTSSettingsWindow(QWidget):
         vm = 'comfortable' if self.rb_show_text.isChecked() else 'compact'
         code_mode = self.cb_code_block_mode.currentData() or 'read'
 
+        speed_lock_on = self.chk_speed_lock.isChecked()
         payload = {
             'en_engine': self.cb_en_engine.currentData() or 'auto',
             'kokoro_voice': self.cb_kokoro_voice.currentData() or 'af_heart',
@@ -2260,6 +2261,7 @@ class TTSSettingsWindow(QWidget):
             'voice_ar': self.cb_ar_voice.currentData() or 'ar-SA-HamedNeural',
             'custom_voice': self.ed_custom_voice.text().strip(),
             'global_speed': spd_str,
+            'speed_lock': 'yes' if speed_lock_on else 'no',
             'rate_en': en_rate_str,
             'pause_pacing': self.cb_pause_pacing.currentData() or 'natural',
             'speed_pitch_compensation': 'yes' if self.chk_speed_pitch.isChecked() else 'no',
@@ -2301,7 +2303,6 @@ class TTSSettingsWindow(QWidget):
             'duck_background_audio': 'yes' if self.chk_duck_audio.isChecked() else 'no',
             'duck_volume_percent': str(self.sl_duck_vol.value()),
             'max_output_volume': str(int(self.sb_max_volume.value())),
-            'global_speed': '1.0',
             'auto_pause_bluetooth': 'yes' if self.chk_auto_pause_bt.isChecked() else 'no',
             'battery_saver': 'yes' if self.chk_battery_saver.isChecked() else 'no',
             'translate_enabled': 'yes' if self.chk_translate.isChecked() else 'no',
@@ -2309,6 +2310,11 @@ class TTSSettingsWindow(QWidget):
             'translate_provider': self.cb_trans_prov.currentData() or 'google',
             'encrypt_audio_cache': 'yes' if self.chk_encrypt_cache.isChecked() else 'no',
         }
+
+        if speed_lock_on:
+            payload['speed_en'] = spd_str
+            payload['speed_ar'] = spd_str
+            payload['speed_de'] = spd_str
 
         TTSSettingsStore(CONFIG_DIR).save(payload)
 

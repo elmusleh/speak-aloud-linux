@@ -1112,6 +1112,7 @@ class TTSSettingsStore:
         'speed_en': '1.0',
         'speed_ar': '1.0',
         'speed_de': '1.0',
+        'speed_lock': 'yes',
         'show_hud': 'yes',
         'replay_at_end': 'yes',
         'filter_markdown': 'yes',
@@ -1256,6 +1257,7 @@ class TTSSettingsStore:
             'speed_en': str(_parse_float_clamped(src.get('speed_en'), 0.5, 3.0, 1.0)),
             'speed_ar': str(_parse_float_clamped(src.get('speed_ar'), 0.5, 3.0, 1.0)),
             'speed_de': str(_parse_float_clamped(src.get('speed_de'), 0.5, 3.0, 1.0)),
+            'speed_lock': _norm_yes_no(src.get('speed_lock'), True),
             'show_hud': _norm_yes_no(src.get('show_hud'), True),
             'replay_at_end': _norm_yes_no(src.get('replay_at_end'), True),
             'filter_markdown': _norm_yes_no(src.get('filter_markdown'), True),
@@ -3030,14 +3032,15 @@ def process_and_write_segments(
 
     manifest_chunks = []
     pause_pacing = settings_data.get('pause_pacing', 'natural')
+    speed_lock = _norm_yes_no(settings_data.get('speed_lock'), True) == 'yes'
     global_speed = _parse_float_clamped(settings_data.get('global_speed'), 0.5, 3.0, 1.0)
     for idx, (lang, chunk_text) in enumerate(chunks):
         pad = f'{idx:03d}'
         rate_key = f'rate_{lang}'
         seg_rate = settings_data.get(rate_key, settings_data.get('rate_en', '+0%'))
         rate_mult = parse_rate_multiplier(seg_rate)
-        lang_speed = _parse_float_clamped(settings_data.get(f'speed_{lang}'), 0.5, 3.0, 1.0)
-        eff_speed = max(0.5, global_speed * lang_speed * rate_mult)
+        lang_speed = global_speed if speed_lock else _parse_float_clamped(settings_data.get(f'speed_{lang}'), 0.5, 3.0, global_speed)
+        eff_speed = max(0.5, lang_speed * rate_mult)
 
         is_para_end = False
         if para_tail_idx < len(para_tails) and len(para_tails) > 1:

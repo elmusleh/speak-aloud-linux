@@ -1839,6 +1839,8 @@ def test_language_specific_playback_speed_persistence(tmp_path, monkeypatch):
     work_dir.mkdir(parents=True, exist_ok=True)
     cfg_dir = tmp_path / 'cfg'
     cfg_dir.mkdir(parents=True, exist_ok=True)
+    # Explicitly disable speed_lock to test opt-in per-language speed switching
+    (cfg_dir / 'speed_lock').write_text('no\n', encoding='utf-8')
     monkeypatch.setattr('tts_hud.WORK_DIR', str(work_dir))
     monkeypatch.setattr('tts_hud.CONFIG_DIR', str(cfg_dir))
     monkeypatch.setattr('tts_text_processor.CONFIG_DIR', str(cfg_dir))
@@ -1885,6 +1887,68 @@ def test_language_specific_playback_speed_persistence(tmp_path, monkeypatch):
     assert ctrl.active_lang == 'en'
     assert ctrl.speed == 1.5
     assert st_en['speed'] == 1.5
+
+
+def test_speed_lock_default_prevents_auto_speed_jump_and_persists(tmp_path, monkeypatch):
+    """Verify speed_lock defaults ON, persists in TTSSettingsStore, syncs all language speeds,
+    and prevents mid-playback automatic speed jumps across language boundaries."""
+    import json
+    from tts_hud import MPVTimelineController, read_float_config
+    from tts_text_processor import TTSSettingsStore
+
+    work_dir = tmp_path / 'work'
+    work_dir.mkdir(parents=True, exist_ok=True)
+    cfg_dir = tmp_path / 'cfg'
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr('tts_hud.WORK_DIR', str(work_dir))
+    monkeypatch.setattr('tts_hud.CONFIG_DIR', str(cfg_dir))
+    monkeypatch.setattr('tts_text_processor.CONFIG_DIR', str(cfg_dir))
+    monkeypatch.setattr('tts_hud.MPV_SOCKET', str(tmp_path / 'nonexistent.sock'))
+
+    # 1. TTSSettingsStore defaults speed_lock to 'yes' and persists round-trip
+    store = TTSSettingsStore(config_dir=str(cfg_dir))
+    assert store.load()['speed_lock'] == 'yes'
+    saved = store.save({'global_speed': '1.6', 'speed_de': '2.0', 'speed_ar': '2.0'})
+    assert saved['speed_lock'] == 'yes'
+    assert saved['global_speed'] == '1.6'
+    assert (cfg_dir / 'speed_lock').read_text(encoding='utf-8').strip() == 'yes'
+
+    # 2. Simulate mixed EN -> DE -> AR playback with stale 2.0 in speed_de/speed_ar
+    manifest = {
+        'session_id': 'sess_locked_speed',
+        'title': 'Locked Speed Test',
+        'chunks': [
+            {'index': 0, 'lang': 'en', 'rate': '+0%', 'rate_multiplier': 1.0, 'est_duration': 3.0, 'text': 'Hello'},
+            {'index': 1, 'lang': 'de', 'rate': '+0%', 'rate_multiplier': 1.0, 'est_duration': 3.0, 'text': 'Guten Tag'},
+            {'index': 2, 'lang': 'ar', 'rate': '+0%', 'rate_multiplier': 1.0, 'est_duration': 3.0, 'text': 'مرحبا'},
+        ],
+    }
+    (work_dir / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+    for idx in range(3):
+        (work_dir / f'seg_{idx:03d}.status').write_text('completed\n', encoding='utf-8')
+
+    ctrl = MPVTimelineController()
+    assert ctrl.speed == 1.6
+    for idx, expected_lang in enumerate(('en', 'de', 'ar')):
+        ctrl.active_segment_index = idx
+        st = ctrl.refresh('PLAYING')
+        assert st['active_lang'] == expected_lang
+        assert st['speed'] == 1.6, f'Speed jumped on {expected_lang} segment!'
+
+    # 3. set_speed updates global_speed AND all language speed files when locked
+    ctrl.set_speed(1.45, lang='en')
+    assert read_float_config('global_speed', 0.0) == 1.45
+    assert read_float_config('speed_en', 0.0) == 1.45
+    assert read_float_config('speed_de', 0.0) == 1.45
+    assert read_float_config('speed_ar', 0.0) == 1.45
+
+    # 4. Guard against duplicate global_speed overwrite in tts-settings.py
+    settings_src = (tmp_path.parent if False else __file__)
+    import os
+    settings_py = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(settings_src))), 'tts-settings.py')
+    src_text = open(settings_py, 'r', encoding='utf-8').read()
+    assert "'global_speed': '1.0'" not in src_text
+    assert "'speed_lock':" in src_text
 
 
 def test_popup_stays_on_top_and_more_drawer_non_hiding(tmp_path, monkeypatch):
