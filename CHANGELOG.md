@@ -2,6 +2,13 @@
 
 ## 2026-12-30
 
+- **Fix: Speed Pill Chevron & Dropdown UX, Edge-Peek Popup Collapse Guard, Idle Orb HiDPI Centering & Synchronous Quit Stop (`tts_hud.py`, `tts-daemon.py`)**:
+  - **Speed pill (`tts_hud.py`)**: Added a crisp Lucide `chevrons-up-down` SVG icon right next to the speed value (`[ 1.25x ↕ ]`), widened `#speedPill` (`48–68px`) to prevent clipping, removed the redundant `"Playback Speed"` menu header and trailing separator, styled the dropdown to match the floating player bar, and anchored left-clicks directly below the speed pill.
+  - **No collapse while menus are open (`tts_hud.py`)**: Guarded `_sync_window_opacity()` and `leaveEvent()` with `_popup_menu_open` and `QApplication.activePopupWidget()` so Edge-Peek and Idle-Orb auto-collapse never trigger while the speed dropdown or any popup menu is open.
+  - **Idle Corner Orb icon centering (`tts_hud.py`)**: Fixed `IdleCornerOrb.paintEvent()` to divide `pm.width()`/`pm.height()` by `pm.devicePixelRatio()` when computing `(ix, iy)`, centering the speaker icon pixel-perfectly inside the 42px circle instead of shoving it toward the top-left.
+  - **Reliable Quit & Stop Audio (`tts_hud.py`, `tts-daemon.py`)**: `TTSController.stop(wait=True)` now sends `quit` directly over the mpv IPC socket and waits for `speak-stop.sh` (up to 3s) before `tts-daemon.py`'s `_on_quit()` exits.
+  - **Verification**: All 103/103 pytest tests passing, `py_compile` clean, and offscreen PNG renders visually verified.
+
 - **Clear Taskbar & Process Identity (`desktop_identity.py`, `tts-daemon.py`, `tts-settings.py`, `tts_hud.py`, `assets/speak-aloud.svg`, `install.sh`)**:
   - **Process name (`desktop_identity.py`)**: New zero-dependency helper (`set_process_name()`) that writes `/proc/self/comm` (15-char kernel limit) so `ps`/`htop`/task managers show **`tts-daemon`** / **`tts-settings`** instead of generic `python3`, preventing accidental kills.
   - **Speak a Loud brand icon (`assets/speak-aloud.svg`, `assets/speak-aloud.png`)**: New hand-crafted SVG (dark slate rounded badge, indigo→cyan speaker waves, matching the Lumina Ambient icon style), installed to `~/.local/share/icons/hicolor/scalable/apps/speak-aloud.svg` **and as a 48×48 PNG to `~/.local/share/icons/hicolor/48x48/apps/speak-aloud.png`** by `install.sh` (generated from the SVG via `tools/icon_png.py`, so taskbars that skip SVG lookups always find a raster fallback). Used as the Qt window icon fallback in both `tts-daemon.py` and `tts-settings.py` (SVG first, then PNG, then theme).

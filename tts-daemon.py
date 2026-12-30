@@ -1713,10 +1713,12 @@ class QtTTSDaemon:
             self._x11_listener.stop()
         if hasattr(self, 'hud_cmd_server') and self.hud_cmd_server is not None:
             self.hud_cmd_server.stop()
-        # Cleanly stop any active mpv / speak.sh process so quitting never leaves orphaned audio
+        # Cleanly stop any active mpv / speak.sh process synchronously so quitting never leaves orphaned audio
         ctrl = getattr(self, 'controller', None)
         if ctrl is not None and hasattr(ctrl, 'stop'):
             try:
+                ctrl.stop(wait=True)
+            except TypeError:
                 ctrl.stop()
             except Exception as exc:
                 self.log.debug('Error stopping active playback on quit: %s', exc)

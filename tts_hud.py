@@ -153,6 +153,10 @@ LUCIDE_SVGS: Dict[str, str] = {
     ),
     'chevron-up': '<path d="m18 15-6-6-6 6" stroke="{color}" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
     'chevron-down': '<path d="m6 9 6 6 6-6" stroke="{color}" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+    'chevrons-up-down': (
+        '<path d="m7 15 5 5 5-5" stroke="{color}" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="m7 9 5-5 5 5" stroke="{color}" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    ),
     'chevron-right': '<path d="m9 18 6-6-6-6" stroke="{color}" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
     'skip-back': (
         '<polygon points="19 20 9 12 19 4 19 20" fill="{color}" stroke="{color}" stroke-width="1.5" stroke-linejoin="round"/>'
@@ -486,11 +490,11 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
                 border-radius: 6px;
                 font-size: 10.5px;
                 font-weight: 700;
-                padding: 0px 5px;
+                padding: 0px 6px;
                 min-height: 22px;
                 max-height: 22px;
-                min-width: 38px;
-                max-width: 48px;
+                min-width: 48px;
+                max-width: 68px;
             }
             #speedPill:hover {
                 background-color: #E0E7FF;
@@ -819,11 +823,11 @@ def get_player_hud_stylesheet(theme: str = 'dark') -> str:
             border-radius: 6px;
             font-size: 10.5px;
             font-weight: 700;
-            padding: 0px 5px;
+            padding: 0px 6px;
             min-height: 22px;
             max-height: 22px;
-            min-width: 38px;
-            max-width: 48px;
+            min-width: 48px;
+            max-width: 68px;
         }
         #speedPill:hover {
             background-color: rgba(99, 102, 241, 0.28);
@@ -2426,17 +2430,34 @@ class MPVTimelineController:
         if self.total_duration > 0:
             self.seek_global(min(self.total_duration - 0.2, self.current_time + delta))
 
-    def stop(self) -> None:
+    def stop(self, wait: bool = False) -> None:
         self.had_active_session = False
         self.is_at_end = False
         self.is_playing = False
         self.is_paused = True
         self.current_time = 0.0
-        subprocess.Popen(
-            ['bash', os.path.join(SCRIPT_DIR, 'speak-stop.sh')],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        try:
+            self._send_ipc(['quit'])
+        except Exception:
+            pass
+        cmd = ['bash', os.path.join(SCRIPT_DIR, 'speak-stop.sh')]
+        if wait:
+            try:
+                subprocess.run(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3.0,
+                    check=False,
+                )
+            except Exception:
+                pass
+        else:
+            subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
 
     def set_speed(self, new_speed: float, lang: Optional[str] = None) -> None:
         self.speed = round(max(0.5, min(2.5, new_speed)), 2)
@@ -4908,8 +4929,11 @@ class IdleCornerOrb(QWidget):
         p.setPen(QPen(border, 1.6))
         p.drawEllipse(rect)
         pm = lucide_pixmap('volume-2' if 'volume-2' in LUCIDE_SVGS else 'play', icon_col, 18)
-        ix = int((self.width() - pm.width()) / 2)
-        iy = int((self.height() - pm.height()) / 2)
+        dpr = pm.devicePixelRatio() or 1.0
+        logical_w = pm.width() / dpr
+        logical_h = pm.height() / dpr
+        ix = round((self.width() - logical_w) / 2.0)
+        iy = round((self.height() - logical_h) / 2.0)
         p.drawPixmap(ix, iy, pm)
         p.end()
 
@@ -5147,9 +5171,13 @@ class FloatingPlayerWindow(QWidget):
         controls_row.addStretch(1)
 
         # Speed Pill Button (0.75x .. 2.0x) - Left of controls
+        self._popup_menu_open: bool = False
         self.btn_speed = QPushButton(f'{self.controller.speed:g}x')
         self.btn_speed.setObjectName('speedPill')
-        self.btn_speed.setToolTip('Playback Speed (click to adjust, scroll to change, right-click for menu)')
+        self.btn_speed.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.btn_speed.setIcon(lucide_icon('chevrons-up-down', '#A5B4FC', 11))
+        self.btn_speed.setIconSize(QSize(11, 11))
+        self.btn_speed.setToolTip('Playback Speed (click for menu, scroll ±0.05x)')
         self.btn_speed.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_speed.clicked.connect(lambda: self._show_speed_menu())
         self.btn_speed.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -5949,6 +5977,18 @@ class FloatingPlayerWindow(QWidget):
         wf_mode = getattr(self, 'hud_workflow_mode', 'standard')
         hover_away_sec = now - getattr(self, '_last_hover_leave_time', now)
 
+        # Never collapse, shrink to orb, or fade while a popup menu (e.g. speed dropdown) is open
+        popup_open = bool(
+            getattr(self, '_popup_menu_open', False)
+            or (QApplication.activePopupWidget() is not None)
+        )
+        if popup_open:
+            self._last_hover_leave_time = now
+            self._last_active_time = now
+            if abs(self.windowOpacity() - 1.0) > 0.01:
+                self.setWindowOpacity(1.0)
+            return
+
         # Item #13: Idle Floating Corner Orb transition
         orb_mode = getattr(self, 'hud_idle_orb_enabled', False) or (wf_mode == 'idle_orb')
         if orb_mode:
@@ -6046,6 +6086,9 @@ class FloatingPlayerWindow(QWidget):
 
     def leaveEvent(self, event):
         """Restore appropriate opacity / schedule edge-peek when mouse leaves the floating player."""
+        if getattr(self, '_popup_menu_open', False) or (QApplication.activePopupWidget() is not None):
+            super().leaveEvent(event)
+            return
         self._last_hover_leave_time = time.time()
         self._sync_window_opacity()
         super().leaveEvent(event)
@@ -6214,6 +6257,10 @@ class FloatingPlayerWindow(QWidget):
                 if iname:
                     btn.setIcon(lucide_icon(iname, icon_color, 13 if btn is getattr(self, 'btn_dock_close', None) else 14))
 
+        if hasattr(self, 'btn_speed'):
+            speed_icon_color = '#4338CA' if target == 'light' else '#A5B4FC'
+            self.btn_speed.setIcon(lucide_icon('chevrons-up-down', speed_icon_color, 11))
+            self.btn_speed.setIconSize(QSize(11, 11))
         if hasattr(self, 'btn_start'):
             self.btn_start.setIcon(lucide_icon('skip-back', sec_color, 14))
         if hasattr(self, 'btn_back'):
@@ -6397,7 +6444,7 @@ class FloatingPlayerWindow(QWidget):
         lock_info = "\n🔒 Speed Lock: ON (per-language rates disabled)" if getattr(self, '_speed_lock_enabled', False) else ""
         self.btn_speed.setToolTip(
             f"Speaking Speed: {eff_spd:g}x [{a_lang} rate {a_rate} × player {raw_spd:g}x]{lock_info}\n"
-            f"Scroll wheel: ±0.05x | Click: cycle | Right-click: menu"
+            f"Click: speed menu | Scroll wheel: ±0.05x"
         )
 
         prev_q_vis = self.queue_banner.isVisible()
@@ -6743,9 +6790,11 @@ class FloatingPlayerWindow(QWidget):
 
     def _show_speed_menu(self, pos: Optional[QPoint] = None):
         is_light = getattr(self, '_current_theme', '') == 'light'
-        bg_color = '#FFFFFF' if is_light else '#1E212B'
+        bg_color = '#FFFFFF' if is_light else '#14161D'
         text_color = '#1E293B' if is_light else '#F3F4F6'
-        border_color = 'rgba(0, 0, 0, 0.12)' if is_light else 'rgba(255, 255, 255, 0.12)'
+        border_color = 'rgba(99, 102, 241, 0.35)' if is_light else 'rgba(99, 102, 241, 0.45)'
+        hover_bg = '#EEF2FF' if is_light else 'rgba(99, 102, 241, 0.28)'
+        hover_fg = '#312E81' if is_light else '#FFFFFF'
 
         menu = QMenu(self)
         menu.setStyleSheet(f"""
@@ -6755,27 +6804,20 @@ class FloatingPlayerWindow(QWidget):
                 border: 1px solid {border_color};
                 border-radius: 8px;
                 padding: 4px;
+                min-width: 76px;
             }}
             QMenu::item {{
-                padding: 5px 16px;
-                border-radius: 4px;
+                padding: 5px 14px;
+                border-radius: 5px;
                 font-size: 11px;
+                font-weight: 600;
                 color: {text_color};
             }}
             QMenu::item:selected {{
-                background-color: #6366F1;
-                color: #FFFFFF;
-            }}
-            QMenu::separator {{
-                height: 1px;
-                background: {border_color};
-                margin: 4px 8px;
+                background-color: {hover_bg};
+                color: {hover_fg};
             }}
         """)
-
-        hdr = menu.addAction("Playback Speed")
-        hdr.setEnabled(False)
-        menu.addSeparator()
 
         for s in [0.75, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0]:
             chk = '  ✓' if abs(s - self.controller.speed) < 0.03 else ''
@@ -6784,18 +6826,23 @@ class FloatingPlayerWindow(QWidget):
             act.triggered.connect(lambda _, spd=s: (
                 self.controller.set_speed(spd),
                 self.btn_speed.setText(f"{spd:g}x"),
-                self.btn_speed.setToolTip(f'Playback Speed: {spd:g}x (click to adjust, scroll +/-0.05x) ▼'),
+                self.btn_speed.setToolTip(f'Playback Speed: {spd:g}x (click for menu, scroll ±0.05x)'),
                 self._refresh_duration_label(speed=self.controller.speed),
             ))
 
-        menu.addSeparator()
-
-        # If called from a left-click (pos is None), center the menu on the button.
-        # If called from a right-click (pos is provided), show at the cursor position.
-        if pos is None:
-            menu.exec(self.btn_speed.mapToGlobal(self.btn_speed.rect().center()))
-        else:
-            menu.exec(self.btn_speed.mapToGlobal(pos))
+        # Anchor left-click cleanly below the speed pill; right-click opens at cursor.
+        self._popup_menu_open = True
+        try:
+            if pos is None:
+                anchor = self.btn_speed.mapToGlobal(QPoint(0, self.btn_speed.height() + 3))
+                menu.exec(anchor)
+            else:
+                menu.exec(self.btn_speed.mapToGlobal(pos))
+        finally:
+            self._popup_menu_open = False
+            now = time.time()
+            self._last_hover_leave_time = now
+            self._last_active_time = now
 
     def _open_docked_tab(self, tab: str):
         """Open the unified resizable docked panel on 'transcript' | 'playlist' | 'history'."""
