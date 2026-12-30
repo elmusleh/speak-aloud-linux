@@ -15,9 +15,9 @@ STATUS_FILE="$RUNTIME_DIR/status"
 [ -S "$SOCKET" ] || exit 0
 
 # If mpv is paused at EOF (--keep-open=yes), replay cleanly from the start
-EOF_REACHED=$(echo '{"command":["get_property","eof-reached"]}' | socat - "$SOCKET" 2>/dev/null | grep -o '"data":true' || true)
+EOF_REACHED=$(echo '{"command":["get_property","eof-reached"]}' | socat - "$SOCKET" 2>/dev/null | grep -Eo '"data":[[:space:]]*true' || true)
 if [ -n "$EOF_REACHED" ]; then
-    PL_POS=$(echo '{"command":["get_property","playlist-pos"]}' | socat - "$SOCKET" 2>/dev/null | sed -n 's/.*"data":\([0-9-]*\).*/\1/p')
+    PL_POS=$(echo '{"command":["get_property","playlist-pos"]}' | socat - "$SOCKET" 2>/dev/null | sed -n 's/.*"data":[[:space:]]*\([0-9-][0-9-]*\).*/\1/p')
     if [ -n "$PL_POS" ] && [ "$PL_POS" -gt 0 ] 2>/dev/null; then
         echo '{"command":["set_property","playlist-pos",0]}' | socat - "$SOCKET" 2>/dev/null >/dev/null || true
         sleep 0.05
@@ -33,7 +33,7 @@ echo '{"command":["cycle","pause"]}' | socat - "$SOCKET" 2>/dev/null >/dev/null 
 
 # Sync status file with mpv's actual pause state so the tray icon updates
 sleep 0.1
-PAUSED=$(echo '{"command":["get_property","pause"]}' | socat - "$SOCKET" 2>/dev/null | grep -o '"data":true' || true)
+PAUSED=$(echo '{"command":["get_property","pause"]}' | socat - "$SOCKET" 2>/dev/null | grep -Eo '"data":[[:space:]]*true' || true)
 if [ -n "$PAUSED" ]; then
     echo "PAUSED" > "$STATUS_FILE"
 else

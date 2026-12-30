@@ -366,7 +366,7 @@ class LibMPVIPCServer:
                         resp = self.engine.command(cmd if isinstance(cmd, list) else [])
                         if isinstance(req, dict) and 'request_id' in req:
                             resp['request_id'] = req['request_id']
-                    conn.sendall((json.dumps(resp) + '\n').encode('utf-8'))
+                    conn.sendall((json.dumps(resp, separators=(',', ':')) + '\n').encode('utf-8'))
         except Exception:
             pass
         finally:

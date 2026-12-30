@@ -1191,11 +1191,11 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
                         # Respect genuine user pause, but NOT --keep-open=yes EOF pause when seg_000
                         # finished before seg_001 was ready (otherwise playback freezes at ~2s!).
                         IS_EOF=0
-                        if echo '{"command":["get_property","eof-reached"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
+                        if echo '{"command":["get_property","eof-reached"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -Eq '"data":[[:space:]]*true'; then
                             IS_EOF=1
                         fi
                         APPEND_MODE="append-play"
-                        if [ "$IS_EOF" -eq 0 ] && echo '{"command":["get_property","pause"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
+                        if [ "$IS_EOF" -eq 0 ] && echo '{"command":["get_property","pause"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -Eq '"data":[[:space:]]*true'; then
                             APPEND_MODE="append"
                         fi
                         if printf '{"command":["loadfile","%s","%s"]}\n' "$NEXT_FILE" "$APPEND_MODE" \
@@ -1238,11 +1238,11 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
                                 | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null
                         fi
                         IS_EOF=0
-                        if echo '{"command":["get_property","eof-reached"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
+                        if echo '{"command":["get_property","eof-reached"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -Eq '"data":[[:space:]]*true'; then
                             IS_EOF=1
                         fi
                         APPEND_MODE="append-play"
-                        if [ "$IS_EOF" -eq 0 ] && echo '{"command":["get_property","pause"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
+                        if [ "$IS_EOF" -eq 0 ] && echo '{"command":["get_property","pause"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -Eq '"data":[[:space:]]*true'; then
                             APPEND_MODE="append"
                         fi
                         if printf '{"command":["loadfile","%s","%s"]}\n' "$NEXT_FILE" "$APPEND_MODE" \
@@ -1397,13 +1397,18 @@ while { [ "$USING_INPROCESS_ENGINE" -eq 1 ] && has_inprocess_engine; } || { [ -n
         exit 0
     fi
     if [ -S "$MPV_SOCKET" ]; then
-        PL_CNT=$(echo '{"command":["get_property","playlist-count"]}' | socat -t 0.3 - "$MPV_SOCKET" 2>/dev/null | sed -n 's/.*"data":\([0-9]*\).*/\1/p')
-        if [ "$USING_INPROCESS_ENGINE" -eq 1 ] && [ "${PL_CNT:-0}" -eq 0 ]; then
-            # Playback was stopped on the in-process engine
-            break
+        PL_CNT=$(echo '{"command":["get_property","playlist-count"]}' | socat -t 0.3 - "$MPV_SOCKET" 2>/dev/null | sed -n 's/.*"data":[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+        if [ "$USING_INPROCESS_ENGINE" -eq 1 ] && [ -n "$PL_CNT" ] && [ "$PL_CNT" -eq 0 ]; then
+            EMPTY_TICKS=$(( ${EMPTY_TICKS:-0} + 1 ))
+            if [ "$EMPTY_TICKS" -ge 2 ]; then
+                # Playback was genuinely stopped on the in-process engine
+                break
+            fi
+        else
+            EMPTY_TICKS=0
         fi
-        if echo '{"command":["get_property","eof-reached"]}' | socat -t 0.3 - "$MPV_SOCKET" 2>/dev/null | grep -q '"data":true'; then
-            PL_POS=$(echo '{"command":["get_property","playlist-pos"]}' | socat -t 0.3 - "$MPV_SOCKET" 2>/dev/null | sed -n 's/.*"data":\([0-9-]*\).*/\1/p')
+        if echo '{"command":["get_property","eof-reached"]}' | socat -t 0.3 - "$MPV_SOCKET" 2>/dev/null | grep -Eq '"data":[[:space:]]*true'; then
+            PL_POS=$(echo '{"command":["get_property","playlist-pos"]}' | socat -t 0.3 - "$MPV_SOCKET" 2>/dev/null | sed -n 's/.*"data":[[:space:]]*\([0-9-][0-9-]*\).*/\1/p')
             if [ -n "$PL_CNT" ] && [ "$PL_CNT" -gt 0 ] && [ -n "$PL_POS" ] && [ "$PL_POS" -ge $((PL_CNT - 1)) ]; then
                 EOF_TICKS=$((EOF_TICKS + 1))
                 if [ "$EOF_TICKS" -ge 2 ]; then

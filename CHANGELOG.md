@@ -2,6 +2,10 @@
 
 ## 2026-12-30
 
+- **Fix: Mid-Playback Sudden Stop / Jump-to-End in In-Process `libmpv2` Mode (`tts_libmpv.py`, `speak.sh`, `speak-pause.sh`)**:
+  - **Root cause**: `LibMPVIPCServer` serialized JSON responses with default spaces (`{"error": "success", "data": 22}` instead of `mpv`'s compact `{"error":"success","data":22}`), causing `speak.sh`'s `PL_CNT` `sed` parser to read `""` → `0` on the very first poll after synthesis finished, immediately aborting playback mid-session and snapping the HUD to IDLE/ended (and breaking `speak-pause.sh` EOF/pause detection).
+  - **Fix**: Switched `LibMPVIPCServer` to compact JSON (`separators=(',', ':')`), made all `"data":` `grep`/`sed` parsers in `speak.sh` and `speak-pause.sh` whitespace-tolerant, and required 2 consecutive genuine `PL_CNT == 0` readings (never treating empty/timeout IPC reads as stopped).
+
 - **Fix: 2-Second Playback Freeze, Speed Jumps, False Transcript Toggle & Smooth More-Options Drawer (`speak.sh`, `tts_hud.py`)**:
   - **2-second audio freeze (`speak.sh`)**: Distinguished genuine user pauses from `--keep-open=yes` EOF pauses (`eof-reached=true`) when appending `seg_001+` in `speak.sh`, sending `playlist-next` + `pause=false` if `seg_000` finished before `seg_001` arrived so playback never stalls at ~2s.
   - **Stable playback speed (`tts_hud.py`, `speak.sh`)**: Propagated `speed_lock` from `FloatingPlayerWindow` to `MPVTimelineController` (and checked `read_bool_config('speed_lock')` in both `tts_hud.py` and `speak.sh`), and synced per-language speeds when Speed Lock is enabled so playback rate no longer jumps unexpectedly across languages.
