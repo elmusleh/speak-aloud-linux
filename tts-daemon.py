@@ -1523,6 +1523,19 @@ class QtTTSDaemon:
             self.log.error('Unexpected error in daemon _tick: %s', exc, exc_info=True)
 
     def _tick_internal(self):
+        # Self-heal in-process libmpv2 IPC socket if anything externally removed it
+        if (
+            getattr(self, '_libmpv_engine', None) is not None
+            and getattr(self, '_libmpv_ipc_server', None) is not None
+            and not os.path.exists(MPV_SOCKET)
+        ):
+            try:
+                self._libmpv_ipc_server.stop()
+                self._libmpv_ipc_server.start()
+                self.log.warning('Rebound missing in-process libmpv2 IPC socket on %s', MPV_SOCKET)
+            except Exception as exc:
+                self.log.warning('Failed to rebind in-process libmpv2 socket: %s', exc)
+
         try:
             with open(STATUS_FILE, 'r', encoding='utf-8') as f:
                 state = f.read().strip()

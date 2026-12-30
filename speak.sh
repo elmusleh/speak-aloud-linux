@@ -1200,14 +1200,9 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
                         elif [ -n "$SILENCE_FILE" ]; then
                             CHUNK_SILENCE="$SILENCE_FILE"
                         fi
-                        GEN_FIELD=""
-                        [ -n "$SESSION_GEN" ] && GEN_FIELD=",\"gen\":$SESSION_GEN"
-                        if [ -n "$CHUNK_SILENCE" ]; then
-                            printf '{"command":["loadfile","%s","append"]%s}\n' "$CHUNK_SILENCE" "$GEN_FIELD" \
-                                | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null
-                        fi
-                        # Respect genuine user pause, but NOT --keep-open=yes EOF pause when seg_000
-                        # finished before seg_001 was ready (otherwise playback freezes at ~2s!).
+                        # Check EOF & genuine user pause BEFORE appending silence!
+                        # Appending silence first clears eof-reached while leaving pause=true (from --keep-open=yes),
+                        # which falsely made speak.sh think the user paused and froze playback until Play was clicked!
                         IS_EOF=0
                         if echo '{"command":["get_property","eof-reached"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -Eq '"data":[[:space:]]*true'; then
                             IS_EOF=1
@@ -1215,6 +1210,12 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
                         APPEND_MODE="append-play"
                         if [ "$IS_EOF" -eq 0 ] && echo '{"command":["get_property","pause"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -Eq '"data":[[:space:]]*true'; then
                             APPEND_MODE="append"
+                        fi
+                        GEN_FIELD=""
+                        [ -n "$SESSION_GEN" ] && GEN_FIELD=",\"gen\":$SESSION_GEN"
+                        if [ -n "$CHUNK_SILENCE" ]; then
+                            printf '{"command":["loadfile","%s","append"]%s}\n' "$CHUNK_SILENCE" "$GEN_FIELD" \
+                                | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null
                         fi
                         if printf '{"command":["loadfile","%s","%s"]%s}\n' "$NEXT_FILE" "$APPEND_MODE" "$GEN_FIELD" \
                                 | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null; then
@@ -1251,10 +1252,7 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
                         elif [ -n "$SILENCE_FILE" ]; then
                             CHUNK_SILENCE="$SILENCE_FILE"
                         fi
-                        if [ -n "$CHUNK_SILENCE" ]; then
-                            printf '{"command":["loadfile","%s","append"]}\n' "$CHUNK_SILENCE" \
-                                | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null
-                        fi
+                        # Check EOF & genuine user pause BEFORE appending silence!
                         IS_EOF=0
                         if echo '{"command":["get_property","eof-reached"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -Eq '"data":[[:space:]]*true'; then
                             IS_EOF=1
@@ -1263,7 +1261,13 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
                         if [ "$IS_EOF" -eq 0 ] && echo '{"command":["get_property","pause"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -Eq '"data":[[:space:]]*true'; then
                             APPEND_MODE="append"
                         fi
-                        if printf '{"command":["loadfile","%s","%s"]}\n' "$NEXT_FILE" "$APPEND_MODE" \
+                        GEN_FIELD=""
+                        [ -n "$SESSION_GEN" ] && GEN_FIELD=",\"gen\":$SESSION_GEN"
+                        if [ -n "$CHUNK_SILENCE" ]; then
+                            printf '{"command":["loadfile","%s","append"]%s}\n' "$CHUNK_SILENCE" "$GEN_FIELD" \
+                                | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null
+                        fi
+                        if printf '{"command":["loadfile","%s","%s"]%s}\n' "$NEXT_FILE" "$APPEND_MODE" "$GEN_FIELD" \
                                 | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null; then
                             if [ "$IS_EOF" -eq 1 ]; then
                                 echo '{"command":["playlist-next"]}' | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null || true
@@ -1427,7 +1431,15 @@ while { [ "$USING_INPROCESS_ENGINE" -eq 1 ] && has_inprocess_engine; } || { [ -n
         fi
         if echo '{"command":["get_property","eof-reached"]}' | socat -t 0.3 - "$MPV_SOCKET" 2>/dev/null | grep -Eq '"data":[[:space:]]*true'; then
             PL_POS=$(echo '{"command":["get_property","playlist-pos"]}' | socat -t 0.3 - "$MPV_SOCKET" 2>/dev/null | sed -n 's/.*"data":[[:space:]]*\([0-9-][0-9-]*\).*/\1/p')
-            if [ -n "$PL_CNT" ] && [ "$PL_CNT" -gt 0 ] && [ -n "$PL_POS" ] && [ "$PL_POS" -ge $((PL_CNT - 1)) ]; then
+            CUR_FNAME=$(echo '{"command":["get_property","filename"]}' | socat -t 0.3 - "$MPV_SOCKET" 2>/dev/null | sed -n 's/.*"data":[[:space:]]*"\([^"]*\)".*/\1/p')
+            LAST_SEG_NAME=$(printf 'seg_%03d.mp3' "$((SEG_COUNT - 1))")
+            AT_TRUE_FINAL=0
+            if [ "$CUR_FNAME" = "full.mp3" ] || [ "$CUR_FNAME" = "$LAST_SEG_NAME" ]; then
+                AT_TRUE_FINAL=1
+            elif [ "$SEG_COUNT" -le 1 ] && [ -n "$PL_CNT" ] && [ "$PL_CNT" -gt 0 ] && [ -n "$PL_POS" ] && [ "$PL_POS" -ge $((PL_CNT - 1)) ]; then
+                AT_TRUE_FINAL=1
+            fi
+            if [ "$AT_TRUE_FINAL" -eq 1 ] && [ -n "$PL_CNT" ] && [ "$PL_CNT" -gt 0 ] && [ -n "$PL_POS" ] && [ "$PL_POS" -ge $((PL_CNT - 1)) ]; then
                 EOF_TICKS=$((EOF_TICKS + 1))
                 if [ "$EOF_TICKS" -ge 2 ]; then
                     # Genuine end-of-playlist: keep engine alive paused at EOF for instant Replay/Seek

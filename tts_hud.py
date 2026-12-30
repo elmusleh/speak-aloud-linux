@@ -1742,7 +1742,8 @@ class MPVTimelineController:
                 except OSError:
                     pass
 
-        for path in (MPV_SOCKET, MPV_PID_FILE):
+        paths_to_remove = (MPV_PID_FILE,) if self._inprocess_engine is not None else (MPV_SOCKET, MPV_PID_FILE)
+        for path in paths_to_remove:
             try:
                 if os.path.exists(path):
                     os.unlink(path)
@@ -1908,12 +1909,24 @@ class MPVTimelineController:
             )
 
             # With --keep-open=yes, mpv pauses at eof-reached=True on the final segment instead of quitting.
+            # NEVER treat pl_pos >= pl_count - 1 alone as EOF when total_chunks > 1, because all segments may
+            # be synthesized/cached on disk before speak.sh finishes appending them to mpv's playlist!
+            final_seg_name = f'seg_{self.total_chunks - 1:03d}.mp3' if self.total_chunks > 0 else ''
+            is_final_seg_file = isinstance(filename, str) and (
+                (final_seg_name and (filename == final_seg_name or filename.endswith('/' + final_seg_name)))
+                or (self.total_chunks == 1 and ('idx=0' in filename or filename.endswith('seg_000.mp3')))
+            )
             at_final_track = is_single_full or (
                 self.total_chunks > 0
                 and completed_count >= self.total_chunks
                 and (
-                    (pl_count > 0 and isinstance(pl_pos, int) and pl_pos >= pl_count - 1)
-                    or (isinstance(filename, str) and filename.endswith(f'seg_{self.total_chunks - 1:03d}.mp3'))
+                    is_final_seg_file
+                    or (
+                        self.total_chunks == 1
+                        and pl_count > 0
+                        and isinstance(pl_pos, int)
+                        and pl_pos >= pl_count - 1
+                    )
                 )
             )
             if eof_reached and at_final_track:

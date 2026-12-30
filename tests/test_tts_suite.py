@@ -4154,6 +4154,52 @@ def test_stop_writes_interrupt_before_engine_stop_and_ipc_marker_guard(tmp_path,
     insts = list_active_tts_audio_instances(str(live_rdir))
     assert any(i['kind'] == 'libmpv2' and i['pid'] == os.getpid() and i['state'] == 'PLAYING' for i in insts)
 
+    # Mid-session eof-reached on seg_001 of 4 (even with all 4 completed on disk and pl_pos==pl_count-1)
+    # must NOT snap to end/IDLE; only actual final segment seg_003.mp3 triggers is_at_end!
+    import json
+    wdir = tmp_path / 'work_eof'
+    wdir.mkdir(mode=0o700, exist_ok=True)
+    monkeypatch.setattr(tts_hud, 'WORK_DIR', str(wdir))
+    manifest = {
+        'session_id': 'sess_eof_mid',
+        'title': 'Mid EOF Guard',
+        'chunks': [
+            {'index': i, 'lang': 'en', 'rate': '+0%', 'rate_multiplier': 1.0, 'est_duration': 3.0, 'text': f'Chunk {i}'}
+            for i in range(4)
+        ],
+    }
+    (wdir / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+    for i in range(4):
+        (wdir / f'seg_{i:03d}.status').write_text('completed\n', encoding='utf-8')
+
+    class _MockMidEOFEngine:
+        def __init__(self, fname):
+            self.fname = fname
+        def command(self, cmd):
+            if cmd[0] == 'get_property':
+                p = cmd[1]
+                vals = {
+                    'playlist-count': 2,
+                    'playlist-pos': 1,
+                    'pause': True,
+                    'eof-reached': True,
+                    'core-idle': True,
+                    'time-pos': 3.0,
+                    'speed': 1.5,
+                    'filename': self.fname,
+                }
+                return {'error': 'success', 'data': vals.get(p)}
+            return {'error': 'success', 'data': None}
+
+    ctrl_eof = MPVTimelineController()
+    ctrl_eof.set_inprocess_engine(_MockMidEOFEngine('seg_001.mp3'))
+    st_mid = ctrl_eof.refresh('PLAYING')
+    assert st_mid['is_at_end'] is False, 'Prematurely jumped to end on seg_001 of 4!'
+
+    ctrl_eof.set_inprocess_engine(_MockMidEOFEngine('seg_003.mp3'))
+    st_end = ctrl_eof.refresh('PLAYING')
+    assert st_end['is_at_end'] is True, 'Final segment seg_003.mp3 should reach end!'
+
 
 def test_settings_process_identity():
     """CI test: verify tts-settings launcher process identity matches /proc/self/comm."""
