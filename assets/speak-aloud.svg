@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded badge background -->
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#bg)" stroke="url(#wave)" stroke-width="3"/>
+  <!-- Speaker body -->
+  <path d="M36 52 h16 l22 -18 v60 l-22 -18 h-16 a5 5 0 0 1 -5 -5 v-14 a5 5 0 0 1 5 -5 z" fill="#E0E7FF"/>
+  <!-- Sound waves -->
+  <g fill="none" stroke="url(#wave)" stroke-width="6" stroke-linecap="round">
+    <path d="M84 48 a16 16 0 0 1 0 32"/>
+    <path d="M96 38 a30 30 0 0 1 0 52"/>
+  </g>
+</svg>

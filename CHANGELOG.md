@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-30
+
+- **Clear Taskbar & Process Identity (`desktop_identity.py`, `tts-daemon.py`, `tts-settings.py`, `tts_hud.py`, `assets/speak-aloud.svg`, `install.sh`)**:
+  - **Process name (`desktop_identity.py`)**: New zero-dependency helper (`set_process_name()`) that writes `/proc/self/comm` (15-char kernel limit) so `ps`/`htop`/task managers show **`tts-daemon`** / **`tts-settings`** instead of generic `python3`, preventing accidental kills.
+  - **Speak a Loud brand icon (`assets/speak-aloud.svg`)**: New hand-crafted SVG (dark slate rounded badge, indigo→cyan speaker waves, matching the Lumina Ambient icon style), installed to `~/.local/share/icons/hicolor/scalable/apps/speak-aloud.svg` by `install.sh` and used as the Qt window icon fallback in both `tts-daemon.py` and `tts-settings.py`.
+  - **Qt application identity (`tts-daemon.py`, `tts-settings.py`)**: `QApplication.setApplicationDisplayName('Speak a Loud')` + `setDesktopFileName('speak-aloud')` + `setWindowIcon()` so the taskbar, dock and window lists group and label windows correctly.
+  - **Window titles (`tts_hud.py`)**: `FloatingPlayerWindow`, `QueueManagerWindow`, `SubtitlesWindow`, `LiveTranscriptWindow` and `IdleCornerOrb` now carry explicit `"Speak a Loud — …"` titles for instant recognition in window lists and `wmctrl`/`xdotool` queries.
+  - **Desktop entry (`install.sh`)**: Generated `speak-aloud.desktop` now uses `Icon=speak-aloud` (replacing generic `audio-speakers`) and adds `StartupWMClass=Speak a Loud` so Cinnamon pins the correct name+icon to every Speak a Loud window.
+
 ## 2026-12-29
 
 - **Lumina-Grade Overhaul: Cinema Subtitles (`SubtitleCanvas`), Compact Harmonized HUD, Progressive-Disclosure Settings Studio, Tray Menu & Unified `speak-aloud` CLI (`tts_hud.py`, `tts-settings.py`, `tts-daemon.py`, `speak_aloud_cli.py`, `speak.sh`, `install.sh`, `tests/test_tts_suite.py`, `PREFERENCES.md`, `GUIDELINES.md`, `SUGGESTIONS.md`)**:
@@ -14,6 +23,7 @@
 - **Floating Window Compact/Minimized Idle State**: When `orb_mode` is enabled and playback is inactive, the HUD smoothly shrinks to the corner orb (`_shrink_to_orb()`). Expands back via `_expand_from_orb()` on user interaction or new audio activity. Maintains 100/100 test pass rate.
 - **Speed Lock Toggle**: User-configurable speed lock (default OFF) in Settings Studio Advanced tab that prevents per-language rate overrides from compounding playback speed across sessions. When enabled, locks speed at the currently selected rate and shows 🔒 indicator on speed pill. Backed by `speed_lock` config key in `tts-settings.py` and `_speed_lock_enabled` flag in `tts_hud.py`. Prevents the automatic speed increase issue reported by users.
 - **CC Subtitle Right-Click Menu**: Added right-click context menu on subtitle overlay with options: **Lock** (toggle edit/move/resize mode), **Move** (enter drag mode to reposition), **Close** (hide subtitles), and **Toggle Click-Through**. Subtitles can also be locked/positioned via right-click, matching user expectation for controlling subtitles from multiple sources. Tooltips and visual hints updated accordingly.
+- **Subtitle Hover Cursor Fix**: Disabled resize cursor (↔) that appeared when hovering over subtitle window edges. The cursor now remains as an arrow, eliminating unintended resize hints. Users can still move/resize via right-click context menu or keyboard shortcuts (please refer to the updated tooltips for key bindings).
 - **Fix: Movie Subtitles (CC) Multi-Monitor, Persistence & Always-On-Top + Visual Searchable Settings Studio Refactor (`tts_hud.py`, `tts-daemon.py`, `tts-settings.py`, `tests/test_tts_suite.py`, `SUGGESTIONS.md`)**:
   - **Fixed All 5 CC / Movie Subtitles Bugs (`tts_hud.py`, `tts-daemon.py`)**:
     - Fixed multi-monitor placement (`SubtitlesWindow.reposition(anchor_pos=...)` now tracks the monitor where the HUD/cursor actually is instead of hardcoding `primaryScreen()`).

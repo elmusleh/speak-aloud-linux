@@ -58,6 +58,8 @@ from PyQt6.QtWidgets import (
 )
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+from desktop_identity import set_process_name
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
@@ -2728,7 +2730,24 @@ class TTSSettingsWindow(QWidget):
 
 
 def main() -> int:
+    set_process_name('tts-settings')
     app = QApplication.instance() or QApplication(sys.argv)
+    app.setApplicationName('Speak a Loud')
+    app.setApplicationDisplayName('Speak a Loud')
+    app.setDesktopFileName('speak-aloud')
+    # Window icon for the settings window.
+    try:
+        from PyQt6.QtGui import QIcon
+
+        icon = QIcon.fromTheme('speak-aloud')
+        if icon.isNull():
+            _fallback = os.path.join(SCRIPT_DIR, 'assets', 'speak-aloud.svg')
+            if os.path.isfile(_fallback):
+                icon = QIcon(_fallback)
+        if not icon.isNull():
+            app.setWindowIcon(icon)
+    except Exception:
+        pass
     win = TTSSettingsWindow()
     win.show()
     return app.exec()

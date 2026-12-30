@@ -496,3 +496,52 @@ This document tracks **only unimplemented / deferred Post-Implementation Suggest
    - **How**: Add `self._cache_sweep_timer = QTimer()` single-shot to next midnight, connecting to a `_sweep_audio_cache()` method that uses `os.stat()` on cache files, sorts by `st_mtime`, and `os.remove()` oldest until `sum(st_size) < cache_max_mb * 1024 * 1024`. Reset timer daily.
    - **Status**: ⏳ Unimplemented
    - **Reason Deferred**: User-adjustable cap landed first; automatic daily sweep adds robustness for users who never touch the slider.
+
+1. **Subtitle Position Persistence Across Sessions** — Priority 90% (Critical) [Usability]
+   - **What**: Save the exact anchor position (, ) and expanded width () of cinema subtitles when the user locks them, restoring them automatically at daemon start.
+   - **Why**: Users spend significant time manually positioning and sizing subtitles on multi-monitor setups; non-persistent lock defeats part of its purpose.
+   - **How**: Store these values in  on Lock event and reload them during  in .
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Requires  signaling between HUD and Settings Studio; scheduled for next Settings refactor.
+
+2. **Volume Ceiling Setting (MaxIMUM Output Cap)** — Priority 80% (High value) [Safety]
+   - **What**: Add a  slider (50%–300%) in Audio & System settings to limit accidental extreme volumes from overdriven audio files.
+   - **Why**: Protects hearing against unexpectedly loud content when switching between low-volume system audio and speak-aloud's elevation adjustments.
+   - **How**: Wire  to 's  and  parameters, clamping the final value before passing to mpv/SynthWorker.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Requires coordinated unit tests for volume linearization across mpv (--softvol), PulseAudio (--volume), and onnx-runtime; lower urgency than packet loss corrections.
+
+3. **Simplify Transcript/Playlist/History Panel** — Priority 75% (Medium value) [UX]
+   - **What**: Replace the unified docked panel's "Playlist" section with a dedicated "Next Queue" view, and promote "History" to a searchable archive with skip/replay buttons. Add a user preference to show/hide sections.
+   - **Why**: "Playlist" and "Queue" connotations confuse users; History is underused due to lack of direct access controls.
+   - **How**: Add combo-box to toggle between simplified/compact modes, redesign  scripts for dedicated views, and evaluate merging History with the Search sidebar.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Awaiting user experience feedback from v0.8.5 Lumina-Docked HUD cohort; depends on v0.9 project cycle.
+
+4. **Daily Audio Cache Sweep Scheduler** — Priority 75% (Medium value) [Maintenance]
+   - **What**: Add a lightweight daily background thread in  that runs  at midnight or after each synthesis completion, respecting .
+   - **Why**: Ensures the cache cap is enforced even if the user never manually triggers pruning, preventing silent overflow in long-running sessions.
+   - **How**: Use  or  with daemon uptime tracking to trigger sweeps daily or after significant cache growth (>10% over cap).
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Initial cache cap landed first; automatic sweep adds robustness for power users who never touch the slider.
+
+5. **Visual Guide for Subtitle Modes** — Priority 75% (Medium value) [Professionalism]
+   - **What**: Add inline tooltips and a 3-panel live preview mockup in the Settings Studio Subtitles page, showing "once selected", "as long as turned on", and "only for selected text" behaviors.
+   - **Why**: Users often misunderstand the modes; visual clarity reduces support questions.
+   - **How**: Render a small static mockup in  and connect it to the combobox selection.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Modes functional; visual affordances to be added when the Settings Studio revs for the next NVIDIA/AMD driver config.
+
+6. **CI Verification that Process Identity Matches /proc/self/comm** — Priority 78% (High value) [Best practices]
+   - **What**: Add a pytest test that spawns the tts-daemon and verifies `ps` output shows `tts-daemon` rather than `python3`.
+   - **Why**: Prevents regressions if `/proc/self/comm` writes are accidentally removed or if the daemon runs in a context where comm cannot be modified.
+   - **How**: Write a test in `tests/` that starts the daemon via `subprocess.Popen`, waits briefly, then asserts `subprocess.run(["ps", "-o", "comm", "-p", str(proc.pid)], capture_output=True).stdout` contains `tts-daemon`.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Identity feature just landed; test scaffolding can be added once the CI matrix is stable.
+
+7. **PNG Fallback Icon for Low-Resolution Desktops** — Priority 72% (High value) [Professionalism]
+   - **What**: Generate a 48×48 PNG version of `assets/speak-aloud.svg` and install it to `~/.local/share/icons/hicolor/48x48/apps/speak-aloud.png` so the taskbar shows a raster fallback on systems that don't scale SVGs well.
+   - **Why**: Ensures the icon remains crisp on displays without SVG support or with explicit PNG-only icon themes; avoids missing-icon boxes in Cinnamon/KDE taskbars.
+   - **How**: Use `inkscape` or `cairosvg` in `install.sh` step 5 to rasterize `speak-aloud.svg` to `speak-aloud.png` at 48px, then copy to the hicolor 48×48 directory.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: SVG is the primary format; PNG generation can follow once the SVG is finalized and approved.

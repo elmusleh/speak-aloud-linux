@@ -57,6 +57,7 @@ from tts_text_processor import (
 from tts_synth_worker import start_synth_server_thread
 from tts_ducking import AudioDucker
 from tts_mpris import MPRISServer
+from desktop_identity import set_process_name
 
 ensure_runtime_symlinks()
 RUNTIME_DIR = get_runtime_dir()
@@ -576,6 +577,9 @@ class QtTTSDaemon:
         self._lock_fd = _acquire_lock(self.log)
         self.log.info('QtTTSDaemon started (PID %d, runtime=%s)', os.getpid(), RUNTIME_DIR)
 
+        # Show a clear, recognisable name in process lists instead of "python3".
+        set_process_name('tts-daemon')
+
         # Start persistent async edge_tts synthesis worker thread on synth.sock
         self.synth_thread = start_synth_server_thread()
         self.log.info('AsyncSynthServer started on UNIX socket')
@@ -583,6 +587,21 @@ class QtTTSDaemon:
         self.app = QApplication(sys.argv)
         self.app.setQuitOnLastWindowClosed(False)
         self.app.setApplicationName('Speak a Loud')
+        self.app.setApplicationDisplayName('Speak a Loud')
+        self.app.setDesktopFileName('speak-aloud')
+        # Give Qt windows the Speak a Loud icon (taskbar / window lists).
+        try:
+            from PyQt6.QtGui import QIcon
+
+            icon = QIcon.fromTheme('speak-aloud')
+            if icon.isNull():
+                _fallback = os.path.join(SCRIPT_DIR, 'assets', 'speak-aloud.svg')
+                if os.path.isfile(_fallback):
+                    icon = QIcon(_fallback)
+            if not icon.isNull():
+                self.app.setWindowIcon(icon)
+        except Exception:
+            pass
 
         self._state = 'IDLE'
         self._listener = None

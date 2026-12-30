@@ -2745,6 +2745,7 @@ class QueueManagerWindow(QWidget):
 
     def __init__(self):
         super().__init__(None)
+        self.setWindowTitle('Speak a Loud — Queue & History')
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -3619,6 +3620,7 @@ class SubtitlesWindow(QWidget):
         super().__init__(None)
         self.controller = controller
         self.config_dir = config_dir or CONFIG_DIR
+        self.setWindowTitle('Speak a Loud — Subtitles')
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -3945,8 +3947,8 @@ class SubtitlesWindow(QWidget):
                 self.move(event.globalPosition().toPoint() - self._drag_sub_offset)
                 event.accept()
                 return
-            edges = detect_resize_edges(self, event.pos(), margin=14)
-            self.setCursor(QCursor(cursor_for_edges(edges & (Qt.Edge.LeftEdge | Qt.Edge.RightEdge))))
+            # Always show arrow cursor - no resize hints on hover
+            self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
@@ -4282,6 +4284,8 @@ class LiveTranscriptWindow(QWidget):
         self.setMinimumHeight(200)
         self.setMaximumHeight(900)
         self.resize(400, 320)
+
+        self.setWindowTitle('Speak a Loud — Live Transcript')
 
         self._dragging = False
         self._drag_offset = QPoint(0, 0)
@@ -4841,6 +4845,7 @@ class IdleCornerOrb(QWidget):
 
     def __init__(self, corner: str = 'bottom_left', theme: str = 'dark'):
         super().__init__(None)
+        self.setWindowTitle('Speak a Loud')
         self.corner: str = corner if corner in self.VALID_CORNERS else 'bottom_left'
         self._theme: str = theme
         self._hovered: bool = False
@@ -5000,6 +5005,7 @@ class FloatingPlayerWindow(QWidget):
         self.controller = controller
         self.queue_window = queue_window
         self.config_dir = config_dir or CONFIG_DIR
+        self.setWindowTitle('Speak a Loud')
         self.user_dismissed_session: str = ''
         self._spin_angle: int = 0
         self._chunks_completed_at: float = 0.0
@@ -5147,9 +5153,9 @@ class FloatingPlayerWindow(QWidget):
         # Speed Pill Button (0.75x .. 2.0x) - Left of controls
         self.btn_speed = QPushButton(f'{self.controller.speed:g}x')
         self.btn_speed.setObjectName('speedPill')
-        self.btn_speed.setToolTip('Playback Speed (click to cycle, scroll to adjust, right-click for menu)')
+        self.btn_speed.setToolTip('Playback Speed (click to adjust, scroll to change, right-click for menu)')
         self.btn_speed.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.btn_speed.clicked.connect(self._cycle_speed)
+        self.btn_speed.clicked.connect(self._show_speed_menu)
         self.btn_speed.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.btn_speed.customContextMenuRequested.connect(self._show_speed_menu)
         self.btn_speed.wheelEvent = self._on_speed_wheel

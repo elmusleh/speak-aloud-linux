@@ -126,12 +126,15 @@ echo ""
 echo -e "${BOLD}[5/7] Adding to app menu and systemd user service...${RESET}"
 DESKTOP_FILE="$HOME/.local/share/applications/speak-aloud.desktop"
 mkdir -p "$HOME/.local/share/applications"
+mkdir -p "$HOME/.local/share/icons/hicolor/scalable/apps"
+cp "$SCRIPT_DIR/assets/speak-aloud.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/speak-aloud.svg"
 cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Name=Speak a Loud
 Comment=Text-to-Speech settings
 Exec=bash $SCRIPT_DIR/tts-settings.sh
-Icon=audio-speakers
+Icon=speak-aloud
+StartupWMClass=Speak a Loud
 Type=Application
 Terminal=false
 Categories=AudioVideo;Audio;Utility;
