@@ -3911,18 +3911,17 @@ def test_daemon_process_identity():
     import sys
     import time
 
+    # Ensure runtime directory exists (daemon creates it, but needs it to acquire lock)
+    from tts_text_processor import get_runtime_dir
+    runtime_dir = get_runtime_dir()
+    os.makedirs(runtime_dir, mode=0o700, exist_ok=True)
+
     # Clean any stale lock file so the daemon can acquire the lock and start
-    lock_path = os.path.join(
-        os.environ.get('XDG_RUNTIME_DIR', '/tmp'),
-        'speak-aloud-daemon.lock'
-    )
-    # Also check the default cache location
-    cache_lock = os.path.join(os.path.expanduser('~'), '.cache', 'speak-aloud', 'daemon.lock')
-    for stale in [lock_path, cache_lock]:
-        try:
-            os.remove(stale)
-        except FileNotFoundError:
-            pass
+    lock_path = os.path.join(runtime_dir, 'daemon.lock')
+    try:
+        os.remove(lock_path)
+    except FileNotFoundError:
+        pass
 
     # Spawn the daemon subprocess
     proc = subprocess.Popen(
