@@ -6178,6 +6178,9 @@ class FloatingPlayerWindow(QWidget):
             self.controller.set_speed(new_spd)
             eff = round(new_spd * getattr(self.controller, 'active_rate_mult', 1.0), 2)
             self.btn_speed.setText(f"{eff:g}x")
+            # Update chevron pill text
+            tip = f'Playback Speed: {eff:g}x (click to adjust, scroll +/-0.05x, right-click for menu)'
+            self.btn_speed.setToolTip(tip + ' ▼')
             self._refresh_duration_label(speed=self.controller.speed)
             event.accept()
             return
@@ -6781,12 +6784,11 @@ class FloatingPlayerWindow(QWidget):
             act.triggered.connect(lambda _, spd=s: (
                 self.controller.set_speed(spd),
                 self.btn_speed.setText(f"{spd:g}x"),
+                self.btn_speed.setToolTip(f'Playback Speed: {spd:g}x (click to adjust, scroll +/-0.05x) ▼'),
                 self._refresh_duration_label(speed=self.controller.speed),
             ))
 
         menu.addSeparator()
-        tune_act = menu.addAction("Configure Per-Language Rates in Settings…")
-        tune_act.triggered.connect(self._on_open_settings)
 
         # If called from a left-click (pos is None), center the menu on the button.
         # If called from a right-click (pos is provided), show at the cursor position.
