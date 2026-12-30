@@ -215,9 +215,10 @@ class LibMPVEngine:
                     if cb is not None and prop_name:
                         try:
                             cb(prop_name)
-                        except Exception:
-                            pass
-            except Exception:
+                        except Exception as exc:
+                            logger.warning('libmpv property callback failed (%s): %s', prop_name, exc)
+            except Exception as exc:
+                logger.warning('libmpv event loop exited on error: %s', exc)
                 break
 
     def _mpv_cmd(self, args: List[str]) -> int:
@@ -491,8 +492,8 @@ class LibMPVIPCServer:
                         if isinstance(req, dict) and 'request_id' in req:
                             resp['request_id'] = req['request_id']
                     conn.sendall((json.dumps(resp, separators=(',', ':')) + '\n').encode('utf-8'))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug('libmpv IPC client connection closed with error: %s', exc)
         finally:
             try:
                 conn.close()

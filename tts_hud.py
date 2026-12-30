@@ -1786,8 +1786,8 @@ class MPVTimelineController:
                         self.session_id, self.total_chunks, self.speed,
                         'yes' if self._is_speed_locked() else 'no',
                     )
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger('tts-hud').debug('Manifest load error: %s', exc)
 
         # Update per-chunk status and accurately measured audio durations (cached in memory + .dur)
         completed_count = 0
@@ -2514,6 +2514,10 @@ class MPVTimelineController:
         if self.is_at_end:
             self.replay()
             return
+        logging.getLogger('tts-hud').info(
+            'toggle_pause() sid=%s is_paused=%s is_at_end=%s inprocess=%s',
+            self.session_id, self.is_paused, self.is_at_end, self._inprocess_engine is not None,
+        )
         cur_paused = None
         if self._inprocess_engine is not None:
             if int(self.mpv_get('playlist-count', 0) or 0) > 0:
@@ -2526,6 +2530,9 @@ class MPVTimelineController:
                 cur_paused = self.mpv_get('pause', None, timeout=0.35)
         if cur_paused is None:
             seg, off = self._target_segment_and_offset(self.current_time)
+            logging.getLogger('tts-hud').info(
+                'toggle_pause() relaunching from workdir seg=%d offset=%.2fs', seg, off,
+            )
             self._relaunch_from_workdir(start_seg=seg, start_offset=off)
             return
         self.mpv_command(['cycle', 'pause'], timeout=0.25)
@@ -2729,8 +2736,8 @@ class MPVTimelineController:
             elif target_lang in ('en', 'ar', 'de'):
                 st[f'speed_{target_lang}'] = f'{self.speed}'
             store.save(st)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger('tts-hud').warning('Failed persisting speed %gx to settings store: %s', self.speed, exc)
         if self._inprocess_engine is not None or os.path.exists(MPV_SOCKET):
             self.mpv_set('speed', self.speed)
 

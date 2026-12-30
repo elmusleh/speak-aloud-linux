@@ -2,6 +2,12 @@
 
 ## 2026-12-30
 
+- **Observability Suite: Copy Debug Snapshot, `speak-aloud logs`, Live `log_level` Toggle & Global Crash Hooks (`tts_text_processor.py`, `tts-settings.py`, `tts-daemon.py`, `tts_hud.py`, `tts_libmpv.py`, `speak_aloud_cli.py`, `LOGGING.md`, `tests/test_tts_suite.py`)**:
+  - **One-click `Copy Debug Snapshot` (`tts_text_processor.py`, `tts-settings.py`)**: Added `collect_debug_snapshot()` and a **Copy Debug Snapshot** button in Settings Studio (`Audio & System → Advanced`) copying a metadata-only bundle (doctor audit, active audio instances, and recent `daemon.log` + `speak-debug.log` lines) to clipboard.
+  - **Upgraded `speak-aloud logs` CLI (`speak_aloud_cli.py`)**: Supports `--source all|daemon|speak|journal`, `-n/--lines/--tail`, and `-f/--follow` directly on `daemon.log` and `speak-debug.log`.
+  - **Live `log_level` toggle (`tts_text_processor.py`, `tts-settings.py`, `tts-daemon.py`)**: Added `log_level` (`DEBUG`/`INFO`) to `TTSSettingsStore`, Settings Studio, and live `reload-settings` handling.
+  - **Crash hooks & error tracing (`tts-daemon.py`, `tts_hud.py`, `tts_libmpv.py`)**: Installed `sys.excepthook` and `threading.excepthook` in `tts-daemon.py`, replaced silent `except Exception: pass` blocks in hot playback/IPC paths with structured logs, and logged HUD IPC commands and tray callbacks with exception tracebacks.
+
 - **Structured Forensic Logging, EOF Watchdog, Stale-Code Tray Hint & Full Test Data Isolation (`tts-daemon.py`, `tts_libmpv.py`, `tts_hud.py`, `speak.sh`, `tests/conftest.py`, `LOGGING.md`, `ARCHITECTURE.md`, `tests/test_tts_suite.py`)**:
   - **Unified rotating forensic logging (`tts-daemon.py`, `tts_libmpv.py`, `tts_hud.py`, `speak.sh`)**: Routed `tts-daemon`, `tts-hud`, `tts-libmpv`, `tts-synth`, and `tts-mpris` into `daemon.log` (2 MB × 3 backups, `0600`, millisecond timestamps + logger + PID); added startup config snapshot, `SO_PEERCRED` peer PID + `/proc/<pid>/comm` attribution on every `mpv.sock` mutation (`speed`, `pause`, `load_session`, `stop`, stale `loadfile` rejections), controller lifecycle/speed-drift logs, and 1 MB backup rotation + speed-resolution/EOF logs in `speak-debug.log` (strictly metadata-only, zero spoken text or secrets).
   - **Watchdog auto-resume (`tts_hud.py`)**: Automatically nudges `playlist-next` + `pause=False` (and logs a warning) if `mpv` ever stalls paused at EOF on a non-final track while queued tracks exist ahead.

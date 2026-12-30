@@ -1204,6 +1204,7 @@ class TTSSettingsStore:
         'battery_saver': 'yes',
         'ocr_restore_punctuation': 'yes',
         'speed_pitch_compensation': 'yes',
+        'log_level': 'DEBUG',
         'hud_haptic_feedback': 'yes',
         'hud_view_mode': 'compact',
         'hud_btn_cc': 'yes',
@@ -1381,6 +1382,11 @@ class TTSSettingsStore:
             'battery_saver': _norm_yes_no(src.get('battery_saver'), True),
             'ocr_restore_punctuation': _norm_yes_no(src.get('ocr_restore_punctuation'), True),
             'speed_pitch_compensation': _norm_yes_no(src.get('speed_pitch_compensation'), True),
+            'log_level': (
+                _sanitize_str(src.get('log_level'), 10, 'DEBUG').upper()
+                if _sanitize_str(src.get('log_level'), 10, 'DEBUG').upper() in ('DEBUG', 'INFO')
+                else 'DEBUG'
+            ),
         }
         return validated
 
@@ -2122,6 +2128,63 @@ def list_active_tts_audio_instances(runtime_dir: Optional[str] = None) -> List[D
         pass
 
     return instances
+
+
+def collect_debug_snapshot(
+    tail_lines: int = 60,
+    config_dir: Optional[str] = None,
+    runtime_dir: Optional[str] = None,
+    log_dir: Optional[str] = None,
+) -> str:
+    """Build a paste-ready, metadata-only forensic debug bundle (doctor + instances + recent logs)."""
+    cdir = config_dir or CONFIG_DIR
+    rdir = runtime_dir or get_runtime_dir()
+    ldir = log_dir or os.path.join(
+        os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'),
+        'speak-aloud',
+    )
+    n = max(10, min(500, int(tail_lines or 60)))
+
+    def _tail_file(path: str, limit: int) -> str:
+        if not os.path.isfile(path):
+            return f'(not found: {path})'
+        try:
+            with open(path, 'r', encoding='utf-8', errors='replace') as fh:
+                lines = fh.readlines()
+            if not lines:
+                return '(empty)'
+            return ''.join(lines[-limit:]).rstrip('\n')
+        except OSError as exc:
+            return f'(unreadable: {exc})'
+
+    parts: List[str] = [
+        f'=== Speak a Loud Debug Snapshot ({datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}) ===',
+        '',
+        format_doctor_report(run_doctor_audit(fix=False, config_dir=cdir, runtime_dir=rdir)),
+        '',
+        '=== Active Audio Instances ===',
+    ]
+    try:
+        insts = list_active_tts_audio_instances(rdir)
+        if insts:
+            for item in insts:
+                parts.append(f"  - {item['label']}")
+        else:
+            parts.append('  (none running)')
+    except Exception as exc:
+        parts.append(f'  (error listing instances: {exc})')
+
+    daemon_log = os.path.join(ldir, 'daemon.log')
+    speak_log = os.path.join(rdir, 'speak-debug.log')
+    parts.extend([
+        '',
+        f'=== daemon.log (last {n} lines) ===',
+        _tail_file(daemon_log, n),
+        '',
+        f'=== speak-debug.log (last {n} lines) ===',
+        _tail_file(speak_log, n),
+    ])
+    return '\n'.join(parts)
 
 
 def format_doctor_report(audit: Dict[str, Any]) -> str:

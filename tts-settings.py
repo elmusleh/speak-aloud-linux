@@ -1888,6 +1888,15 @@ class TTSSettingsWindow(QWidget):
         self.chk_encrypt_cache = QCheckBox()
         c_sys.add_row('Encrypt Audio Cache', 'Protect cached MP3 segments on disk with AES-256 encryption.', self.chk_encrypt_cache)
 
+        self.cb_log_level = self._make_combo(180, 220)
+        self.cb_log_level.addItem('Verbose (DEBUG)', 'DEBUG')
+        self.cb_log_level.addItem('Standard (INFO)', 'INFO')
+        c_sys.add_row(
+            'Diagnostic Log Level',
+            'Control detail written to daemon.log (metadata only, never logs spoken text).',
+            self.cb_log_level,
+        )
+
         cache_ctrl = QWidget()
         cache_ctrl.setObjectName('controlGroup')
         cache_hl = QHBoxLayout(cache_ctrl)
@@ -1921,9 +1930,17 @@ class TTSSettingsWindow(QWidget):
         btn_diag.clicked.connect(self._run_diagnostics)
         self._register_icon_btn(btn_diag, 'activity', 13)
 
+        btn_snap = QPushButton('Copy Debug Snapshot')
+        btn_snap.setObjectName('secondaryBtn')
+        btn_snap.setToolTip('Copy doctor audit, active audio instances, and recent metadata-only logs to clipboard')
+        btn_snap.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_snap.clicked.connect(self._copy_debug_snapshot)
+        self._register_icon_btn(btn_snap, 'copy', 13)
+
         tools_hl.addWidget(btn_md)
         tools_hl.addWidget(btn_diag)
-        c_sys.add_row('History and Diagnostics', 'Export spoken reading logs (.md/.csv) or inspect system health.', tools_ctrl)
+        tools_hl.addWidget(btn_snap)
+        c_sys.add_row('History and Diagnostics', 'Export reading logs, inspect system health, or copy a debug snapshot.', tools_ctrl)
 
     # ── Navigation, Progressive Disclosure & Instant Search ───────────────────
 
@@ -2240,8 +2257,22 @@ class TTSSettingsWindow(QWidget):
                 self._set_feedback('No spoken history to export yet.', 'neutral')
 
     def _run_diagnostics(self):
-        report = generate_system_diagnostics()
-        QMessageBox.information(self, 'Speak a Loud — System Health', str(report)[:3000])
+        try:
+            report = generate_system_diagnostics()
+            QMessageBox.information(self, 'Speak a Loud — System Health', str(report)[:3000])
+        except Exception as exc:
+            self._set_feedback(f'Diagnostics failed: {exc}', 'error')
+
+    def _copy_debug_snapshot(self):
+        try:
+            from tts_text_processor import collect_debug_snapshot
+            snap = collect_debug_snapshot(tail_lines=60, config_dir=CONFIG_DIR)
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(snap)
+            self._set_feedback('Copied metadata-only debug snapshot to clipboard.', 'ok')
+        except Exception as exc:
+            self._set_feedback(f'Could not build debug snapshot: {exc}', 'error')
 
     def _set_combo_by_data(self, cb: QComboBox, val: str):
         idx = cb.findData(val)
@@ -2347,6 +2378,7 @@ class TTSSettingsWindow(QWidget):
         self._set_combo_by_data(self.cb_trans_to, st.get('translate_to', 'en'))
         self._set_combo_by_data(self.cb_trans_prov, st.get('translate_provider', 'google'))
         self.chk_encrypt_cache.setChecked(st.get('encrypt_audio_cache', 'no') == 'yes')
+        self._set_combo_by_data(self.cb_log_level, str(st.get('log_level', 'DEBUG')).upper())
         self._refresh_cache_label()
 
         # Max output volume cap
@@ -2493,6 +2525,7 @@ class TTSSettingsWindow(QWidget):
             'translate_to': self.cb_trans_to.currentData() or 'en',
             'translate_provider': self.cb_trans_prov.currentData() or 'google',
             'encrypt_audio_cache': 'yes' if self.chk_encrypt_cache.isChecked() else 'no',
+            'log_level': self.cb_log_level.currentData() or 'DEBUG',
         }
         if speed_lock_on:
             payload['speed_en'] = spd_str

@@ -4232,6 +4232,44 @@ def test_stop_writes_interrupt_before_engine_stop_and_ipc_marker_guard(tmp_path,
     assert ['set_property', 'pause', False] in nudged
 
 
+def test_debug_snapshot_log_level_and_cli_logs(tmp_path):
+    """Verify log_level schema validation, collect_debug_snapshot(), and speak-aloud logs CLI."""
+    import os
+    import subprocess
+    import sys
+    from tts_text_processor import TTSSettingsStore, collect_debug_snapshot
+
+    cfg_dir = tmp_path / 'cfg_log'
+    live_rdir = tmp_path / 'live_run'
+    log_dir = tmp_path / 'logs_snap'
+    cfg_dir.mkdir(exist_ok=True)
+    live_rdir.mkdir(mode=0o700, exist_ok=True)
+    log_dir.mkdir(exist_ok=True)
+
+    st_store = TTSSettingsStore(config_dir=str(cfg_dir))
+    assert st_store.save({'log_level': 'INFO'})['log_level'] == 'INFO'
+    assert st_store.save({'log_level': 'BOGUS'})['log_level'] == 'DEBUG'
+    (log_dir / 'daemon.log').write_text('2026-12-30 19:00:00 [INFO] test daemon line\n', encoding='utf-8')
+    (live_rdir / 'speak-debug.log').write_text('[19:00:00.000] [pid=1] test speak line\n', encoding='utf-8')
+
+    snap = collect_debug_snapshot(
+        tail_lines=20,
+        config_dir=str(cfg_dir),
+        runtime_dir=str(live_rdir),
+        log_dir=str(log_dir),
+    )
+    assert 'Speak a Loud Debug Snapshot' in snap
+    assert 'test daemon line' in snap
+    assert 'test speak line' in snap
+
+    cli_res = subprocess.run(
+        [sys.executable, os.path.join(SCRIPT_DIR, 'speak_aloud_cli.py'), 'logs', '--tail', '5', '--source', 'daemon'],
+        capture_output=True, text=True, check=False,
+    )
+    assert cli_res.returncode == 0
+    assert '=== daemon.log' in cli_res.stdout
+
+
 def test_settings_process_identity():
     """CI test: verify tts-settings launcher process identity matches /proc/self/comm."""
     import os

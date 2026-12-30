@@ -1604,19 +1604,55 @@ def _cmd_services(args: argparse.Namespace) -> int:
 
 
 def _cmd_logs(args: argparse.Namespace) -> int:
-    exe = shutil.which("journalctl")
-    if not exe:
-        print("Error: journalctl not found on this system.", file=sys.stderr)
-        return 1
     lines = max(1, int(args.lines))
-    cmd = [exe, "--user", "-u", DAEMON_UNIT, "-n", str(lines), "--no-pager"]
+    source = getattr(args, "source", "all") or "all"
+    data_dir = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "speak-aloud"
+    daemon_log = data_dir / "daemon.log"
+    speak_log = Path(get_runtime_dir()) / "speak-debug.log"
+
+    if source == "journal":
+        exe = shutil.which("journalctl")
+        if not exe:
+            print("Error: journalctl not found on this system.", file=sys.stderr)
+            return 1
+        cmd = [exe, "--user", "-u", DAEMON_UNIT, "-n", str(lines), "--no-pager"]
+        if args.follow:
+            cmd.append("-f")
+        try:
+            res = subprocess.run(cmd, check=False)
+            return int(res.returncode)
+        except KeyboardInterrupt:
+            return 0
+
+    targets: list[tuple[str, Path]] = []
+    if source in ("all", "daemon"):
+        targets.append(("daemon.log", daemon_log))
+    if source in ("all", "speak"):
+        targets.append(("speak-debug.log", speak_log))
+
     if args.follow:
-        cmd.append("-f")
-    try:
-        res = subprocess.run(cmd, check=False)
-        return int(res.returncode)
-    except KeyboardInterrupt:
-        return 0
+        existing = [str(p) for _, p in targets if p.is_file()]
+        if not existing:
+            print("No log files exist yet. Start Speak a Loud first.", file=sys.stderr)
+            return 1
+        try:
+            res = subprocess.run(["tail", "-n", str(lines), "-f", *existing], check=False)
+            return int(res.returncode)
+        except KeyboardInterrupt:
+            return 0
+
+    for label, path in targets:
+        print(f"=== {label} ({path}) ===")
+        if not path.is_file():
+            print("  (not found)")
+            continue
+        try:
+            content = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            for ln in content[-lines:]:
+                print(ln)
+        except OSError as exc:
+            print(f"  (unreadable: {exc})")
+    return 0
 
 
 def _doctor_fix_hint(chk: dict[str, str]) -> str:
@@ -1887,9 +1923,10 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     p_svc.add_argument("svc_action", nargs="?", choices=("status", "start", "stop", "restart"), default="status")
     p_svc.set_defaults(func=_cmd_services)
 
-    p_logs = register("logs", help="View daemon logs from systemd user journal")
-    p_logs.add_argument("-n", "--lines", type=int, default=40, help="Number of log lines to display")
+    p_logs = register("logs", help="View or stream daemon.log and speak-debug.log")
+    p_logs.add_argument("-n", "--lines", "--tail", dest="lines", type=int, default=40, help="Number of log lines to display")
     p_logs.add_argument("-f", "--follow", action="store_true", help="Stream live logs")
+    p_logs.add_argument("--source", choices=("all", "daemon", "speak", "journal"), default="all", help="Which log source to read")
     p_logs.set_defaults(func=_cmd_logs)
 
     p_doc = register("doctor", help="Run health, socket, permissions, and audio audit")

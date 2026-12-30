@@ -41,18 +41,27 @@ Speak a Loud writes bounded, rotating, metadata-only logs across its daemon, in-
 ## Quick Triage Commands
 
 ```bash
-# 1. Inspect recent daemon + engine + HUD events
-tail -n 80 ~/.local/share/speak-aloud/daemon.log
+# 1. View both daemon.log and speak-debug.log in one command
+python3 speak_aloud_cli.py logs --tail 60
 
-# 2. Trace every speed change and its exact caller / peer PID
+# 2. Stream live logs while reproducing an issue
+python3 speak_aloud_cli.py logs --follow
+
+# 3. Filter to one source (daemon, speak, or systemd journal)
+python3 speak_aloud_cli.py logs --source daemon --tail 80
+
+# 4. Trace every speed change and its exact caller / peer PID
 grep -E "Speed|set_property speed|load_session" ~/.local/share/speak-aloud/daemon.log
 
-# 3. Inspect recent speak.sh pipeline launches, appends, and EOF exits
-tail -n 80 "$XDG_RUNTIME_DIR/speak-aloud-$(id -u)/speak-debug.log"
-
-# 4. Run full health & config consistency check
+# 5. Run full health & config consistency check
 python3 speak_aloud_cli.py doctor
 ```
+
+## GUI Controls & Crash Capture
+
+- **Copy Debug Snapshot**: In **Settings Studio → Audio & System → Advanced Settings → History and Diagnostics**, click **Copy Debug Snapshot** to copy a metadata-only bundle (doctor audit + active audio instances + last 60 lines of `daemon.log` and `speak-debug.log`) directly to your clipboard.
+- **Diagnostic Log Level**: Toggle between **Verbose (`DEBUG`)** and **Standard (`INFO`)** in the same card; applies live immediately on Save & Apply without restarting the daemon.
+- **Uncaught Exception Hooks**: `tts-daemon.py` installs `sys.excepthook` and `threading.excepthook` so any unexpected main-thread or background-thread crash is written with a full traceback to `daemon.log`.
 
 ## Pytest Isolation
 

@@ -168,6 +168,17 @@ def sd_notify(state: str) -> bool:
         return False
 
 
+def _apply_log_level(level_name: str) -> str:
+    """Dynamically set log level ('DEBUG' or 'INFO') across all Speak a Loud component loggers."""
+    norm = str(level_name or 'DEBUG').strip().upper()
+    if norm not in ('DEBUG', 'INFO'):
+        norm = 'DEBUG'
+    lvl = getattr(logging, norm, logging.DEBUG)
+    for comp_name in ('tts-daemon', 'tts-hud', 'tts-libmpv', 'tts-synth', 'tts-mpris'):
+        logging.getLogger(comp_name).setLevel(lvl)
+    return norm
+
+
 def _setup_logging():
     os.makedirs(LOG_DIR, mode=0o700, exist_ok=True)
     fmt = logging.Formatter(
@@ -198,6 +209,31 @@ def _setup_logging():
             if not comp_log.handlers:
                 comp_log.addHandler(fh)
                 comp_log.addHandler(ch)
+
+        # Capture any uncaught main-thread or background-thread crash into daemon.log
+        _orig_excepthook = sys.excepthook
+
+        def _log_uncaught(exc_type, exc_value, exc_tb):
+            if issubclass(exc_type, KeyboardInterrupt):
+                _orig_excepthook(exc_type, exc_value, exc_tb)
+                return
+            logger.critical('Uncaught exception in main thread', exc_info=(exc_type, exc_value, exc_tb))
+            _orig_excepthook(exc_type, exc_value, exc_tb)
+
+        sys.excepthook = _log_uncaught
+
+        if hasattr(threading, 'excepthook'):
+            _orig_thread_hook = threading.excepthook
+
+            def _log_thread_uncaught(args):
+                logger.critical(
+                    'Uncaught exception in thread %s',
+                    getattr(args.thread, 'name', 'unknown'),
+                    exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+                )
+                _orig_thread_hook(args)
+
+            threading.excepthook = _log_thread_uncaught
     return logger
 
 
@@ -599,15 +635,16 @@ class QtTTSDaemon:
         )
         try:
             _st_boot = TTSSettingsStore(config_dir=CONFIG_DIR).load()
+            _applied_lvl = _apply_log_level(_st_boot.get('log_level', 'DEBUG'))
             self.log.info(
-                'Startup config snapshot: global_speed=%s speed_lock=%s speed_en=%s speed_de=%s speed_ar=%s en_engine=%s rates=(en=%s,de=%s,ar=%s)',
+                'Startup config snapshot: global_speed=%s speed_lock=%s speed_en=%s speed_de=%s speed_ar=%s en_engine=%s log_level=%s rates=(en=%s,de=%s,ar=%s)',
                 _st_boot.get('global_speed'), _st_boot.get('speed_lock'),
                 _st_boot.get('speed_en'), _st_boot.get('speed_de'), _st_boot.get('speed_ar'),
-                _st_boot.get('en_engine'),
+                _st_boot.get('en_engine'), _applied_lvl,
                 _st_boot.get('rate_en'), _st_boot.get('rate_de'), _st_boot.get('rate_ar'),
             )
         except Exception as exc:
-            self.log.debug('Startup config snapshot failed: %s', exc)
+            self.log.warning('Startup config snapshot failed: %s', exc)
 
         # Show a clear, recognisable name in process lists instead of "python3".
         set_process_name('tts-daemon')
@@ -1350,18 +1387,25 @@ class QtTTSDaemon:
     def _on_speed_selected(self, speed: float):
         if getattr(self, '_syncing_menu', False):
             return
-        self.controller.set_speed(speed, source='tray_menu')
-        if hasattr(self.player_window, 'btn_speed'):
-            self.player_window.btn_speed.setText(_format_speed_label(speed))
-        if hasattr(self.player_window, '_refresh_duration_label'):
-            self.player_window._refresh_duration_label(speed=self.controller.speed)
-        self._sync_tray_menu(force=True)
+        try:
+            self.controller.set_speed(speed, source='tray_menu')
+            if hasattr(self.player_window, 'btn_speed'):
+                self.player_window.btn_speed.setText(_format_speed_label(speed))
+            if hasattr(self.player_window, '_refresh_duration_label'):
+                self.player_window._refresh_duration_label(speed=self.controller.speed)
+            self._sync_tray_menu(force=True)
+        except Exception as exc:
+            self.log.error('Tray speed selection failed (%s): %s', speed, exc, exc_info=True)
 
     def _on_workflow_mode_selected(self, mode: str):
         if getattr(self, '_syncing_menu', False):
             return
-        self.player_window.set_workflow_mode(mode)
-        self._sync_tray_menu(force=True)
+        try:
+            self.log.info('Workflow mode selected: %s', mode)
+            self.player_window.set_workflow_mode(mode)
+            self._sync_tray_menu(force=True)
+        except Exception as exc:
+            self.log.error('Workflow mode change failed (%s): %s', mode, exc, exc_info=True)
 
     def _open_file_or_url_from_tray(self):
         self.player_window._on_open_file_or_url()
@@ -1394,6 +1438,7 @@ class QtTTSDaemon:
     def _on_hud_command(self, raw_action: str):
         """Dispatch HUD control actions received over $RUNTIME_DIR/hud.sock on the Qt main thread."""
         action = (raw_action or '').strip().lower()
+        self.log.info('HUD IPC command received: action=%s', action or '(empty)')
         self.log.info('HUD IPC action: %s', action)
         if action in ('toggle_edge_peek', 'toggle-edge-peek', 'peek'):
             if not self.player_window.isVisible():
@@ -1463,9 +1508,11 @@ class QtTTSDaemon:
                 self._voice_cache_time = 0.0
                 invalidate_theme_cache()
                 self.player_window.apply_button_settings()
-                # Push updated global_speed live to the active controller/mpv engine
+                # Push updated global_speed & log_level live to the active daemon/mpv engine
                 try:
                     st_now = TTSSettingsStore().load()
+                    new_lvl = _apply_log_level(st_now.get('log_level', 'DEBUG'))
+                    self.log.info('Settings reloaded live (log_level=%s, speed_lock=%s)', new_lvl, st_now.get('speed_lock'))
                     new_spd = round(max(0.5, min(2.5, float(st_now.get('global_speed', 1.0)))), 2)
                     prev_spd = round(float(getattr(self.controller, 'speed', 1.0) or 1.0), 2)
                     if abs(new_spd - prev_spd) > 0.01:
@@ -1480,8 +1527,8 @@ class QtTTSDaemon:
                             self.player_window.btn_speed.setText(_format_speed_label(new_spd))
                         if hasattr(self.player_window, '_refresh_duration_label'):
                             self.player_window._refresh_duration_label(speed=new_spd)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.log.warning('Failed syncing live speed/log_level on reload: %s', exc)
                 if hasattr(self.player_window, 'subtitles_window'):
                     self.player_window.subtitles_window.load_settings()
                     self.player_window.subtitles_window.reposition(anchor_pos=self.player_window.pos())
