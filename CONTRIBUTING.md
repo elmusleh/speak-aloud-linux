@@ -28,4 +28,4 @@ bash -n *.sh
 
 ### Manual Test Suite:
 1.  **Bilingual Switch:** Test with text containing both Arabic and English.
-2.  **Shortcut Sync:** Change settings in `tts-settings.sh`, then run `speak.sh` to confirm the settings persisted.
+2.  **Shortcut Sync:** Change settings in `tts-settings`, then run `speak.sh` to confirm the settings persisted.

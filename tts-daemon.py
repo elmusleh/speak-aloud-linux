@@ -1644,7 +1644,7 @@ class QtTTSDaemon:
         try:
             with open(log_path, 'a', encoding='utf-8') as log_f:
                 subprocess.Popen(
-                    ['bash', os.path.join(SCRIPT_DIR, 'tts-settings.sh')],
+                    [os.path.join(SCRIPT_DIR, 'tts-settings')],
                     stdout=subprocess.DEVNULL,
                     stderr=log_f,
                     env=get_sanitized_env(),
@@ -1652,15 +1652,15 @@ class QtTTSDaemon:
         except OSError:
             try:
                 subprocess.Popen(
-                    ['bash', os.path.join(SCRIPT_DIR, 'tts-settings.sh')],
+                    [os.path.join(SCRIPT_DIR, 'tts-settings')],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     env=get_sanitized_env(),
                 )
             except Exception as e:
-                self.log.error('Failed to launch tts-settings.sh: %s', e)
+                self.log.error('Failed to launch tts-settings: %s', e)
         except Exception as e:
-            self.log.error('Failed to launch tts-settings.sh: %s', e)
+            self.log.error('Failed to launch tts-settings: %s', e)
 
     def _on_pause(self):
         if self._state in ('PLAYING', 'PAUSED'):

@@ -1538,13 +1538,13 @@ def _cmd_config(args: argparse.Namespace) -> int:
 
 
 def _cmd_gui(args: argparse.Namespace) -> int:
-    gui_sh = SCRIPT_DIR / "tts-settings.sh"
-    if not gui_sh.is_file():
-        print(f"Error: tts-settings.sh not found at {gui_sh}", file=sys.stderr)
+    gui_launcher = SCRIPT_DIR / "tts-settings"
+    if not gui_launcher.is_file():
+        print(f"Error: tts-settings launcher not found at {gui_launcher}", file=sys.stderr)
         return 1
     try:
         subprocess.Popen(
-            ["bash", str(gui_sh)],
+            [str(gui_launcher)],
             start_new_session=True,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,

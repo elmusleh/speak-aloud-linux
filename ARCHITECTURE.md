@@ -28,5 +28,5 @@ Single-pass Python processor that:
 - **`QueueManagerWindow`**: Draggable companion window managing `queue.json` with auto-advance, loop mode, item reordering, and one-click selection queueing.
 - **Systemd User Service (`speak-aloud-daemon.service`)**: Supervises `tts-daemon.py` with `Restart=on-failure`.
 
-### 6. Settings & Studio GUI (`tts-settings.py` / `tts-settings.sh`)
-Tabbed PyQt6 dark-slate configuration studio for voices, per-language rates, live voice previews, Markdown filtering rules, pronunciation lexicon editor, translation, Quick Speak/OCR/Export bench, and cache management (with YAD fallback via `tts-settings.sh --yad`).
+### 6. Settings & Studio GUI (`tts-settings.py` / `tts-settings` launcher)
+Tabbed PyQt6 dark-slate configuration studio for voices, per-language rates, live voice previews, Markdown filtering rules, pronunciation lexicon editor, translation, Quick Speak/OCR/Export bench, and cache management (with YAD fallback via `tts-settings --yad`).

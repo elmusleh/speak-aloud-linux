@@ -7,7 +7,8 @@
   - **Speak a Loud brand icon (`assets/speak-aloud.svg`)**: New hand-crafted SVG (dark slate rounded badge, indigo→cyan speaker waves, matching the Lumina Ambient icon style), installed to `~/.local/share/icons/hicolor/scalable/apps/speak-aloud.svg` by `install.sh` and used as the Qt window icon fallback in both `tts-daemon.py` and `tts-settings.py`.
   - **Qt application identity (`tts-daemon.py`, `tts-settings.py`)**: `QApplication.setApplicationDisplayName('Speak a Loud')` + `setDesktopFileName('speak-aloud')` + `setWindowIcon()` so the taskbar, dock and window lists group and label windows correctly.
   - **Window titles (`tts_hud.py`)**: `FloatingPlayerWindow`, `QueueManagerWindow`, `SubtitlesWindow`, `LiveTranscriptWindow` and `IdleCornerOrb` now carry explicit `"Speak a Loud — …"` titles for instant recognition in window lists and `wmctrl`/`xdotool` queries.
-  - **Desktop entry (`install.sh`)**: Generated `speak-aloud.desktop` now uses `Icon=speak-aloud` (replacing generic `audio-speakers`) and adds `StartupWMClass=Speak a Loud` so Cinnamon pins the correct name+icon to every Speak a Loud window.
+  - **Desktop entry (`install.sh`)**: Generated `speak-aloud.desktop` now uses `Icon=speak-aloud` (replacing generic `audio-speakers`) and adds `StartupWMClass=Speak a Loud` so Cinnamon pins the correct name+icon to every Speak a Loud window. `Exec` now points directly at the `tts-settings` launcher (renamed from `tts-settings.sh`, with `tts-settings.sh` kept as a backwards-compat shim) so process monitors match the actual settings process against this entry instead of every `bash` process.
+  - **Window titles (`tts_hud.py`, `tts-settings.py`)**: Titles simplified to `"Queue & History"`, `"Subtitles"`, `"Live Transcript"`, `"Settings Studio"` — Qt auto-appends `— Speak a Loud` (from `setApplicationDisplayName`), so window lists no longer show duplicated `"Speak a Loud — X — Speak a Loud"` entries.
 
 ## 2026-12-29
 

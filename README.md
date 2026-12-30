@@ -94,7 +94,7 @@ chmod +x install.sh
 | **Speak Selection** | `./speak.sh` | `Super + S` |
 | **Pause / Resume** | `./speak-pause.sh` | `Super + P` |
 | **Stop Speech** | `./speak-stop.sh` | `Shift + Super + S` |
-| **TTS Settings & Studio** | `./tts-settings.sh` | `Super + T` |
+| **TTS Settings & Studio** | `./tts-settings` | `Super + T` |
 | **Add Selection to Queue** | `./speak.sh --queue` | *(Optional shortcut or `+` on HUD)* |
 
 ### CLI Examples

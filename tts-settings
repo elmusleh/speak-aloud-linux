@@ -4,9 +4,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_DIR="$HOME/.config/tts_settings"
 mkdir -p "$CONFIG_DIR"
 
-# Prefer the modern PyQt6 Studio Settings GUI unless --yad is requested
+# Prefer the modern PyQt6 Studio Settings GUI unless --yad is requested.
+# `exec -a tts-settings` makes Python start with argv[0]="tts-settings" so process
+# monitors (GNOME System Monitor, KDE, Mission Center) match this process against
+# the .desktop Exec instead of generic "python3"/"bash" and show the right name/icon.
 if [ "${1:-}" != "--yad" ] && python3 -c "import PyQt6.QtWidgets" 2>/dev/null; then
-    exec python3 "$SCRIPT_DIR/tts-settings.py" "$@"
+    exec -a tts-settings python3 "$SCRIPT_DIR/tts-settings.py" "$@"
 fi
 
 # ── Fallback: YAD settings dialog (with boolean normalization fix) ───────────

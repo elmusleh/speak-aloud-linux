@@ -36,8 +36,8 @@ Upgrade `/home/steve/dev/tts/speak-aloud-linux` to a leading-standard Linux desk
    - Draggable companion panel displaying queued items (`QueueItem { title, text }`), item count badge, Auto-scroll toggle, Loop toggle, Play Queue from beginning, Clear Queue (`trash-2`), and per-item Move Up (`chevron-up`), Move Down (`chevron-down`), Remove (`x`), and click-to-play.
    - Support `speak.sh --queue` (and tray/player button) to enqueue currently highlighted text while audio is already playing or idle.
 
-## Phase 3: Facelifted Settings GUI (`tts-settings.py` & `tts-settings.sh`)
-1. Build a modern dark-slate PyQt6 Settings window (`tts-settings.py`, launched by `tts-settings.sh` with YAD fallback):
+## Phase 3: Facelifted Settings GUI (`tts-settings.py` & `tts-settings` launcher)
+1. Build a modern dark-slate PyQt6 Settings window (`tts-settings.py`, launched by `tts-settings` with YAD fallback):
    - **Voices & Speed Tab**: Human-friendly voice dropdowns (`Christopher (US)`, `Hamed (Saudi)`, `Conrad (DE)`, expanded voice catalog in `tts-shared.json`), per-language speed sliders, default playback speed multiplier, Custom Voice override, and a live **"Test Voice"** preview button.
    - **Text & Playback Tab**: Floating Player toggle, Replay-at-end toggle, Markdown/Frontmatter/URL/Code filtering toggles (from `obsidian-edge-tts`), punctuation pause settings.
    - **Translation & Cache Tab**: Translation enable/provider/target/API key, plus live Cache stats (file count & MB used in `~/.cache/speak-aloud`) and a **"Clear Cache"** button.

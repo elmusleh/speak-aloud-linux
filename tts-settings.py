@@ -843,7 +843,7 @@ class TTSSettingsWindow(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Speak a Loud — Settings Studio')
+        self.setWindowTitle('Settings Studio')
         self.setMinimumSize(860, 620)
         self.resize(900, 650)
         self.catalog = load_shared_catalog()
@@ -2301,6 +2301,7 @@ class TTSSettingsWindow(QWidget):
             'duck_background_audio': 'yes' if self.chk_duck_audio.isChecked() else 'no',
             'duck_volume_percent': str(self.sl_duck_vol.value()),
             'max_output_volume': str(int(self.sb_max_volume.value())),
+            'global_speed': '1.0',
             'auto_pause_bluetooth': 'yes' if self.chk_auto_pause_bt.isChecked() else 'no',
             'battery_saver': 'yes' if self.chk_battery_saver.isChecked() else 'no',
             'translate_enabled': 'yes' if self.chk_translate.isChecked() else 'no',

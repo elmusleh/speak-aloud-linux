@@ -2745,7 +2745,7 @@ class QueueManagerWindow(QWidget):
 
     def __init__(self):
         super().__init__(None)
-        self.setWindowTitle('Speak a Loud — Queue & History')
+        self.setWindowTitle('Queue & History')
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint

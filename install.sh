@@ -106,6 +106,7 @@ echo -e "${BOLD}[4/7] Setting permissions...${RESET}"
 chmod +x "$SCRIPT_DIR/speak.sh"
 chmod +x "$SCRIPT_DIR/speak-pause.sh"
 chmod +x "$SCRIPT_DIR/speak-stop.sh"
+chmod +x "$SCRIPT_DIR/tts-settings"
 chmod +x "$SCRIPT_DIR/tts-settings.sh"
 chmod +x "$SCRIPT_DIR/tts-settings.py"
 chmod +x "$SCRIPT_DIR/tts-daemon.py"
@@ -132,7 +133,7 @@ cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Name=Speak a Loud
 Comment=Text-to-Speech settings
-Exec=bash $SCRIPT_DIR/tts-settings.sh
+Exec=$SCRIPT_DIR/tts-settings
 Icon=speak-aloud
 StartupWMClass=Speak a Loud
 Type=Application
@@ -228,7 +229,7 @@ if gsettings list-schemas 2>/dev/null | grep -q "org.cinnamon.desktop.keybinding
             add_or_update_shortcut "Speak Selection"    "$SCRIPT_DIR/speak.sh"            "['<Super>s']"
             add_or_update_shortcut "Pause / Resume"     "$SCRIPT_DIR/speak-pause.sh"      "['<Super>p']"
             add_or_update_shortcut "Stop Speech"        "$SCRIPT_DIR/speak-stop.sh"       "['<Shift><Super>s']"
-            add_or_update_shortcut "TTS Settings (CLI)" "$SCRIPT_DIR/tts-settings.sh"     "['<Super>t']"
+            add_or_update_shortcut "TTS Settings (CLI)" "$SCRIPT_DIR/tts-settings"     "['<Super>t']"
             SHORTCUTS_CONFIGURED=1
             echo -e "${GREEN}✓ Keyboard shortcuts configured${RESET}"
             ;;
@@ -261,7 +262,7 @@ else
     echo -e "  Speak Selection      ${YELLOW}│${RESET} $SCRIPT_DIR/speak.sh ${YELLOW}│${RESET} Super + S"
     echo -e "  Pause / Resume       ${YELLOW}│${RESET} $SCRIPT_DIR/speak-pause.sh ${YELLOW}│${RESET} Super + P"
     echo -e "  Stop Speech          ${YELLOW}│${RESET} $SCRIPT_DIR/speak-stop.sh ${YELLOW}│${RESET} Super + Shift + S"
-    echo -e "  TTS Settings (CLI)   ${YELLOW}│${RESET} $SCRIPT_DIR/tts-settings.sh ${YELLOW}│${RESET} Super + T"
+    echo -e "  TTS Settings (CLI)   ${YELLOW}│${RESET} $SCRIPT_DIR/tts-settings ${YELLOW}│${RESET} Super + T"
 fi
 echo ""
 echo -e "  ${BOLD}Quick start:${RESET}"

@@ -27,7 +27,7 @@ SHORTCUT_COMMANDS=(
     "${SCRIPT_DIR}/speak-stop.sh"
     "${SCRIPT_DIR}/speak-pause.sh"
     "${SCRIPT_DIR}/speak.sh --hud toggle-queue-mode"
-    "${SCRIPT_DIR}/tts-settings.sh"
+    "${SCRIPT_DIR}/tts-settings"
     "${SCRIPT_DIR}/speak.sh --ocr"
     "${SCRIPT_DIR}/speak.sh --hud toggle-edge-peek"
     "${SCRIPT_DIR}/speak.sh --hud dodge-corner"
@@ -140,7 +140,7 @@ print_non_cinnamon_instructions() {
     echo "  Shift+Super+S   : ${SCRIPT_DIR}/speak-stop.sh"
     echo "  Super+P         : ${SCRIPT_DIR}/speak-pause.sh"
     echo "  Super+Q         : ${SCRIPT_DIR}/speak.sh --hud toggle-queue-mode"
-    echo "  Super+T         : ${SCRIPT_DIR}/tts-settings.sh"
+    echo "  Super+T         : ${SCRIPT_DIR}/tts-settings"
     echo "  Alt+Super+O     : ${SCRIPT_DIR}/speak.sh --ocr"
     echo "  Super+H         : ${SCRIPT_DIR}/speak.sh --hud toggle-edge-peek"
     echo "  Shift+Super+D   : ${SCRIPT_DIR}/speak.sh --hud dodge-corner"
@@ -150,7 +150,7 @@ print_non_cinnamon_instructions() {
     echo "  Meta+Shift+S    : ${SCRIPT_DIR}/speak-stop.sh"
     echo "  Meta+P          : ${SCRIPT_DIR}/speak-pause.sh"
     echo "  Meta+Q          : ${SCRIPT_DIR}/speak.sh --hud toggle-queue-mode"
-    echo "  Meta+T          : ${SCRIPT_DIR}/tts-settings.sh"
+    echo "  Meta+T          : ${SCRIPT_DIR}/tts-settings"
     echo "  Meta+Alt+O      : ${SCRIPT_DIR}/speak.sh --ocr"
     echo "  Meta+H          : ${SCRIPT_DIR}/speak.sh --hud toggle-edge-peek"
     echo "  Meta+Shift+D    : ${SCRIPT_DIR}/speak.sh --hud dodge-corner"
@@ -161,7 +161,7 @@ bind = SUPER, S, exec, ${SCRIPT_DIR}/speak.sh
 bind = SUPER SHIFT, S, exec, ${SCRIPT_DIR}/speak-stop.sh
 bind = SUPER, P, exec, ${SCRIPT_DIR}/speak-pause.sh
 bind = SUPER, Q, exec, ${SCRIPT_DIR}/speak.sh --hud toggle-queue-mode
-bind = SUPER, T, exec, ${SCRIPT_DIR}/tts-settings.sh
+bind = SUPER, T, exec, ${SCRIPT_DIR}/tts-settings
 bind = SUPER ALT, O, exec, ${SCRIPT_DIR}/speak.sh --ocr
 bind = SUPER, H, exec, ${SCRIPT_DIR}/speak.sh --hud toggle-edge-peek
 bind = SUPER SHIFT, D, exec, ${SCRIPT_DIR}/speak.sh --hud dodge-corner
@@ -173,7 +173,7 @@ bindsym Mod4+s exec ${SCRIPT_DIR}/speak.sh
 bindsym Mod4+Shift+s exec ${SCRIPT_DIR}/speak-stop.sh
 bindsym Mod4+p exec ${SCRIPT_DIR}/speak-pause.sh
 bindsym Mod4+q exec ${SCRIPT_DIR}/speak.sh --hud toggle-queue-mode
-bindsym Mod4+t exec ${SCRIPT_DIR}/tts-settings.sh
+bindsym Mod4+t exec ${SCRIPT_DIR}/tts-settings
 bindsym Mod4+Mod1+o exec ${SCRIPT_DIR}/speak.sh --ocr
 bindsym Mod4+h exec ${SCRIPT_DIR}/speak.sh --hud toggle-edge-peek
 bindsym Mod4+Shift+d exec ${SCRIPT_DIR}/speak.sh --hud dodge-corner
