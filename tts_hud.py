@@ -3620,7 +3620,7 @@ class SubtitlesWindow(QWidget):
         super().__init__(None)
         self.controller = controller
         self.config_dir = config_dir or CONFIG_DIR
-        self.setWindowTitle('Speak a Loud — Subtitles')
+        self.setWindowTitle('Subtitles')
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -4281,7 +4281,7 @@ class LiveTranscriptWindow(QWidget):
         self.setMaximumHeight(900)
         self.resize(400, 320)
 
-        self.setWindowTitle('Speak a Loud — Live Transcript')
+        self.setWindowTitle('Live Transcript')
 
         self._dragging = False
         self._drag_offset = QPoint(0, 0)
@@ -6738,7 +6738,7 @@ class FloatingPlayerWindow(QWidget):
         self.btn_speed.setText(f"{next_speed:g}x")
         self._refresh_duration_label(speed=self.controller.speed)
 
-    def _show_speed_menu(self, pos: QPoint):
+    def _show_speed_menu(self, pos: Optional[QPoint] = None):
         is_light = getattr(self, '_current_theme', '') == 'light'
         bg_color = '#FFFFFF' if is_light else '#1E212B'
         text_color = '#1E293B' if is_light else '#F3F4F6'
@@ -6787,7 +6787,13 @@ class FloatingPlayerWindow(QWidget):
         menu.addSeparator()
         tune_act = menu.addAction("Configure Per-Language Rates in Settings…")
         tune_act.triggered.connect(self._on_open_settings)
-        menu.exec(self.btn_speed.mapToGlobal(pos))
+
+        # If called from a left-click (pos is None), center the menu on the button.
+        # If called from a right-click (pos is provided), show at the cursor position.
+        if pos is None:
+            menu.exec(self.btn_speed.mapToGlobal(self.btn_speed.rect().center()))
+        else:
+            menu.exec(self.btn_speed.mapToGlobal(pos))
 
     def _open_docked_tab(self, tab: str):
         """Open the unified resizable docked panel on 'transcript' | 'playlist' | 'history'."""
@@ -7336,14 +7342,14 @@ class FloatingPlayerWindow(QWidget):
         try:
             with open(log_path, 'a', encoding='utf-8') as log_f:
                 subprocess.Popen(
-                    ['bash', os.path.join(SCRIPT_DIR, 'tts-settings.sh')],
+                    [os.path.join(SCRIPT_DIR, 'tts-settings')],
                     stdout=subprocess.DEVNULL,
                     stderr=log_f,
                     env=get_sanitized_env(),
                 )
         except OSError:
             subprocess.Popen(
-                ['bash', os.path.join(SCRIPT_DIR, 'tts-settings.sh')],
+                [os.path.join(SCRIPT_DIR, 'tts-settings')],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 env=get_sanitized_env(),
