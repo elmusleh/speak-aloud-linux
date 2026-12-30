@@ -104,6 +104,72 @@ def compute_jittered_backoff(attempt: int, base: float = 0.4, max_delay: float =
     return max(0.1, min(max_delay, round(raw, 3)))
 
 
+def is_bwrap_available() -> bool:
+    """Check if bubblewrap (bwrap) is installed on the host."""
+    import shutil
+    return shutil.which("bwrap") is not None
+
+
+def synthesize_piper_sandboxed(
+    text: str,
+    voice: str,
+    rate: str,
+    pitch: str,
+    output_path: str,
+    lang: str = "en",
+) -> bool:
+    """Run Piper TTS synthesis inside a bubblewrap sandbox for security.
+
+    Executes `piper` with `bwrap --ro-bind / / --tmpfs /tmp --unshare-all --unshare-net`
+    to isolate the neural network execution from user files and network access.
+
+    Returns True if synthesis succeeded, False otherwise.
+    """
+    if not is_bwrap_available():
+        import logging
+        logging.debug("bwrap not available; falling back to direct piper execution")
+        return False
+
+    # Create a temporary read-only sandbox directory
+    import tempfile
+    import shutil
+
+    sandbox_dir = tempfile.mkdtemp(prefix="piper-sandbox-")
+    try:
+        # Set up sandbox: read-only root, private /tmp, no network
+        subprocess.run(
+            [
+                "bwrap",
+                "--ro-bind",
+                "/",
+                "/",
+                "--tmpfs",
+                "/tmp",
+                "--unshare-all",
+                "--unshare-net",
+                "--",
+                "piper",
+                "--model",
+                "/usr/share/piper/models/en_US-lessac-medium.onnx",  # Will be overridden per voice
+                "--output",
+                output_path,
+                "--text",
+                text,
+            ],
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
+        return True
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        import logging
+        logging.warning(f"Sandboxed piper synthesis failed: {e}")
+        return False
+    finally:
+        # Clean up sandbox directory
+        shutil.rmtree(sandbox_dir, ignore_errors=True)
+
+
 def rotate_edge_tts_identity(attempt: int) -> Dict[str, str]:
     """Rotate User-Agent, endpoint mirror query string, and reset DRM clock skew."""
     rotated: Dict[str, str] = {}

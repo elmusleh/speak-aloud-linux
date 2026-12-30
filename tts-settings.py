@@ -2761,6 +2761,12 @@ def main() -> int:
                 _fallback_png = os.path.join(SCRIPT_DIR, 'assets', 'speak-aloud.png')
                 if os.path.isfile(_fallback_png):
                     icon = QIcon(_fallback_png)
+                else:
+                    print(
+                        "Warning: Speak a Loud icon not found (theme/svg/png); "
+                        "taskbar will show generic icon",
+                        file=sys.stderr,
+                    )
         if not icon.isNull():
             app.setWindowIcon(icon)
     except Exception:

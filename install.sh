@@ -128,9 +128,36 @@ echo -e "${BOLD}[5/7] Adding to app menu and systemd user service...${RESET}"
 DESKTOP_FILE="$HOME/.local/share/applications/speak-aloud.desktop"
 mkdir -p "$HOME/.local/share/applications"
 mkdir -p "$HOME/.local/share/icons/hicolor/scalable/apps"
+mkdir -p "$HOME/.local/share/icons/hicolor/16x16/apps"
+mkdir -p "$HOME/.local/share/icons/hicolor/32x32/apps"
 mkdir -p "$HOME/.local/share/icons/hicolor/48x48/apps"
+mkdir -p "$HOME/.local/share/icons/hicolor/64x64/apps"
+mkdir -p "$HOME/.local/share/icons/hicolor/128x128/apps"
+mkdir -p "$HOME/.local/share/icons/hicolor/256x256/apps"
+
+# Generate and install multi-size PNG icons from SVG
+python3 "$SCRIPT_DIR/tools/icon_png.py"
+
+# Install all PNG sizes into their matching hicolor directories
+for size in 16 32 48 64 128 256; do
+    png_src="$SCRIPT_DIR/assets/speak-aloud-${size}x${size}.png"
+    png_dst="$HOME/.local/share/icons/hicolor/${size}x${size}/apps/speak-aloud.png"
+    if [ -f "$png_src" ]; then
+        cp "$png_src" "$png_dst"
+        echo -e "  ${GREEN}✓${RESET} Installed ${size}x${size} PNG icon"
+    fi
+done
+
+# Install the default 48x48 PNG for backward compatibility (as speak-aloud.png)
+if [ -f "$SCRIPT_DIR/assets/speak-aloud.png" ]; then
+    cp "$SCRIPT_DIR/assets/speak-aloud.png" "$HOME/.local/share/icons/hicolor/48x48/apps/speak-aloud.png"
+    echo -e "  ${GREEN}✓${RESET} Installed default 48x48 PNG icon"
+fi
+
+# Copy SVG to scalable apps directory
 cp "$SCRIPT_DIR/assets/speak-aloud.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/speak-aloud.svg"
-cp "$SCRIPT_DIR/assets/speak-aloud.png" "$HOME/.local/share/icons/hicolor/48x48/apps/speak-aloud.png"
+
+# ── Generate desktop entry ───────────────────────────────────────
 cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Name=Speak a Loud
@@ -143,6 +170,32 @@ Terminal=false
 Categories=AudioVideo;Audio;Utility;
 Keywords=tts;speech;text-to-speech;audio;read aloud;
 EOF
+
+# Guard: fail if the generated .desktop would use Exec=bash (process identity regression)
+echo -e "${BOLD}[5a/7] CI Guard: Verifying .desktop launcher...${RESET}"
+if grep -qE "^Exec=bash" "$DESKTOP_FILE" 2>/dev/null; then
+    echo -e "${RED}ERROR: Desktop entry uses 'bash' as launcher; process monitors would show generic 'bash'${RESET}" >&2
+    echo -e "${RED}           instead of 'tts-settings'. Fix: use direct executable path.${RESET}" >&2
+    echo -e "${RED}         See docs/agents/process-identity.md for guidance.${RESET}" >&2
+    rm -f "$DESKTOP_FILE"
+    exit 1
+fi
+
+# Validate the desktop file syntax
+if command -v desktop-file-validate >/dev/null 2>&1; then
+    desktop-file-validate "$DESKTOP_FILE" 2>/dev/null || {
+        echo -e "${YELLOW}⚠ desktop-file-validate reported issues (may be cosmetic)${RESET}"
+    }
+fi
+
+# ── Refresh icon cache ─────────────────────────────────────
+echo -e "${BOLD}[5b/7] Refreshing icon cache...${RESET}"
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+    echo -e "  ${GREEN}✓${RESET} Icon cache refreshed"
+else
+    echo -e "  ${YELLOW}⚠${RESET} gtk-update-icon-cache not available (skip cache refresh)"
+fi
 
 SYSTEMD_USER_DIR="$HOME/.config/systemd/user"
 mkdir -p "$SYSTEMD_USER_DIR"

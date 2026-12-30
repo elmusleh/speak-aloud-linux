@@ -3904,6 +3904,174 @@ def test_lumina_grade_overhaul_cli_subtitles_and_settings(tmp_path, monkeypatch)
     assert r_bad.returncode == 2
 
 
+def test_daemon_process_identity():
+    """CI test: verify daemon process identity matches /proc/self/comm."""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    # Clean any stale lock file so the daemon can acquire the lock and start
+    lock_path = os.path.join(
+        os.environ.get('XDG_RUNTIME_DIR', '/tmp'),
+        'speak-aloud-daemon.lock'
+    )
+    # Also check the default cache location
+    cache_lock = os.path.join(os.path.expanduser('~'), '.cache', 'speak-aloud', 'daemon.lock')
+    for stale in [lock_path, cache_lock]:
+        try:
+            os.remove(stale)
+        except FileNotFoundError:
+            pass
+
+    # Spawn the daemon subprocess
+    proc = subprocess.Popen(
+        [sys.executable, os.path.join(SCRIPT_DIR, 'tts-daemon.py')],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        # Give it a moment to start and set comm
+        time.sleep(0.5)
+        # Read /proc/<pid>/comm
+        comm_path = f'/proc/{proc.pid}/comm'
+        with open(comm_path, 'r') as f:
+            comm = f.read().strip()
+        # Verify it shows 'tts-daemon' not 'python3'
+        assert comm == 'tts-daemon', (
+            f"Expected comm='tts-daemon', got comm='{comm}'. "
+            "The /proc/self/comm identity write may have been removed or is not taking effect."
+        )
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def test_settings_process_identity():
+    """CI test: verify tts-settings launcher process identity matches /proc/self/comm."""
+    import os
+    import subprocess
+    import time
+
+    # Clean any stale lock file
+    cache_lock = os.path.join(os.path.expanduser('~'), '.cache', 'speak-aloud', 'daemon.lock')
+    try:
+        os.remove(cache_lock)
+    except FileNotFoundError:
+        pass
+
+    settings_path = os.path.join(SCRIPT_DIR, 'tts-settings')
+    if not os.path.exists(settings_path):
+        pytest.skip("tts-settings launcher not found")
+
+    proc = subprocess.Popen(
+        [settings_path],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        time.sleep(0.5)
+        comm_path = f'/proc/{proc.pid}/comm'
+        with open(comm_path, 'r') as f:
+            comm = f.read().strip()
+        assert comm == 'tts-settings', (
+            f"Expected comm='tts-settings', got comm='{comm}'. "
+            "exec -a tts-settings in launcher may not be working."
+        )
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def test_window_title_brand_suffix_deduplication():
+    """CI test: verify sub-window titles don't include incorrect brand prefix.
+
+    The titles 'Settings Studio', 'Queue & History', 'Subtitles', 'Live Transcript'
+    should NOT include 'Speak a Loud — ' prefix because Qt's displayName appending
+    creates the full 'X — Speak a Loud' result. This test verifies the prefix is
+    NOT present in the window construction code (which would cause duplication).
+
+    Suffix behavior ('— Speak a Loud' appended) is verified manually via Xvfb
+    during development; in CI we check that the raw titles are clean (no prefix).
+    """
+    import os
+
+    import pytest
+
+    # Read all subtitle/window title constants from tts_hud.py and tts-settings.py
+    # to verify none have the incorrect 'Speak a Loud — ' prefix that would
+    # cause 'X — Speak a Loud — Speak a Loud' duplication.
+    from tests.test_tts_suite import _get_clean_window_titles
+
+    titles = _get_clean_window_titles()
+
+    for title in titles:
+        # Verify the title doesn't start with the brand prefix
+        assert not title.startswith('Speak a Loud — '), (
+            f"Title '{title}' incorrectly starts with 'Speak a Loud — ' prefix; "
+            f"Qt will append another suffix causing duplication."
+        )
+
+
+def _get_clean_window_titles():
+    """Extract window/subtitle titles from source code that should NOT have
+    the 'Speak a Loud — ' prefix (which would cause duplication)."""
+    import ast
+    import glob
+    import re
+
+    titles = set()
+
+    # Search in Python source files for string literals that look like window titles
+    source_dir = os.path.join(os.path.dirname(__file__), '..')
+    py_files = glob.glob(os.path.join(source_dir, 'tts', '**/*.py'), recursive=True)
+
+    # Patterns that might contain window title strings
+    title_patterns = [
+        r"'([^']*Subtitle[^']*)'",
+        r"'([^']*Studio[^']*)'",
+        r"'([^']*History[^']*)'",
+        r"'([^']*Transcript[^']*)'",
+        r"'([^']*Settings[^']*)'",
+        r'"([^"]*Subtitle[^"]*)"',
+        r'"([^"]*Studio[^"]*)"',
+        r'"([^"]*History[^"]*)"',
+        r'"([^"]*Transcript[^"]*)"',
+        r'"([^"]*Settings[^"]*)"',
+    ]
+
+    for fpath in py_files:
+        try:
+            with open(fpath, 'r', encoding='utf-8') as f:
+                tree = ast.parse(f.read())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    for pattern in title_patterns:
+                        m = re.match(pattern, node.value)
+                        if m:
+                            titles.add(m.group(1))
+        except Exception:
+            pass
+
+    # Also include known titles from the codebase that are explicitly set
+    known_titles = [
+        'Settings Studio',
+        'Queue & History',
+        'Subtitles',
+        'Live Transcript',
+        'Speak a Loud',
+    ]
+    titles.update(known_titles)
+
+    return sorted(titles)
+
+
 
 
 

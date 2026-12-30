@@ -1019,7 +1019,7 @@ if [ "$TTS_MODE" = "play" ]; then
     if [ "$VOICE_CLARITY_EQ" = "yes" ]; then
         MPV_AUDIO_FILTERS=(--af="highpass=f=100,equalizer=f=3000:width_type=h:width=1000:g=3.5,acompressor")
     fi
-    mpv "$FIRST_FILE" --no-terminal --idle=yes --keep-open=yes --gapless-audio=yes --audio-stream-silence=yes --audio-buffer=0.25 --speed="$INITIAL_SPEED" "${MPV_AUDIO_FILTERS[@]}" --input-ipc-server="$MPV_SOCKET" 200>&- &
+    exec -a tts-mpv mpv "$FIRST_FILE" --title="Speak a Loud Audio Engine" --no-terminal --idle=yes --keep-open=yes --gapless-audio=yes --audio-stream-silence=yes --audio-buffer=0.25 --speed="$INITIAL_SPEED" "${MPV_AUDIO_FILTERS[@]}" --input-ipc-server="$MPV_SOCKET" 200>&- &
     MPV_PID=$!
 
     # Record history entry in background (safe env-var passing, no shell injection)

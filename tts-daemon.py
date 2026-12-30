@@ -602,6 +602,11 @@ class QtTTSDaemon:
                     _fallback_png = os.path.join(SCRIPT_DIR, 'assets', 'speak-aloud.png')
                     if os.path.isfile(_fallback_png):
                         icon = QIcon(_fallback_png)
+                    else:
+                        self.log.warning(
+                            'Speak a Loud icon not found (theme/svg/png); '
+                            'taskbar will show generic icon'
+                        )
             if not icon.isNull():
                 self.app.setWindowIcon(icon)
         except Exception:

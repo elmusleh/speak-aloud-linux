@@ -1261,6 +1261,7 @@ class TTSSettingsStore:
             'crossfade_audio': _norm_yes_no(src.get('crossfade_audio'), True),
             'crossfade_duration': str(_parse_int_clamped(src.get('crossfade_duration'), 10, 200, 40)),
             'auto_pause_bluetooth': _norm_yes_no(src.get('auto_pause_bluetooth'), True),
+            'volume_ceiling_percent': str(_parse_int_clamped(src.get('volume_ceiling_percent'), 50, 300, 100)),
             'adaptive_prosody': _norm_yes_no(src.get('adaptive_prosody'), True),
             'auto_scroll_window': _norm_yes_no(src.get('auto_scroll_window'), False),
             'anki_deck': _sanitize_str(src.get('anki_deck'), 128, 'Default'),
