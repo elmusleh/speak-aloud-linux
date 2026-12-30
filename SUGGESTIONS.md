@@ -539,9 +539,39 @@ This document tracks **only unimplemented / deferred Post-Implementation Suggest
    - **Status**: ⏳ Unimplemented
    - **Reason Deferred**: Identity feature just landed; test scaffolding can be added once the CI matrix is stable.
 
-7. **PNG Fallback Icon for Low-Resolution Desktops** — Priority 72% (High value) [Professionalism]
-   - **What**: Generate a 48×48 PNG version of `assets/speak-aloud.svg` and install it to `~/.local/share/icons/hicolor/48x48/apps/speak-aloud.png` so the taskbar shows a raster fallback on systems that don't scale SVGs well.
-   - **Why**: Ensures the icon remains crisp on displays without SVG support or with explicit PNG-only icon themes; avoids missing-icon boxes in Cinnamon/KDE taskbars.
-   - **How**: Use `inkscape` or `cairosvg` in `install.sh` step 5 to rasterize `speak-aloud.svg` to `speak-aloud.png` at 48px, then copy to the hicolor 48×48 directory.
+
+
+8. **CI Guard: Fail Install if Any `.desktop` Uses `Exec=bash`** — Priority 82% (High value) [Professionalism]
+   - **What**: Add a check in `install.sh` (and/or the test suite) that aborts with a clear message if any generated `.desktop` template starts with `Exec=bash` instead of the real launcher.
+   - **Why**: The original process-identity regression came from `Exec=bash …/tts-settings.sh` making every bash process wear the Speak a Loud name/icon; an automated guard stops that bug class coming back when new shortcuts or launchers are added.
+   - **How**: Append a small block to `install.sh` step 5 that greps the generated `speak-aloud.desktop` for `^Exec=bash` and exits non-zero with an explanatory message; also run `desktop-file-validate "$DESKTOP_FILE"` when available.
    - **Status**: ⏳ Unimplemented
-   - **Reason Deferred**: SVG is the primary format; PNG generation can follow once the SVG is finalized and approved.
+   - **Reason Deferred**: One-off manual verification was done for this fix; a permanent guard belongs in the next CI/install hardening pass.
+
+9. **Multi-Size PNG Icons for All Taskbar Contexts** — Priority 75% (High value) [Professionalism]
+   - **What**: Generate `speak-aloud.png` at 16×16, 32×32, 48×48, 64×64, 128×128 and 256×256 via `tools/icon_png.py` and install each size into its matching hicolor apps directory.
+   - **Why**: Taskbars, alt-tab switchers, file managers and menus each request different icon sizes; a single 48×48 PNG can look blurred or fall back to a generic icon on some surfaces.
+   - **How**: Extend `tools/icon_png.py` with a size list and add the corresponding `cp` + directory lines in `install.sh` step 5.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: The 48×48 PNG fallback landed first; extra sizes are polish for HiDPI and large icon views.
+
+10. **Offscreen Test: Exactly One Brand Suffix in Window Titles** — Priority 78% (High value) [Best practices]
+   - **What**: Add a pytest that runs under `QT_QPA_PLATFORM=offscreen`, shows the Settings Studio window, and asserts its title contains exactly one `— Speak a Loud` suffix (no duplication like `X — Speak a Loud — Speak a Loud`).
+   - **Why**: The user's complaint was exactly about duplicated/wrong names in window lists; locking this behavior in a test prevents accidental reintroduction when titles or the display name change.
+   - **How**: Use `QTest.qWait` in offscreen mode, read `window.windowTitle()`, and assert `title.count('— Speak a Loud') == 1` for the settings and HUD windows.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Verified manually with `xprop`/`xdotool` under Xvfb; automated coverage to follow.
+
+11. **Refresh Icon Cache After Install** — Priority 62% (Nice to have) [Best practices]
+   - **What**: Call `gtk-update-icon-cache -q -t "$HOME/.local/share/icons/hicolor"` at the end of `install.sh` step 5 when the tool is available.
+   - **Why**: Cinnamon/GNOME/KDE cache icon lookups, so a freshly installed PNG can appear as a missing icon until the cache is rebuilt or the session restarts.
+   - **How**: Add `command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t "$HOME/.local/share/icons/hicolor" || true` after the icon copies.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: The theme lookup plus local SVG/PNG fallback works without the cache; this is a convenience polish.
+
+12. **Fail Loudly When the Brand Icon Can't Be Loaded** — Priority 60% (Nice to have) [Professionalism]
+   - **What**: Log a one-time warning if `QIcon.fromTheme('speak-aloud')` and both local SVG/PNG fallbacks all resolve to null icons.
+   - **Why**: Right now a missing icon silently degrades to Qt's generic application icon, making a misinstall hard to diagnose.
+   - **How**: In the icon-loading blocks of `tts-daemon.py` and `tts-settings.py`, add a `logging.warning('Speak a Loud icon not found (theme/svg/png)')` after the fallbacks are exhausted.
+   - **Status**: ⏳ Unimplemented
+   - **Reason Deferred**: Nice-to-have diagnostic; current fallbacks cover the shipped install layout.

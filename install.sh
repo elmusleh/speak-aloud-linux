@@ -128,7 +128,9 @@ echo -e "${BOLD}[5/7] Adding to app menu and systemd user service...${RESET}"
 DESKTOP_FILE="$HOME/.local/share/applications/speak-aloud.desktop"
 mkdir -p "$HOME/.local/share/applications"
 mkdir -p "$HOME/.local/share/icons/hicolor/scalable/apps"
+mkdir -p "$HOME/.local/share/icons/hicolor/48x48/apps"
 cp "$SCRIPT_DIR/assets/speak-aloud.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/speak-aloud.svg"
+cp "$SCRIPT_DIR/assets/speak-aloud.png" "$HOME/.local/share/icons/hicolor/48x48/apps/speak-aloud.png"
 cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Name=Speak a Loud

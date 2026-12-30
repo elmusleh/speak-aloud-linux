@@ -595,9 +595,13 @@ class QtTTSDaemon:
 
             icon = QIcon.fromTheme('speak-aloud')
             if icon.isNull():
-                _fallback = os.path.join(SCRIPT_DIR, 'assets', 'speak-aloud.svg')
-                if os.path.isfile(_fallback):
-                    icon = QIcon(_fallback)
+                _fallback_svg = os.path.join(SCRIPT_DIR, 'assets', 'speak-aloud.svg')
+                if os.path.isfile(_fallback_svg):
+                    icon = QIcon(_fallback_svg)
+                else:
+                    _fallback_png = os.path.join(SCRIPT_DIR, 'assets', 'speak-aloud.png')
+                    if os.path.isfile(_fallback_png):
+                        icon = QIcon(_fallback_png)
             if not icon.isNull():
                 self.app.setWindowIcon(icon)
         except Exception:
