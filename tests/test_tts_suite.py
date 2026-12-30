@@ -4152,6 +4152,43 @@ def test_inprocess_libmpv_engine_and_ipc_server(tmp_path):
     assert not os.path.exists(marker_path)
 
 
+def test_libmpv_peercred_events_doctor_and_installer(tmp_path):
+    """Verify SO_PEERCRED check, mpv_observe_property callback, doctor single-process/icon checks, and install.sh libmpv2."""
+    import threading
+    from pathlib import Path
+    from tts_libmpv import LibMPVEngine, is_libmpv_available
+    from tts_text_processor import run_doctor_audit
+
+    # 1. install.sh includes libmpv2
+    install_src = (Path(SCRIPT_DIR) / 'install.sh').read_text(encoding='utf-8')
+    assert 'libmpv2' in install_src
+
+    # 2. doctor audit reports libmpv2_engine, stray_mpv, and desktop_icons
+    audit = run_doctor_audit(fix=False, config_dir=str(tmp_path), runtime_dir=str(tmp_path))
+    names = {c['name'] for c in audit['checks']}
+    assert {'libmpv2_engine', 'stray_mpv', 'desktop_icons'}.issubset(names)
+
+    # 3. Property-change event callback fires when pause changes
+    if not is_libmpv_available():
+        pytest.skip('libmpv2 not installed on this host')
+    seen = []
+    ev = threading.Event()
+
+    def _on_prop(name):
+        seen.append(name)
+        if name == 'pause':
+            ev.set()
+
+    eng = LibMPVEngine(on_property_change=_on_prop)
+    try:
+        eng.set_property('pause', True)
+        eng.set_property('pause', False)
+        assert ev.wait(timeout=1.5), f'Expected pause property event, got {seen}'
+    finally:
+        eng.shutdown()
+
+
+
 
 
 

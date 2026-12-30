@@ -1954,6 +1954,56 @@ def run_doctor_audit(
     else:
         _add('audio_server', 'warn', 'Neither wpctl nor pactl found in PATH')
 
+    # 8. Single-process in-process libmpv2 health & stray external mpv check
+    import ctypes.util
+    libmpv_path = ctypes.util.find_library('mpv')
+    marker_file = os.path.join(rdir, 'inprocess_engine')
+    inproc_pid = None
+    if os.path.isfile(marker_file):
+        try:
+            raw_mp = open(marker_file, 'r', encoding='utf-8').read().strip()
+            if raw_mp.isdigit():
+                os.kill(int(raw_mp), 0)
+                inproc_pid = int(raw_mp)
+        except OSError:
+            inproc_pid = None
+    if not libmpv_path:
+        _add('libmpv2_engine', 'warn', 'libmpv2 not installed (falling back to external mpv subprocess)')
+    elif inproc_pid is not None:
+        _add('libmpv2_engine', 'ok', f'In-process libmpv2 active in tts-daemon (PID {inproc_pid})')
+    else:
+        _add('libmpv2_engine', 'warn', f'{libmpv_path} installed, but in-process engine not active (daemon stopped?)')
+
+    mpv_sock_needle = f'--input-ipc-server={os.path.join(rdir, "mpv.sock")}'.encode('utf-8')
+    stray_mpv_pids: List[int] = []
+    try:
+        for entry in os.listdir('/proc'):
+            if not entry.isdigit():
+                continue
+            try:
+                if mpv_sock_needle in open(f'/proc/{entry}/cmdline', 'rb').read():
+                    stray_mpv_pids.append(int(entry))
+            except OSError:
+                continue
+    except OSError:
+        pass
+    if stray_mpv_pids:
+        _add('stray_mpv', 'warn', f'External mpv process(es) running on TTS socket: {stray_mpv_pids}')
+    else:
+        _add('stray_mpv', 'ok', 'Zero stray external mpv processes')
+
+    # 9. Desktop icons (SVG + all 6 PNG sizes in hicolor)
+    hicolor = os.path.expanduser('~/.local/share/icons/hicolor')
+    expected_icons = [os.path.join(hicolor, 'scalable', 'apps', 'speak-aloud.svg')] + [
+        os.path.join(hicolor, f'{sz}x{sz}', 'apps', 'speak-aloud.png')
+        for sz in (16, 32, 48, 64, 128, 256)
+    ]
+    missing_icons = [p for p in expected_icons if not os.path.isfile(p)]
+    if missing_icons:
+        _add('desktop_icons', 'warn', f'Missing {len(missing_icons)} icon file(s) in hicolor (re-run install.sh)')
+    else:
+        _add('desktop_icons', 'ok', 'SVG + all 6 PNG sizes (16..256px) installed in hicolor')
+
     fail_cnt = sum(1 for c in checks if c['status'] == 'fail')
     warn_cnt = sum(1 for c in checks if c['status'] == 'warn')
     return {

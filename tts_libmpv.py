@@ -21,15 +21,35 @@ import locale
 import logging
 import os
 import socket
+import struct
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger('tts-libmpv')
 
 _BOOL_PROPS = frozenset({'pause', 'core-idle', 'eof-reached', 'idle-active', 'mute'})
 _INT_PROPS = frozenset({'playlist-pos', 'playlist-count', 'playlist-pos-1'})
 _FLOAT_PROPS = frozenset({'time-pos', 'duration', 'speed', 'volume', 'percent-pos'})
+
+_MPV_EVENT_NONE = 0
+_MPV_EVENT_SHUTDOWN = 1
+_MPV_EVENT_PROPERTY_CHANGE = 22
+_MPV_FORMAT_NONE = 0
+_OBSERVED_PROPS: Dict[int, str] = {
+    1: 'pause',
+    2: 'eof-reached',
+    3: 'playlist-pos',
+}
+
+
+class _MpvEvent(ctypes.Structure):
+    _fields_ = [
+        ('event_id', ctypes.c_int),
+        ('error', ctypes.c_int),
+        ('reply_userdata', ctypes.c_uint64),
+        ('data', ctypes.c_void_p),
+    ]
 
 
 def is_libmpv_available() -> bool:
@@ -64,7 +84,10 @@ def _load_libmpv() -> ctypes.CDLL:
     lib.mpv_set_property_string.restype = ctypes.c_int
 
     lib.mpv_wait_event.argtypes = [ctypes.c_void_p, ctypes.c_double]
-    lib.mpv_wait_event.restype = ctypes.c_void_p
+    lib.mpv_wait_event.restype = ctypes.POINTER(_MpvEvent)
+
+    lib.mpv_observe_property.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_char_p, ctypes.c_int]
+    lib.mpv_observe_property.restype = ctypes.c_int
 
     lib.mpv_error_string.argtypes = [ctypes.c_int]
     lib.mpv_error_string.restype = ctypes.c_char_p
@@ -103,7 +126,7 @@ def _encode_property_value(val: Any) -> bytes:
 class LibMPVEngine:
     """Thread-safe in-process libmpv2 playback engine."""
 
-    def __init__(self) -> None:
+    def __init__(self, on_property_change: Optional[Callable[[str], None]] = None) -> None:
         # libmpv requires LC_NUMERIC=C (Qt may have set a locale-specific decimal separator)
         try:
             locale.setlocale(locale.LC_NUMERIC, 'C')
@@ -113,6 +136,7 @@ class LibMPVEngine:
         self._lib = _load_libmpv()
         self._lock = threading.RLock()
         self._closed = False
+        self._on_property_change = on_property_change
         self._handle = self._lib.mpv_create()
         if not self._handle:
             raise RuntimeError('mpv_create() returned NULL')
@@ -140,10 +164,22 @@ class LibMPVEngine:
             self._handle = None
             raise RuntimeError(f'mpv_initialize() failed: {self._err(rc)}')
 
+        # Subscribe to key transport property changes for instant event-driven HUD sync
+        for prop_id, prop_name in _OBSERVED_PROPS.items():
+            self._lib.mpv_observe_property(
+                self._handle,
+                ctypes.c_uint64(prop_id),
+                prop_name.encode('utf-8'),
+                _MPV_FORMAT_NONE,
+            )
+
         # Drain libmpv's internal event queue on a background daemon thread
         self._stop_evt = threading.Event()
         self._ev_thread = threading.Thread(target=self._drain_events, name='libmpv-events', daemon=True)
         self._ev_thread.start()
+
+    def set_property_callback(self, cb: Optional[Callable[[str], None]]) -> None:
+        self._on_property_change = cb
 
     def _err(self, rc: int) -> str:
         raw = self._lib.mpv_error_string(rc)
@@ -152,7 +188,20 @@ class LibMPVEngine:
     def _drain_events(self) -> None:
         while not self._stop_evt.is_set() and self._handle:
             try:
-                self._lib.mpv_wait_event(self._handle, 0.25)
+                ev_ptr = self._lib.mpv_wait_event(self._handle, 0.25)
+                if not ev_ptr:
+                    continue
+                ev_id = ev_ptr.contents.event_id
+                if ev_id == _MPV_EVENT_SHUTDOWN:
+                    break
+                if ev_id == _MPV_EVENT_PROPERTY_CHANGE:
+                    cb = self._on_property_change
+                    prop_name = _OBSERVED_PROPS.get(int(ev_ptr.contents.reply_userdata))
+                    if cb is not None and prop_name:
+                        try:
+                            cb(prop_name)
+                        except Exception:
+                            pass
             except Exception:
                 break
 
@@ -343,9 +392,25 @@ class LibMPVIPCServer:
                 break
             threading.Thread(target=self._handle_client, args=(conn,), daemon=True).start()
 
+    def _verify_peer_uid(self, conn: socket.socket) -> bool:
+        """Verify connecting UNIX socket peer runs as the same UID (Linux SO_PEERCRED)."""
+        if not hasattr(socket, 'SO_PEERCRED'):
+            return True
+        try:
+            creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+            _pid, peer_uid, _gid = struct.unpack('3i', creds)
+            if peer_uid != os.getuid():
+                logger.warning('Rejected libmpv IPC connection from foreign UID %d (expected %d)', peer_uid, os.getuid())
+                return False
+            return True
+        except OSError:
+            return False
+
     def _handle_client(self, conn: socket.socket) -> None:
         buf = b''
         try:
+            if not self._verify_peer_uid(conn):
+                return
             conn.settimeout(2.0)
             while not self._stop_evt.is_set():
                 chunk = conn.recv(4096)

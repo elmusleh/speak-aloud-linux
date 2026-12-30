@@ -633,11 +633,19 @@ class QtTTSDaemon:
         self.controller = MPVTimelineController()
         self._libmpv_engine = None
         self._libmpv_ipc_server = None
+        self._libmpv_bridge = None
         try:
+            from PyQt6.QtCore import QObject as _QObject, Qt as _Qt, pyqtSignal as _pyqtSignal
             from tts_libmpv import LibMPVEngine, LibMPVIPCServer, is_libmpv_available
             from tts_text_processor import get_inprocess_engine_marker_path, get_mpv_socket_path
             if is_libmpv_available():
-                self._libmpv_engine = LibMPVEngine()
+                class _LibMPVEventBridge(_QObject):
+                    changed = _pyqtSignal(str)
+                self._libmpv_bridge = _LibMPVEventBridge(self.app)
+                self._libmpv_bridge.changed.connect(lambda _p: self._tick(), _Qt.ConnectionType.QueuedConnection)
+                self._libmpv_engine = LibMPVEngine(
+                    on_property_change=self._libmpv_bridge.changed.emit
+                )
                 self._libmpv_ipc_server = LibMPVIPCServer(
                     self._libmpv_engine,
                     socket_path=get_mpv_socket_path(),
@@ -645,11 +653,12 @@ class QtTTSDaemon:
                 )
                 self._libmpv_ipc_server.start()
                 self.controller.set_inprocess_engine(self._libmpv_engine)
-                self.log.info('In-process libmpv2 engine active (single-process mode)')
+                self.log.info('In-process libmpv2 engine active (single-process mode, event-driven HUD sync)')
         except Exception as exc:
             self.log.warning('In-process libmpv2 unavailable, falling back to external mpv: %s', exc)
             self._libmpv_engine = None
             self._libmpv_ipc_server = None
+            self._libmpv_bridge = None
         self.queue_window = QueueManagerWindow()
         self.player_window = FloatingPlayerWindow(self.controller, self.queue_window)
 

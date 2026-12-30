@@ -33,8 +33,8 @@ else
     MPV_INSTALL="mpv"
 fi
 
-# Install packages with validation
-PACKAGES=(pipx xsel yad socat wl-clipboard tesseract-ocr python3-pil python3-pip python3-pyqt6 python3-pyqt6.qtsvg file)
+# Install packages with validation (libmpv2 enables single-process in-process playback inside tts-daemon)
+PACKAGES=(pipx xsel yad socat wl-clipboard tesseract-ocr python3-pil python3-pip python3-pyqt6 python3-pyqt6.qtsvg file libmpv2)
 [ -n "$MPV_INSTALL" ] && PACKAGES+=("$MPV_INSTALL")
 echo "Installing packages: ${PACKAGES[*]}"
 

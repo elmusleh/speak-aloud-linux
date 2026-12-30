@@ -2,6 +2,12 @@
 
 ## 2026-12-30
 
+- **Hardening & Polish: Event-Driven `libmpv2` HUD Sync, `SO_PEERCRED` IPC Auth, `doctor` Single-Process/Icon Checks & `install.sh` `libmpv2` (`tts_libmpv.py`, `tts-daemon.py`, `tts_text_processor.py`, `install.sh`, `tests/test_tts_suite.py`)**:
+  - **Event-driven HUD updates (`tts_libmpv.py`, `tts-daemon.py`)**: Subscribed to `pause`, `eof-reached`, and `playlist-pos` via `mpv_observe_property` and bridged notifications through a thread-safe `QueuedConnection` Qt signal (`_LibMPVEventBridge`) so Play/Pause/EOF transitions trigger immediate HUD refreshes.
+  - **Same-UID IPC peer verification (`tts_libmpv.py`)**: Added Linux `SO_PEERCRED` verification in `LibMPVIPCServer._verify_peer_uid()` to reject connections from any foreign UID in addition to `0600` socket permissions.
+  - **Single-process & icon health checks (`tts_text_processor.py`)**: Extended `run_doctor_audit()` (`speak-aloud doctor`) with `libmpv2_engine`, `stray_mpv`, and `desktop_icons` (SVG + 16..256px PNGs) checks.
+  - **Installer (`install.sh`)**: Added `libmpv2` to the system `apt` package list so fresh installs default to single-process playback out of the box.
+
 - **Fix: Mid-Playback Sudden Stop / Jump-to-End in In-Process `libmpv2` Mode (`tts_libmpv.py`, `speak.sh`, `speak-pause.sh`)**:
   - **Root cause**: `LibMPVIPCServer` serialized JSON responses with default spaces (`{"error": "success", "data": 22}` instead of `mpv`'s compact `{"error":"success","data":22}`), causing `speak.sh`'s `PL_CNT` `sed` parser to read `""` → `0` on the very first poll after synthesis finished, immediately aborting playback mid-session and snapping the HUD to IDLE/ended (and breaking `speak-pause.sh` EOF/pause detection).
   - **Fix**: Switched `LibMPVIPCServer` to compact JSON (`separators=(',', ':')`), made all `"data":` `grep`/`sed` parsers in `speak.sh` and `speak-pause.sh` whitespace-tolerant, and required 2 consecutive genuine `PL_CNT == 0` readings (never treating empty/timeout IPC reads as stopped).
