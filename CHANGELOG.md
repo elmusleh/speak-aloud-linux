@@ -2,6 +2,12 @@
 
 ## 2026-12-30
 
+- **Audio Instance Visibility, Restart Daemon, Session Generation Guard & Global Test Isolation (`tts_libmpv.py`, `speak.sh`, `tts_text_processor.py`, `tts-daemon.py`, `tts-settings.py`, `tests/conftest.py`, `tests/test_tts_suite.py`)**:
+  - **Live Active Audio Instances monitor (`tts_text_processor.py`, `tts-daemon.py`, `tts-settings.py`)**: Added `list_active_tts_audio_instances()` and surfaced live running engines/PIDs/states in both the tray menu (**Audio Instances** submenu with **Stop All Audio Instances** and **Restart Daemon**) and Settings Studio (**Audio & System → Active Audio Instances** with Refresh & Stop All), warning immediately if more than one audio engine is detected.
+  - **One-click Restart Daemon (`tts-daemon.py`)**: Added `_on_restart_daemon()` to cleanly stop playback, release locks/sockets, and `os.execv()` a fresh `tts-daemon.py` process from the tray menu.
+  - **Server-side session generation token guard (`tts_libmpv.py`, `speak.sh`)**: `LibMPVEngine` increments a monotonic `_session_gen` on every `stop()` and `load_session()`, returns it to `speak.sh`, and rejects any stale `loadfile` IPC command whose `gen` no longer matches (`stale_session`).
+  - **Global pytest runtime isolation (`tests/conftest.py`)**: Added an `autouse=True` fixture redirecting `XDG_RUNTIME_DIR` to a per-test temporary directory so running `pytest` can never touch the live daemon or audio sockets.
+
 - **Fix: Background Audio Continuing After Stop & Multiple Daemon/mpv Instances (`tts_hud.py`, `tts_libmpv.py`, `speak.sh`, `tests/test_tts_suite.py`)**:
   - **Eliminated post-stop audio restart race (`tts_hud.py`, `speak.sh`)**: `MPVTimelineController.stop()` now synchronously writes `$RUNTIME_DIR/interrupt` and claims `$RUNTIME_DIR/mpv_owner` *before* stopping the in-process `libmpv2` engine (and also terminates any stray external `mpv` PIDs), while `speak.sh`'s background appender re-checks both right before `loadfile` so segments can never be re-queued after Stop.
   - **Protected live daemon IPC sockets & markers (`tts_libmpv.py`)**: `LibMPVIPCServer.stop()` now only unlinks `inprocess_engine` and `mpv.sock` if `inprocess_engine` belongs to `os.getpid()`, preventing any secondary process exit from severing the live daemon's socket.

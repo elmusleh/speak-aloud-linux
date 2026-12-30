@@ -4133,6 +4133,27 @@ def test_stop_writes_interrupt_before_engine_stop_and_ipc_marker_guard(tmp_path,
     assert foreign_marker.exists()
     assert foreign_sock.exists()
 
+    # LibMPVEngine rejects stale-generation loadfile commands after stop()
+    import os
+    from tts_libmpv import LibMPVEngine
+    from tts_text_processor import list_active_tts_audio_instances
+
+    eng = object.__new__(LibMPVEngine)
+    eng._lock = __import__('threading').RLock()
+    eng._closed = False
+    eng._handle = 1
+    eng._session_gen = 4
+    stale_resp = eng.command(['loadfile', '/tmp/seg_001.mp3', 'append-play'], expected_gen=3)
+    assert stale_resp['error'] == 'stale_session'
+
+    # list_active_tts_audio_instances detects live in-process libmpv2 marker
+    live_rdir = tmp_path / 'live_run'
+    live_rdir.mkdir(mode=0o700, exist_ok=True)
+    (live_rdir / 'inprocess_engine').write_text(f'{os.getpid()}\n', encoding='utf-8')
+    (live_rdir / 'status').write_text('PLAYING\n', encoding='utf-8')
+    insts = list_active_tts_audio_instances(str(live_rdir))
+    assert any(i['kind'] == 'libmpv2' and i['pid'] == os.getpid() and i['state'] == 'PLAYING' for i in insts)
+
 
 def test_settings_process_identity():
     """CI test: verify tts-settings launcher process identity matches /proc/self/comm."""

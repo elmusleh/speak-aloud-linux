@@ -136,6 +136,7 @@ class LibMPVEngine:
         self._lib = _load_libmpv()
         self._lock = threading.RLock()
         self._closed = False
+        self._session_gen: int = 0
         self._on_property_change = on_property_change
         self._handle = self._lib.mpv_create()
         if not self._handle:
@@ -242,6 +243,7 @@ class LibMPVEngine:
         with self._lock:
             if self._closed or not self._handle:
                 return
+            self._session_gen += 1
             self._mpv_cmd(['stop'])
             self._mpv_cmd(['playlist-clear'])
             self.set_property('pause', False)
@@ -260,6 +262,7 @@ class LibMPVEngine:
         with self._lock:
             if self._closed or not self._handle:
                 return False
+            self._session_gen += 1
             self._mpv_cmd(['stop'])
             self._mpv_cmd(['playlist-clear'])
             self.set_property('speed', round(float(speed), 2))
@@ -275,7 +278,7 @@ class LibMPVEngine:
                 self.set_property('playlist-pos', int(playlist_start))
             return True
 
-    def command(self, cmd: list) -> Dict[str, Any]:
+    def command(self, cmd: list, expected_gen: Optional[int] = None) -> Dict[str, Any]:
         """Execute an mpv JSON-IPC-style command list and return an mpv-compatible response dict."""
         if not cmd:
             return {'error': 'invalid parameter'}
@@ -283,6 +286,13 @@ class LibMPVEngine:
         with self._lock:
             if self._closed or not self._handle:
                 return {'error': 'engine closed'}
+
+            if op == 'loadfile' and expected_gen is not None:
+                try:
+                    if int(expected_gen) != self._session_gen:
+                        return {'error': 'stale_session', 'data': None}
+                except (TypeError, ValueError):
+                    return {'error': 'stale_session', 'data': None}
 
             if op == 'get_property' and len(cmd) >= 2:
                 prop = str(cmd[1])
@@ -320,7 +330,10 @@ class LibMPVEngine:
                     pause=bool(spec.get('pause', False)),
                     af=str(spec.get('af', '')),
                 )
-                return {'error': 'success' if ok else 'command failed', 'data': None}
+                return {
+                    'error': 'success' if ok else 'command failed',
+                    'data': {'gen': self._session_gen} if ok else None,
+                }
 
             # Generic mpv command (loadfile, seek, playlist-remove, playlist-move, etc.)
             str_args = [str(a) for a in cmd]
@@ -428,7 +441,8 @@ class LibMPVIPCServer:
                         resp = {'error': 'invalid json'}
                     else:
                         cmd = req.get('command', []) if isinstance(req, dict) else []
-                        resp = self.engine.command(cmd if isinstance(cmd, list) else [])
+                        expected_gen = req.get('gen') if isinstance(req, dict) else None
+                        resp = self.engine.command(cmd if isinstance(cmd, list) else [], expected_gen=expected_gen)
                         if isinstance(req, dict) and 'request_id' in req:
                             resp['request_id'] = req['request_id']
                     conn.sendall((json.dumps(resp, separators=(',', ':')) + '\n').encode('utf-8'))

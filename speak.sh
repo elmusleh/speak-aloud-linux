@@ -1063,13 +1063,14 @@ if [ "$TTS_MODE" = "play" ]; then
     fi
 
     USING_INPROCESS_ENGINE=0
+    SESSION_GEN=""
     MPV_AF_STR=""
     if [ "$VOICE_CLARITY_EQ" = "yes" ]; then
         MPV_AF_STR="highpass=f=100,equalizer=f=3000:width_type=h:width=1000:g=3.5,acompressor"
     fi
     if has_inprocess_engine; then
         debug "Using in-process libmpv2 engine on $MPV_SOCKET for $FIRST_FILE (speed=$INITIAL_SPEED)"
-        TTS_LOAD_FILE="$FIRST_FILE" TTS_LOAD_SPEED="$INITIAL_SPEED" TTS_LOAD_AF="$MPV_AF_STR" TTS_LOAD_SOCK="$MPV_SOCKET" \
+        SESSION_GEN=$(TTS_LOAD_FILE="$FIRST_FILE" TTS_LOAD_SPEED="$INITIAL_SPEED" TTS_LOAD_AF="$MPV_AF_STR" TTS_LOAD_SOCK="$MPV_SOCKET" \
         python3 - <<'PY'
 import json, os, socket
 sock_path = os.environ['TTS_LOAD_SOCK']
@@ -1088,8 +1089,15 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
     s.settimeout(1.5)
     s.connect(sock_path)
     s.sendall(payload.encode('utf-8'))
-    s.recv(4096)
+    raw = s.recv(4096).decode('utf-8', errors='ignore').strip()
+    try:
+        gen = json.loads(raw).get('data', {}).get('gen', '')
+        if gen != '':
+            print(gen)
+    except Exception:
+        pass
 PY
+        )
         USING_INPROCESS_ENGINE=1
         MPV_PID=""
     else
@@ -1192,8 +1200,10 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
                         elif [ -n "$SILENCE_FILE" ]; then
                             CHUNK_SILENCE="$SILENCE_FILE"
                         fi
+                        GEN_FIELD=""
+                        [ -n "$SESSION_GEN" ] && GEN_FIELD=",\"gen\":$SESSION_GEN"
                         if [ -n "$CHUNK_SILENCE" ]; then
-                            printf '{"command":["loadfile","%s","append"]}\n' "$CHUNK_SILENCE" \
+                            printf '{"command":["loadfile","%s","append"]%s}\n' "$CHUNK_SILENCE" "$GEN_FIELD" \
                                 | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null
                         fi
                         # Respect genuine user pause, but NOT --keep-open=yes EOF pause when seg_000
@@ -1206,7 +1216,7 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
                         if [ "$IS_EOF" -eq 0 ] && echo '{"command":["get_property","pause"]}' | socat - "$MPV_SOCKET" 2>/dev/null | grep -Eq '"data":[[:space:]]*true'; then
                             APPEND_MODE="append"
                         fi
-                        if printf '{"command":["loadfile","%s","%s"]}\n' "$NEXT_FILE" "$APPEND_MODE" \
+                        if printf '{"command":["loadfile","%s","%s"]%s}\n' "$NEXT_FILE" "$APPEND_MODE" "$GEN_FIELD" \
                                 | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null; then
                             if [ "$IS_EOF" -eq 1 ]; then
                                 echo '{"command":["playlist-next"]}' | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null || true

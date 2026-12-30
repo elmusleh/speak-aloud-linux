@@ -2057,6 +2057,73 @@ def run_doctor_audit(
     }
 
 
+def list_active_tts_audio_instances(runtime_dir: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Return live Speak a Loud audio instances (in-process libmpv2, external mpv, and speak.sh)."""
+    rdir = runtime_dir or get_runtime_dir()
+    instances: List[Dict[str, Any]] = []
+
+    status_txt = 'IDLE'
+    status_path = os.path.join(rdir, 'status')
+    if os.path.isfile(status_path):
+        try:
+            with open(status_path, 'r', encoding='utf-8') as sf:
+                status_txt = (sf.read().strip() or 'IDLE').upper()
+        except OSError:
+            pass
+
+    # 1. In-process libmpv2 engine inside tts-daemon
+    inproc_path = os.path.join(rdir, 'inprocess_engine')
+    if os.path.isfile(inproc_path):
+        try:
+            pid = int(open(inproc_path, 'r', encoding='utf-8').read().strip())
+            if pid > 0 and os.path.isdir(f'/proc/{pid}'):
+                instances.append({
+                    'kind': 'libmpv2',
+                    'pid': pid,
+                    'state': status_txt,
+                    'label': f'In-process libmpv2 (PID {pid}) · {status_txt}',
+                })
+        except (OSError, ValueError):
+            pass
+
+    # 2. Scan /proc for external mpv/tts-mpv bound to this runtime socket and active speak.sh workers
+    mpv_needle = os.path.join(rdir, 'mpv.sock').encode('utf-8', errors='ignore')
+    seen_pids = {it['pid'] for it in instances}
+    try:
+        for entry in os.listdir('/proc'):
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            if pid in seen_pids or pid == os.getpid():
+                continue
+            try:
+                raw_cmd = open(f'/proc/{pid}/cmdline', 'rb').read()
+            except OSError:
+                continue
+            if not raw_cmd:
+                continue
+            if mpv_needle in raw_cmd and (b'mpv' in raw_cmd):
+                instances.append({
+                    'kind': 'mpv',
+                    'pid': pid,
+                    'state': 'PLAYING',
+                    'label': f'External mpv (PID {pid})',
+                })
+                seen_pids.add(pid)
+            elif b'speak.sh' in raw_cmd and b'speak-stop.sh' not in raw_cmd:
+                instances.append({
+                    'kind': 'speak.sh',
+                    'pid': pid,
+                    'state': status_txt,
+                    'label': f'Speech pipeline speak.sh (PID {pid})',
+                })
+                seen_pids.add(pid)
+    except OSError:
+        pass
+
+    return instances
+
+
 def format_doctor_report(audit: Dict[str, Any]) -> str:
     """Format `run_doctor_audit()` results into a crisp human-readable CLI report."""
     sym_map = {'ok': '✓', 'warn': '!', 'fail': '✗'}

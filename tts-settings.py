@@ -1799,6 +1799,38 @@ class TTSSettingsWindow(QWidget):
         dev_hl.addWidget(btn_set_dev)
         c_aud.add_row('Output Device', 'Active PipeWire or PulseAudio playback sink.', dev_ctrl)
 
+        # Live Active Audio Instances monitor + one-click Stop All / Restart
+        inst_ctrl = QWidget()
+        inst_ctrl.setObjectName('controlGroup')
+        inst_hl = QHBoxLayout(inst_ctrl)
+        inst_hl.setContentsMargins(0, 0, 0, 0)
+        inst_hl.setSpacing(6)
+        self.lbl_audio_instances = QLabel('Checking…')
+        self.lbl_audio_instances.setObjectName('valueLbl')
+        self.lbl_audio_instances.setWordWrap(True)
+        btn_inst_ref = QPushButton()
+        btn_inst_ref.setObjectName('iconBtn')
+        btn_inst_ref.setFixedSize(30, 28)
+        btn_inst_ref.setToolTip('Refresh running audio instances')
+        btn_inst_ref.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_inst_ref.clicked.connect(self._refresh_audio_instances)
+        self._register_icon_btn(btn_inst_ref, 'refresh-cw', 13)
+
+        btn_stop_all = QPushButton('Stop All')
+        btn_stop_all.setObjectName('secondaryBtn')
+        btn_stop_all.setToolTip('Stop all active Speak a Loud audio instances immediately')
+        btn_stop_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_stop_all.clicked.connect(self._stop_all_audio_instances)
+
+        inst_hl.addWidget(self.lbl_audio_instances, 1)
+        inst_hl.addWidget(btn_inst_ref)
+        inst_hl.addWidget(btn_stop_all)
+        c_aud.add_row(
+            'Active Audio Instances',
+            'See currently running TTS audio engines and stop any background playback immediately.',
+            inst_ctrl,
+        )
+
         self.chk_voice_clarity = QCheckBox()
         c_aud.add_row('Voice Clarity EQ', 'Apply crisp vocal shaping for laptop speakers.', self.chk_voice_clarity)
 
@@ -2031,6 +2063,30 @@ class TTSSettingsWindow(QWidget):
             self.status_lbl.setStyleSheet('')
 
     # ── Actions & Load/Save ───────────────────────────────────────────────────
+
+    def _refresh_audio_instances(self):
+        if not hasattr(self, 'lbl_audio_instances'):
+            return
+        try:
+            from tts_text_processor import list_active_tts_audio_instances
+            insts = list_active_tts_audio_instances()
+            if not insts:
+                self.lbl_audio_instances.setText('None running (Idle)')
+            else:
+                engines = [i for i in insts if i['kind'] in ('libmpv2', 'mpv')]
+                prefix = f'⚠ {len(engines)} engines: ' if len(engines) > 1 else ''
+                self.lbl_audio_instances.setText(prefix + ' · '.join(i['label'] for i in insts))
+        except Exception:
+            self.lbl_audio_instances.setText('Unavailable')
+
+    def _stop_all_audio_instances(self):
+        stop_sh = os.path.join(SCRIPT_DIR, 'speak-stop.sh')
+        try:
+            subprocess.run(['bash', stop_sh], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0, check=False)
+        except Exception:
+            pass
+        self._refresh_audio_instances()
+        self._set_feedback('Stopped all active Speak a Loud audio instances.', 'ok')
 
     def _refresh_audio_devices(self):
         self._audio_devices = get_audio_output_devices()
@@ -2281,6 +2337,7 @@ class TTSSettingsWindow(QWidget):
 
         # Audio & System
         self._refresh_audio_devices()
+        self._refresh_audio_instances()
         self.chk_voice_clarity.setChecked(st.get('voice_clarity_eq', 'no') == 'yes')
         self.chk_duck_audio.setChecked(st.get('duck_background_audio', 'no') == 'yes')
         self.sl_duck_vol.setValue(max(5, min(90, int(float(st.get('duck_volume_percent', '40'))))))

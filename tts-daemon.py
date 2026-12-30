@@ -929,6 +929,15 @@ class QtTTSDaemon:
 
         menu.addSeparator()
 
+        self.instances_menu = menu.addMenu('Audio Instances')
+        self.act_instances_summary = self.instances_menu.addAction('Scanning audio instances…')
+        self.act_instances_summary.setEnabled(False)
+        self.instances_menu.addSeparator()
+        self.act_stop_all_audio = self.instances_menu.addAction('Stop All Audio Instances')
+        self.act_stop_all_audio.triggered.connect(self._on_stop_all_audio)
+        self.act_restart_daemon = self.instances_menu.addAction('Restart Daemon')
+        self.act_restart_daemon.triggered.connect(self._on_restart_daemon)
+
         self.act_settings = menu.addAction('Settings…  (Super+T)')
         self.act_settings.triggered.connect(self._on_show_settings)
 
@@ -1198,6 +1207,28 @@ class QtTTSDaemon:
             # Workflow Mode submenu live checkmarks
             for mode_key, act_wf in getattr(self, '_workflow_actions', {}).items():
                 act_wf.setChecked(mode_key == wf_mode)
+
+            # Live Audio Instances submenu summary
+            if hasattr(self, 'instances_menu') and hasattr(self, 'act_instances_summary'):
+                try:
+                    from tts_text_processor import list_active_tts_audio_instances
+                    insts = list_active_tts_audio_instances(RUNTIME_DIR)
+                    engine_insts = [i for i in insts if i['kind'] in ('libmpv2', 'mpv')]
+                    if len(engine_insts) > 1:
+                        self.instances_menu.setTitle(f'⚠ Audio Instances ({len(engine_insts)} engines)')
+                    elif engine_insts:
+                        self.instances_menu.setTitle(f'Audio Instances ({engine_insts[0]["state"]})')
+                    else:
+                        self.instances_menu.setTitle('Audio Instances (Idle)')
+                    if insts:
+                        summary = ' | '.join(i['label'] for i in insts[:3])
+                        if len(insts) > 3:
+                            summary += f' (+{len(insts) - 3} more)'
+                    else:
+                        summary = 'No active audio instances'
+                    self.act_instances_summary.setText(summary)
+                except Exception:
+                    pass
         finally:
             self._syncing_menu = False
 
@@ -1766,6 +1797,48 @@ class QtTTSDaemon:
     def _on_stop(self):
         self.player_window._on_stop_clicked()
         self._sync_tray_menu(force=True)
+
+    def _on_stop_all_audio(self):
+        self.log.info('Stop All Audio Instances requested from tray')
+        ctrl = getattr(self, 'controller', None)
+        if ctrl is not None and hasattr(ctrl, 'stop'):
+            try:
+                ctrl.stop(wait=True)
+            except TypeError:
+                ctrl.stop()
+        self._sync_tray_menu(force=True)
+
+    def _on_restart_daemon(self):
+        self.log.info('Restart Daemon requested from tray')
+        if hasattr(self, 'timer') and self.timer is not None:
+            self.timer.stop()
+        self._stop_keys()
+        if getattr(self, '_x11_listener', None) is not None:
+            self._x11_listener.stop()
+        if hasattr(self, 'hud_cmd_server') and self.hud_cmd_server is not None:
+            self.hud_cmd_server.stop()
+        if getattr(self, '_libmpv_ipc_server', None) is not None:
+            try:
+                self._libmpv_ipc_server.stop()
+            except Exception:
+                pass
+        if getattr(self, '_libmpv_engine', None) is not None:
+            try:
+                self._libmpv_engine.shutdown()
+            except Exception:
+                pass
+        ctrl = getattr(self, 'controller', None)
+        if ctrl is not None and hasattr(ctrl, 'stop'):
+            try:
+                ctrl.stop(wait=True)
+            except TypeError:
+                ctrl.stop()
+        try:
+            if getattr(self, '_lock_fd', None) is not None:
+                self._lock_fd.close()
+        except Exception:
+            pass
+        os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
 
     def _on_seek_back(self):
         sec = float(getattr(getattr(self, 'player_window', None), 'jump_backward_sec', 25.0) or 25.0)
