@@ -14,10 +14,13 @@ from tts_text_processor import (
     VOICE_CLARITY_EQ_FILTER,
     assemble_full_mp3,
     build_mpv_cmd,
+    get_mpv_audio_env,
     get_mpv_owner_path,
+    get_mpv_pid_path,
     get_mpv_socket_path,
     group_chunks_into_sentences,
     measure_audio_duration,
+    resolve_mpv_binary,
     write_segment_duration,
 )
 
@@ -32,10 +35,13 @@ __all__ = [
     'VOICE_CLARITY_EQ_FILTER',
     'assemble_full_mp3',
     'build_mpv_cmd',
+    'get_mpv_audio_env',
     'get_mpv_owner_path',
+    'get_mpv_pid_path',
     'get_mpv_socket_path',
     'get_timeline_controller_class',
     'group_chunks_into_sentences',
     'measure_audio_duration',
+    'resolve_mpv_binary',
     'write_segment_duration',
 ]

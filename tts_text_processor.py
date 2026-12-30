@@ -106,6 +106,48 @@ def get_mpv_owner_path() -> str:
     return os.path.join(get_runtime_dir(), 'mpv_owner')
 
 
+def get_mpv_pid_path() -> str:
+    return os.path.join(get_runtime_dir(), 'mpv.pid')
+
+
+def resolve_mpv_binary() -> str:
+    """Return a path to a `tts-mpv` symlink pointing to `mpv` so Linux sets
+    `/proc/<pid>/comm` to `tts-mpv` (visible in System Monitor, ps, htop).
+    Falls back to plain `mpv` if symlink creation fails.
+    """
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    bin_dir = os.path.join(script_dir, 'bin')
+    symlink_path = os.path.join(bin_dir, 'tts-mpv')
+    target = shutil.which('mpv')
+    if not target:
+        local_mpv = os.path.join(bin_dir, 'mpv')
+        if os.path.isfile(local_mpv) and os.access(local_mpv, os.X_OK):
+            target = local_mpv
+    if target:
+        try:
+            os.makedirs(bin_dir, exist_ok=True)
+            if os.path.islink(symlink_path):
+                if os.readlink(symlink_path) != target:
+                    os.unlink(symlink_path)
+                    os.symlink(target, symlink_path)
+            elif not os.path.exists(symlink_path):
+                os.symlink(target, symlink_path)
+            if os.path.islink(symlink_path) and os.access(symlink_path, os.X_OK):
+                return symlink_path
+        except OSError:
+            pass
+    return target or 'mpv'
+
+
+def get_mpv_audio_env(base_env: Optional[dict] = None) -> dict:
+    """Return an env dict that brands mpv's PipeWire/PulseAudio audio stream as
+    `Speak a Loud` with the `speak-aloud` icon instead of `mpv Media Player`.
+    """
+    env = dict(base_env) if base_env is not None else os.environ.copy()
+    env['PULSE_PROP'] = 'application.name="Speak a Loud" application.icon_name="speak-aloud" media.role="speech"'
+    return env
+
+
 def get_queue_path() -> str:
     return os.path.join(get_runtime_dir(), 'queue.json')
 
@@ -3021,9 +3063,12 @@ def build_mpv_cmd(
     if voice_clarity_eq is None:
         voice_clarity_eq = read_bool_config('voice_clarity_eq', False)
     cmd = [
-        'mpv',
+        resolve_mpv_binary(),
         *media_files,
+        '--no-video',
         '--no-terminal',
+        '--title=Speak a Loud',
+        '--audio-client-name=speak-aloud',
         '--idle=yes',
         '--keep-open=yes',
         '--gapless-audio=yes',

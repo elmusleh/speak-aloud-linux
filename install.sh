@@ -117,8 +117,11 @@ chmod +x "$SCRIPT_DIR/tts_ocr.py"
 chmod +x "$SCRIPT_DIR/get-selected-text.py"
 chmod +x "$SCRIPT_DIR/setup-tts-shortcuts.sh"
 chmod +x "$SCRIPT_DIR/speak_aloud_cli.py"
-mkdir -p "$HOME/.local/bin"
+mkdir -p "$HOME/.local/bin" "$SCRIPT_DIR/bin"
 ln -sfn "$SCRIPT_DIR/speak_aloud_cli.py" "$HOME/.local/bin/speak-aloud"
+if command -v mpv >/dev/null 2>&1; then
+    ln -sfn "$(command -v mpv)" "$SCRIPT_DIR/bin/tts-mpv"
+fi
 python3 "$SCRIPT_DIR/tts_text_processor.py" --sync-settings 2>/dev/null || true
 echo -e "${GREEN}✓ Scripts are executable, speak-aloud CLI linked (~/.local/bin/speak-aloud), and settings schema initialized${RESET}"
 echo ""

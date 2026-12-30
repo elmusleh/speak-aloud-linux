@@ -40,7 +40,7 @@ if PYQT_DBUS_AVAILABLE:
 
         @pyqtProperty(str)
         def DesktopEntry(self) -> str:
-            return 'tts-daemon'
+            return 'speak-aloud'
 
         @pyqtProperty(bool)
         def CanQuit(self) -> bool:

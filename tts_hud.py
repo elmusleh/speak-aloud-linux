@@ -14,6 +14,7 @@ import logging
 import math
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import threading
@@ -85,7 +86,9 @@ from tts_text_processor import (
     build_mpv_cmd,
     ensure_runtime_symlinks,
     get_effective_theme,
+    get_mpv_audio_env,
     get_mpv_owner_path,
+    get_mpv_pid_path,
     get_mpv_socket_path,
     get_pid_path,
     get_queue_mode_path,
@@ -110,6 +113,7 @@ RUNTIME_DIR = get_runtime_dir()
 WORK_DIR = get_work_dir()
 MPV_SOCKET = get_mpv_socket_path()
 MPV_OWNER_FILE = get_mpv_owner_path()
+MPV_PID_FILE = get_mpv_pid_path()
 PID_FILE = get_pid_path()
 STATUS_FILE = get_status_path()
 QUEUE_FILE = get_queue_path()
@@ -1601,7 +1605,7 @@ class MPVTimelineController:
             self._ipc_sock_path = ''
         self._ipc_buf = b''
 
-    def mpv_command(self, cmd: list, timeout: float = 0.05) -> Optional[dict]:
+    def mpv_command(self, cmd: list, timeout: float = 0.15) -> Optional[dict]:
         """Item #10: Thread-safe persistent Unix IPC socket with request_id matching and auto-reconnect."""
         with self._ipc_lock:
             if not os.path.exists(MPV_SOCKET):
@@ -1653,11 +1657,84 @@ class MPVTimelineController:
                         return None
             return None
 
-    def mpv_get(self, prop: str, default=None):
-        res = self.mpv_command(['get_property', prop])
+    def mpv_get(self, prop: str, default=None, timeout: float = 0.15):
+        res = self.mpv_command(['get_property', prop], timeout=timeout)
         if res and res.get('error') == 'success':
             return res.get('data', default)
         return default
+
+    def _collect_existing_mpv_pids(self) -> List[int]:
+        """Collect PIDs of any running mpv/tts-mpv bound to our MPV_SOCKET or recorded in MPV_PID_FILE."""
+        pids: set = set()
+        my_pid = os.getpid()
+        if os.path.isfile(MPV_PID_FILE):
+            try:
+                raw = open(MPV_PID_FILE, 'r', encoding='utf-8').read().strip()
+                if raw.isdigit():
+                    pid = int(raw)
+                    if pid != my_pid:
+                        os.kill(pid, 0)
+                        pids.add(pid)
+            except (OSError, ValueError):
+                pass
+        needle = f'--input-ipc-server={MPV_SOCKET}'.encode('utf-8')
+        try:
+            for entry in os.listdir('/proc'):
+                if not entry.isdigit():
+                    continue
+                pid = int(entry)
+                if pid == my_pid:
+                    continue
+                try:
+                    with open(f'/proc/{pid}/cmdline', 'rb') as fh:
+                        if needle in fh.read():
+                            pids.add(pid)
+                except OSError:
+                    continue
+        except OSError:
+            pass
+        return sorted(pids)
+
+    def _terminate_existing_mpv(self) -> None:
+        """Stop any existing TTS mpv instance cleanly BEFORE unlinking the socket or spawning another."""
+        if os.path.exists(MPV_SOCKET):
+            try:
+                self.mpv_command(['quit'], timeout=0.2)
+            except Exception:
+                pass
+        self._close_ipc_socket()
+
+        # Wait briefly for graceful IPC exit, then escalate to SIGTERM / SIGKILL
+        deadline = time.monotonic() + 0.25
+        while time.monotonic() < deadline:
+            if not self._collect_existing_mpv_pids():
+                break
+            time.sleep(0.025)
+
+        remaining = self._collect_existing_mpv_pids()
+        if remaining:
+            for pid in remaining:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+            term_deadline = time.monotonic() + 0.3
+            while time.monotonic() < term_deadline:
+                if not self._collect_existing_mpv_pids():
+                    break
+                time.sleep(0.025)
+            for pid in self._collect_existing_mpv_pids():
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+
+        for path in (MPV_SOCKET, MPV_PID_FILE):
+            try:
+                if os.path.exists(path):
+                    os.unlink(path)
+            except OSError:
+                pass
 
     def mpv_set(self, prop: str, value) -> bool:
         res = self.mpv_command(['set_property', prop, value])
@@ -2255,15 +2332,8 @@ class MPVTimelineController:
         # Claim ownership BEFORE quitting old mpv / removing socket so exiting speak.sh cannot clobber us
         owner_id = self._claim_mpv_ownership()
 
-        if os.path.exists(MPV_SOCKET):
-            try:
-                self.mpv_command(['quit'], timeout=0.05)
-            except Exception:
-                pass
-            try:
-                os.unlink(MPV_SOCKET)
-            except OSError:
-                pass
+        # Ensure any previous mpv/tts-mpv is completely terminated before spawning a new one
+        self._terminate_existing_mpv()
 
         try:
             with open(STATUS_FILE, 'w', encoding='utf-8') as f:
@@ -2281,11 +2351,15 @@ class MPVTimelineController:
             pause=need_initial_seek,
         )
 
-        env = os.environ.copy()
+        env = get_mpv_audio_env(os.environ.copy())
         env['PATH'] = f"{os.path.join(SCRIPT_DIR, 'bin')}:{env.get('PATH', '')}"
 
         def _watch():
             proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+            try:
+                atomic_write_text(MPV_PID_FILE, f'{proc.pid}\n')
+            except Exception:
+                pass
             if need_initial_seek:
                 # Wait for IPC socket and loaded track, then seek ONCE and unpause
                 deadline = time.monotonic() + 3.0
@@ -2304,11 +2378,12 @@ class MPVTimelineController:
             proc.wait()
             # Only clean up shared socket/status if WE are still the active mpv owner
             if self._is_mpv_owner(owner_id):
-                try:
-                    if os.path.exists(MPV_SOCKET):
-                        os.unlink(MPV_SOCKET)
-                except OSError:
-                    pass
+                for path in (MPV_SOCKET, MPV_PID_FILE):
+                    try:
+                        if os.path.exists(path):
+                            os.unlink(path)
+                    except OSError:
+                        pass
                 try:
                     with open(STATUS_FILE, 'w', encoding='utf-8') as f:
                         f.write('IDLE')
@@ -2328,12 +2403,19 @@ class MPVTimelineController:
         if self.is_at_end:
             self.replay()
             return
-        if not os.path.exists(MPV_SOCKET) or self.mpv_get('pause', None) is None:
+        cur_paused = None
+        if os.path.exists(MPV_SOCKET):
+            cur_paused = self.mpv_get('pause', None, timeout=0.25)
+            if cur_paused is None and self._collect_existing_mpv_pids():
+                # mpv is still alive (briefly busy/buffering) — retry once before relaunching
+                time.sleep(0.08)
+                cur_paused = self.mpv_get('pause', None, timeout=0.35)
+        if cur_paused is None:
             seg, off = self._target_segment_and_offset(self.current_time)
             self._relaunch_from_workdir(start_seg=seg, start_offset=off)
             return
-        self.mpv_command(['cycle', 'pause'])
-        new_paused = self.mpv_get('pause', None)
+        self.mpv_command(['cycle', 'pause'], timeout=0.25)
+        new_paused = self.mpv_get('pause', None, timeout=0.25)
         if new_paused is not None:
             self.is_paused = bool(new_paused)
             self.is_playing = not self.is_paused
@@ -2437,7 +2519,7 @@ class MPVTimelineController:
         self.is_paused = True
         self.current_time = 0.0
         try:
-            self._send_ipc(['quit'])
+            self._terminate_existing_mpv()
         except Exception:
             pass
         cmd = ['bash', os.path.join(SCRIPT_DIR, 'speak-stop.sh')]

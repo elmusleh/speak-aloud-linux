@@ -48,6 +48,7 @@ QUEUE_FILE="$RUNTIME_DIR/queue.json"            # shared playback queue
 LOCK_FILE="$RUNTIME_DIR/lock"
 MPV_SOCKET="$RUNTIME_DIR/mpv.sock"
 MPV_OWNER_FILE="$RUNTIME_DIR/mpv_owner"
+MPV_PID_FILE="$RUNTIME_DIR/mpv.pid"
 SYNTH_SOCKET="$RUNTIME_DIR/synth.sock"
 INTERRUPT_FLAG="$RUNTIME_DIR/interrupt"
 
@@ -392,14 +393,30 @@ fi
 # ── Session lock: only one speak.sh playback at a time (held until exit) ──────
 exec 200>"$LOCK_FILE"
 
+stop_existing_mpv() {
+    if [ -S "$MPV_SOCKET" ]; then
+        echo '{"command":["quit"]}' | socat -t 0.2 - "$MPV_SOCKET" 2>/dev/null >/dev/null || true
+        sleep 0.08
+    fi
+    if [ -f "$MPV_PID_FILE" ]; then
+        local old_mpv_pid
+        old_mpv_pid=$(cat "$MPV_PID_FILE" 2>/dev/null || true)
+        if [ -n "$old_mpv_pid" ] && kill -0 "$old_mpv_pid" 2>/dev/null; then
+            kill -TERM "$old_mpv_pid" 2>/dev/null || true
+            sleep 0.08
+            if kill -0 "$old_mpv_pid" 2>/dev/null; then
+                kill -KILL "$old_mpv_pid" 2>/dev/null || true
+            fi
+        fi
+    fi
+    pkill -TERM -f -- "--input-ipc-server=$MPV_SOCKET" 2>/dev/null || true
+    rm -f "$MPV_SOCKET" "$MPV_PID_FILE" 2>/dev/null || true
+}
+
 if ! flock -n 200 2>/dev/null; then
     # Another instance is running — ask it to stop and wait for the lock.
     touch "$INTERRUPT_FLAG"
-    if [ -S "$MPV_SOCKET" ]; then
-        echo '{"command":["quit"]}' | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null
-    else
-        pkill -f "mpv .*--input-ipc-server=$MPV_SOCKET" 2>/dev/null || true
-    fi
+    stop_existing_mpv
     if [ -f "$RUNTIME_DIR/pid" ]; then
         OLD_PID=$(cat "$RUNTIME_DIR/pid" 2>/dev/null)
         if [ -n "$OLD_PID" ] && [ "$OLD_PID" != "$$" ]; then
@@ -413,10 +430,7 @@ if ! flock -n 200 2>/dev/null; then
 else
     rm -f "$INTERRUPT_FLAG"
     # Quit any lingering mpv from a previous --keep-open=yes session or HUD replay
-    if [ -S "$MPV_SOCKET" ]; then
-        echo '{"command":["quit"]}' | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null || true
-        sleep 0.05
-    fi
+    stop_existing_mpv
 fi
 MY_OWNER="speak:$$:$(date +%s%N 2>/dev/null || echo $$)"
 echo "$$" > "$RUNTIME_DIR/pid"
@@ -452,11 +466,18 @@ cleanup_temp_files() {
             echo "IDLE" > "$TTS_STATUS_FILE"
         else
             if [ -n "$MPV_PID" ] && kill -0 "$MPV_PID" 2>/dev/null; then
-                echo '{"command":["quit"]}' | socat - "$MPV_SOCKET" 2>/dev/null >/dev/null || true
+                echo '{"command":["quit"]}' | socat -t 0.2 - "$MPV_SOCKET" 2>/dev/null >/dev/null || true
+                sleep 0.05
+                if kill -0 "$MPV_PID" 2>/dev/null; then
+                    kill -TERM "$MPV_PID" 2>/dev/null || true
+                fi
             fi
-            rm -f "$MPV_SOCKET" 2>/dev/null || true
+            rm -f "$MPV_SOCKET" "$MPV_PID_FILE" 2>/dev/null || true
             echo "IDLE" > "$TTS_STATUS_FILE"
         fi
+    elif [ "$KEEP_MPV_ALIVE" -ne 1 ] && [ -n "$MPV_PID" ] && kill -0 "$MPV_PID" 2>/dev/null; then
+        # Ownership moved to a new player — ensure OUR own mpv child never stays orphaned
+        kill -TERM "$MPV_PID" 2>/dev/null || true
     fi
 }
 trap 'cleanup_temp_files' EXIT
@@ -1014,13 +1035,23 @@ if [ "$TTS_MODE" = "play" ]; then
         INITIAL_SPEED="1.0"
     fi
 
-    debug "Starting mpv on $FIRST_FILE (seg_$CURRENT_IDX, speed=$INITIAL_SPEED)"
+    debug "Starting tts-mpv on $FIRST_FILE (seg_$CURRENT_IDX, speed=$INITIAL_SPEED)"
     MPV_AUDIO_FILTERS=()
     if [ "$VOICE_CLARITY_EQ" = "yes" ]; then
         MPV_AUDIO_FILTERS=(--af="highpass=f=100,equalizer=f=3000:width_type=h:width=1000:g=3.5,acompressor")
     fi
-    exec -a tts-mpv mpv "$FIRST_FILE" --title="Speak a Loud Audio Engine" --no-terminal --idle=yes --keep-open=yes --gapless-audio=yes --audio-stream-silence=yes --audio-buffer=0.25 --speed="$INITIAL_SPEED" "${MPV_AUDIO_FILTERS[@]}" --input-ipc-server="$MPV_SOCKET" 200>&- &
+    # Ensure bin/tts-mpv symlink exists so Linux sets /proc/<pid>/comm to tts-mpv (not mpv)
+    TTS_MPV_BIN="$SCRIPT_DIR/bin/tts-mpv"
+    REAL_MPV=$(command -v mpv 2>/dev/null || true)
+    if [ -n "$REAL_MPV" ] && [ ! -L "$TTS_MPV_BIN" ]; then
+        mkdir -p "$SCRIPT_DIR/bin"
+        ln -sfn "$REAL_MPV" "$TTS_MPV_BIN" 2>/dev/null || true
+    fi
+    [ -x "$TTS_MPV_BIN" ] || TTS_MPV_BIN="mpv"
+    PULSE_PROP='application.name="Speak a Loud" application.icon_name="speak-aloud" media.role="speech"' \
+        "$TTS_MPV_BIN" "$FIRST_FILE" --no-video --title="Speak a Loud" --audio-client-name="speak-aloud" --no-terminal --idle=yes --keep-open=yes --gapless-audio=yes --audio-stream-silence=yes --audio-buffer=0.25 --speed="$INITIAL_SPEED" "${MPV_AUDIO_FILTERS[@]}" --input-ipc-server="$MPV_SOCKET" 200>&- &
     MPV_PID=$!
+    printf '%s\n' "$MPV_PID" > "$MPV_PID_FILE" 2>/dev/null || true
 
     # Record history entry in background (safe env-var passing, no shell injection)
     (
@@ -1042,7 +1073,7 @@ record_spoken_history(os.environ.get('TTS_HIST_TITLE', ''), txt, os.environ.get(
     if command -v notify-send >/dev/null 2>&1; then
         (
             if notify-send --help 2>&1 | grep -q -- '--action'; then
-                ACT=$(notify-send -t 6000 -a "Speak a Loud" -i "audio-volume-high" \
+                ACT=$(notify-send -t 6000 -a "Speak a Loud" -i "speak-aloud" \
                     --action="pause=Pause" --action="stop=Stop" \
                     "Speak a Loud" "${WINDOW_TITLE:-Reading selection aloud}" 2>/dev/null || true)
                 if [ "$ACT" = "pause" ]; then

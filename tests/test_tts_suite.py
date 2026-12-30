@@ -4071,6 +4071,39 @@ def _get_clean_window_titles():
     return sorted(titles)
 
 
+def test_tts_mpv_identity_and_single_instance_cleanup():
+    """Verify tts-mpv symlink identity, PipeWire/PulseAudio branding, MPRIS DesktopEntry, and orphan cleanup."""
+    from pathlib import Path
+    from tts_text_processor import build_mpv_cmd, get_mpv_audio_env, resolve_mpv_binary
+
+    cmd = build_mpv_cmd(['/tmp/sample.mp3'], '/tmp/test.sock', speed=1.25)
+    assert Path(cmd[0]).name in ('tts-mpv', 'mpv')
+    if os.path.islink(resolve_mpv_binary()):
+        assert Path(cmd[0]).name == 'tts-mpv'
+    assert '--no-video' in cmd
+    assert '--title=Speak a Loud' in cmd
+    assert '--audio-client-name=speak-aloud' in cmd
+
+    env = get_mpv_audio_env({})
+    assert 'application.name="Speak a Loud"' in env['PULSE_PROP']
+    assert 'application.icon_name="speak-aloud"' in env['PULSE_PROP']
+
+    root = Path(SCRIPT_DIR)
+    mpris_src = (root / 'tts_mpris.py').read_text(encoding='utf-8')
+    assert "return 'speak-aloud'" in mpris_src
+    assert "return 'tts-daemon'" not in mpris_src
+
+    speak_src = (root / 'speak.sh').read_text(encoding='utf-8')
+    assert 'stop_existing_mpv' in speak_src
+    assert '--audio-client-name="speak-aloud"' in speak_src
+    assert 'application.icon_name="speak-aloud"' in speak_src
+
+    stop_src = (root / 'speak-stop.sh').read_text(encoding='utf-8')
+    assert 'MPV_PID_FILE' in stop_src
+    assert '--input-ipc-server=' in stop_src
+
+
+
 
 
 
